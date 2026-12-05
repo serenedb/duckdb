@@ -121,13 +121,12 @@ struct VariantCastData : BoundCastData {
 };
 
 struct VariantLocalData : FunctionLocalState {
-	VariantLocalData(const LogicalType &shredded_type, Allocator &allocator) : allocator(allocator) {
+	VariantLocalData(const LogicalType &shredded_type, Allocator &allocator)
+	    : json_inputs(JSON_TYPE_READ_FLAGS, allocator) {
 		Initialize(shredded_type, STANDARD_VECTOR_SIZE);
 	}
 
-	//! Allocator for temporary conversion memory (e.g. JSON parsing), backed by the buffer allocator when possible
-	//! so the memory is tracked
-	Allocator &allocator;
+	JSONVariantInputs json_inputs;
 
 	void Initialize(const LogicalType &shredded_type, idx_t new_capacity) {
 		capacity = new_capacity;
@@ -241,8 +240,9 @@ static bool CastToVARIANT(Vector &source, Vector &result, idx_t count, CastParam
 
 	{
 		VariantVectorData variant_data(result);
+		local_data.json_inputs.Start();
 		ToVariantGlobalResultData result_data(variant_data, offsets, dictionary, keys_arena, keys_selvec,
-		                                      local_data.allocator);
+		                                      local_data.json_inputs);
 		if (!GatherOffsetsAndSizes(source_data, result_data, count)) {
 			return false;
 		}
@@ -254,8 +254,9 @@ static bool CastToVARIANT(Vector &source, Vector &result, idx_t count, CastParam
 
 	{
 		VariantVectorData variant_data(result);
+		local_data.json_inputs.Rewind();
 		ToVariantGlobalResultData result_data(variant_data, offsets, dictionary, keys_arena, keys_selvec,
-		                                      local_data.allocator);
+		                                      local_data.json_inputs);
 		if (!WriteVariantResultData(source_data, result_data, count)) {
 			return false;
 		}

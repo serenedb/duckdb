@@ -1,0 +1,33 @@
+# name: test/sql/json/scalar/test_json_results_kept.test
+# description: The results of a JSON function stay valid when the function runs again
+# group: [scalar]
+
+require json
+
+query I
+SELECT len(list_distinct(list_transform(range(5000), lambda i: json_object('customer', i))));
+----
+5000
+
+query I
+SELECT len(list_distinct(list_transform(range(5000), lambda i: json_object('customer', [i, i, i]) -> 'customer')));
+----
+5000
+
+query III
+SELECT len(list_distinct(l)), l[1], l[5000]
+FROM (SELECT list_transform(range(5000), lambda i: ('{"name":"a \"long\" customer name ' || i || '"}') ->> 'name') AS l);
+----
+5000	a "long" customer name 0	a "long" customer name 4999
+
+query III
+SELECT len(list_distinct(l)), l[1], l[5000]
+FROM (SELECT list_transform(range(5000), lambda i: json_extract('{"name": { "customer": [ "number", ' || i || ' ] } }', '$.name')) AS l);
+----
+5000	{"customer":["number",0]}	{"customer":["number",4999]}
+
+query III
+SELECT len(list_distinct(l)), l[1], l[5000]
+FROM (SELECT list_transform(range(5000), lambda i: json_merge_patch('{"customer":"number"}', '{"number":' || i || '}')) AS l);
+----
+5000	{"customer":"number","number":0}	{"customer":"number","number":4999}

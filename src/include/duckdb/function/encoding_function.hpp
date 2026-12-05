@@ -10,6 +10,8 @@
 
 #include "duckdb/common/common.hpp"
 #include <functional>
+#include <optional>
+#include <string_view>
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/parser/parsed_data/create_function_info.hpp"
 #include "duckdb/function/scalar_function.hpp"
@@ -63,5 +65,36 @@ struct EncodingFunction {
 	DUCKDB_API static unique_ptr<Expression> BindCall(ClientContext &context, vector<unique_ptr<Expression>> &children,
 	                                                  bool is_encode);
 };
+
+enum class TextEncoding : uint8_t {
+	LATIN1,
+	UTF16_LE,
+	UTF16_BE,
+	UTF32_LE,
+	UTF32_BE,
+};
+
+enum class Utf8DecodeStatus : uint8_t {
+	DONE,
+	INCOMPLETE,
+	FULL,
+	INVALID,
+};
+
+struct Utf8DecodeResult {
+	idx_t read;
+	idx_t written;
+	Utf8DecodeStatus status;
+};
+
+struct Utf8EncodeResult {
+	idx_t read;
+	idx_t written;
+};
+
+std::optional<TextEncoding> FindTextEncoding(std::string_view name);
+Utf8DecodeResult DecodeToUtf8(TextEncoding encoding, const char *input, idx_t size, char *output, idx_t capacity);
+Utf8EncodeResult EncodeFromUtf8(TextEncoding encoding, const char *input, idx_t size, char *output);
+[[noreturn]] void ThrowInvalidEncoding(TextEncoding encoding, Utf8DecodeStatus status);
 
 } // namespace duckdb

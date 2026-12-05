@@ -1,0 +1,49 @@
+# name: test/sql/avro/copy/invalid_option.test
+# group: [copy]
+
+require avro
+
+statement error
+COPY (
+	select 42 a
+) TO '{TEST_DIR}/test2.avro' (
+	NOT_RECOGNIZED,
+	ROOT_NAME 'test'
+);
+----
+<REGEX>:Not implemented Error: Unrecognized option.*not_recognized.*
+
+statement error
+COPY (
+	select 42 a
+) TO '{TEST_DIR}/test3.avro' (
+	NOT_RECOGNIZED 'with_value',
+	ROOT_NAME 'test'
+);
+----
+<REGEX>:Not implemented Error: Unrecognized option.*not_recognized.*
+
+# a write option is rejected by COPY FROM, a read option by COPY TO
+statement ok
+COPY (SELECT 42 AS a) TO '{TEST_DIR}/modes.avro' (ROOT_NAME 'test');
+
+statement ok
+CREATE TABLE modes (a INTEGER);
+
+statement error
+COPY modes FROM '{TEST_DIR}/modes.avro' (ROOT_NAME 'test');
+----
+<REGEX>:.*root_name.*not supported for reading.*
+
+statement error
+COPY (SELECT 42 AS a) TO '{TEST_DIR}/modes2.avro' (UNION_BY_NAME);
+----
+<REGEX>:.*union_by_name.*not supported for writing.*
+
+statement ok
+COPY modes FROM '{TEST_DIR}/modes.avro' (FILE_ROW_NUMBER false);
+
+query I
+FROM modes;
+----
+42

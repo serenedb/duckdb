@@ -1,0 +1,155 @@
+//===----------------------------------------------------------------------===//
+//                         DuckDB
+//
+// duckdb/formats/arena_span.hpp
+//
+//
+//===----------------------------------------------------------------------===//
+
+#pragma once
+
+#include "duckdb/common/likely.hpp"
+#include "duckdb/common/memory_safety.hpp"
+#include "duckdb/common/string.hpp"
+#include "duckdb/common/vector.hpp"
+#include "duckdb/storage/arena_allocator.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <new>
+#include <string_view>
+#include <type_traits>
+
+namespace duckdb {
+
+//! A list whose elements live in an ArenaAllocator: decoded wire formats keep their lists in one, so a decoded
+//! message is a few arena blocks instead of a vector per list. Appending past its capacity moves it to twice the
+//! capacity in the arena, whose old storage is freed with the arena
+template <class T>
+class ArenaSpan {
+	static_assert(std::is_trivially_destructible<T>::value, "arena elements are never destroyed");
+
+public:
+	ArenaSpan() = default;
+
+	static ArenaSpan Allocate(ArenaAllocator &arena, idx_t count) {
+		ArenaSpan result;
+		if (count == 0) {
+			return result;
+		}
+		result.Grow(arena, UnsafeNumericCast<uint32_t>(count));
+		for (idx_t i = 0; i < count; i++) {
+			new (result.elements + i) T();
+		}
+		result.count = UnsafeNumericCast<uint32_t>(count);
+		return result;
+	}
+
+	static ArenaSpan Copy(ArenaAllocator &arena, const vector<T> &values) {
+		auto result = Allocate(arena, values.size());
+		std::copy(values.begin(), values.end(), result.begin());
+		return result;
+	}
+
+	void Reserve(ArenaAllocator &arena, idx_t needed) {
+		if (count + needed > capacity) {
+			Grow(arena, UnsafeNumericCast<uint32_t>(count + needed));
+		}
+	}
+
+	T &Append(ArenaAllocator &arena) {
+		if (count == capacity) {
+			Grow(arena, capacity ? capacity * 2 : 1);
+		}
+		new (elements + count) T();
+		return elements[count++];
+	}
+
+	void push_back(ArenaAllocator &arena, const T &value) { // NOLINT
+		Append(arena) = value;
+	}
+
+	idx_t size() const {
+		return count;
+	}
+	bool empty() const {
+		return count == 0;
+	}
+	T &operator[](idx_t i) {
+		CheckIndex(i);
+		return elements[i];
+	}
+	const T &operator[](idx_t i) const {
+		CheckIndex(i);
+		return elements[i];
+	}
+	T *begin() {
+		return elements;
+	}
+	T *end() {
+		return elements + count;
+	}
+	const T *begin() const {
+		return elements;
+	}
+	const T *end() const {
+		return elements + count;
+	}
+	T &back() {
+		return (*this)[idx_t(count) - 1];
+	}
+	const T &back() const {
+		return (*this)[idx_t(count) - 1];
+	}
+
+private:
+	void CheckIndex(idx_t i) const {
+		if (DUCKDB_UNLIKELY(i >= count)) {
+			ThrowVectorIndexOutOfBounds(i, count);
+		}
+	}
+
+	void Grow(ArenaAllocator &arena, uint32_t grown) {
+		if constexpr (std::is_trivially_copyable<T>::value) {
+			if (elements) {
+				elements = reinterpret_cast<T *>(arena.ReallocateAligned(
+				    data_ptr_cast(elements), AlignValue<idx_t>(capacity * sizeof(T)), grown * sizeof(T)));
+				capacity = grown;
+				return;
+			}
+		}
+		auto memory = reinterpret_cast<T *>(arena.AllocateAligned(grown * sizeof(T)));
+		for (uint32_t i = 0; i < count; i++) {
+			new (memory + i) T(std::move(elements[i]));
+		}
+		elements = memory;
+		capacity = grown;
+	}
+
+	T *elements = nullptr;
+	uint32_t count = 0;
+	uint32_t capacity = 0;
+};
+
+inline std::string_view ArenaString(ArenaAllocator &arena, std::string_view value) {
+	if (value.empty()) {
+		return std::string_view();
+	}
+	auto memory = char_ptr_cast(arena.Allocate(value.size()));
+	memcpy(memory, value.data(), value.size());
+	return std::string_view(memory, value.size());
+}
+
+//! The strings of a list, joined by a separator
+inline string JoinArenaStrings(const ArenaSpan<std::string_view> &parts, const string &separator) {
+	string result;
+	for (idx_t i = 0; i < parts.size(); i++) {
+		if (i) {
+			result += separator;
+		}
+		result.append(parts[i].data(), parts[i].size());
+	}
+	return result;
+}
+
+} // namespace duckdb

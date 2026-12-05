@@ -1,0 +1,31 @@
+# name: test/sql/markdown/markdown_memory_limit.test
+# description: the text of a Markdown file counts against the memory limit, and ignore_errors reports that the limit is reached
+# group: [markdown]
+
+require markdown
+
+statement ok
+COPY (SELECT 1 AS level, 'Title' AS title, repeat('some words ', 6000000) AS content) TO '{TEST_DIR}/large.md.gz' (FORMAT markdown, MARKDOWN_MODE 'document', COMPRESSION gzip)
+
+statement ok
+SET threads = 1
+
+statement ok
+SET memory_limit = '40MB'
+
+foreach ignore_errors true false
+
+statement error
+SELECT strlen(content) FROM read_markdown('{TEST_DIR}/large.md.gz', content_as_varchar := true, ignore_errors := {ignore_errors})
+----
+Out of Memory Error
+
+endloop
+
+statement ok
+SET memory_limit = '2GB'
+
+query I
+SELECT strlen(content) > 66000000 FROM read_markdown('{TEST_DIR}/large.md.gz', content_as_varchar := true, ignore_errors := true)
+----
+true

@@ -1,0 +1,40 @@
+# name: test/sql/types/variant/variant_json_settings.test
+# description: The JSON text of a VARIANT follows the session's time zone, also in a prepared statement, so it is no index key
+# group: [variant]
+
+require icu
+
+require json
+
+load {TEST_DIR}/variant_json_settings.db readwrite v1.5.0
+
+statement ok
+SET timezone = 'Europe/Berlin';
+
+statement ok
+PREPARE p AS SELECT to_timestamp(0)::VARIANT::JSON, to_json([to_timestamp(0)::VARIANT]), [to_timestamp(0)::VARIANT]::JSON;
+
+query III
+EXECUTE p;
+----
+"1970-01-01 01:00:00+01"	["1970-01-01 01:00:00+01"]	["1970-01-01 01:00:00+01"]
+
+statement ok
+SET timezone = 'UTC';
+
+query III
+EXECUTE p;
+----
+"1970-01-01 00:00:00+00"	["1970-01-01 00:00:00+00"]	["1970-01-01 00:00:00+00"]
+
+statement ok
+CREATE TABLE t(id INTEGER, v VARIANT);
+
+foreach expression v::JSON to_json(v) json_object('v',v) [v]::JSON v::JSON[]
+
+statement error
+CREATE INDEX i ON t (({expression}));
+----
+Index keys cannot contain expressions with side effects. They also cannot depend on settings such as TimeZone
+
+endloop

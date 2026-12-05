@@ -1,5 +1,6 @@
 #include "duckdb/execution/operator/csv_scanner/csv_random_access_buffer_manager.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer.hpp"
+#include "duckdb/formats/row_input.hpp"
 
 namespace duckdb {
 
@@ -11,23 +12,27 @@ CSVRandomAccessBufferManager::CSVRandomAccessBufferManager(ClientContext &contex
 }
 
 void CSVRandomAccessBufferManager::Initialize() {
-	const idx_t buffer_count = KnownBufferCount();
-	cached_buffers.resize(buffer_count);
-	created.assign(buffer_count, false);
-	cached_buffers[0] = CreateBuffer(0);
-	cached_buffers[0]->LoadRandomAccess(*file_handle);
+	cached_buffers.resize(KnownBufferCount());
 }
 
-shared_ptr<CSVBuffer> CSVRandomAccessBufferManager::CreateBuffer(idx_t pos) {
-	if (!created[pos]) {
-		created[pos] = true;
-		file_handle->AddStoredBytesRead(KnownBufferSize(pos));
+shared_ptr<CSVBufferHandle> CSVRandomAccessBufferManager::MappedBuffer(const idx_t pos) const {
+	const idx_t count = KnownBufferCount();
+	if (pos >= count) {
+		return nullptr;
 	}
-	return make_shared_ptr<CSVBuffer>(context, buffer_size, KnownBufferSize(pos), pos * buffer_size, pos,
-	                                  pos + 1 == cached_buffers.size());
+	const idx_t begin = pos * buffer_size;
+	const idx_t size = KnownBufferSize(pos);
+	mapped->Want(begin, begin + size);
+	mapped->ReadInPlace(begin, begin + size);
+	auto memory = mapped->Memory();
+	return make_shared_ptr<CSVBufferHandle>(memory.buffer, memory.data + begin, size, buffer_size, pos + 1 == count,
+	                                        pos);
 }
 
 shared_ptr<CSVBufferHandle> CSVRandomAccessBufferManager::GetBuffer(const idx_t pos) {
+	if (mapped) {
+		return MappedBuffer(pos);
+	}
 	shared_ptr<CSVBuffer> buffer;
 	{
 		lock_guard<mutex> parallel_lock(main_mutex);
@@ -35,30 +40,14 @@ shared_ptr<CSVBufferHandle> CSVRandomAccessBufferManager::GetBuffer(const idx_t 
 			return nullptr;
 		}
 		if (!cached_buffers[pos]) {
-			cached_buffers[pos] = CreateBuffer(pos);
+			cached_buffers[pos] = make_shared_ptr<CSVBuffer>(context, buffer_size, KnownBufferSize(pos),
+			                                                 pos * buffer_size, pos, pos + 1 == cached_buffers.size());
 		}
 		buffer = cached_buffers[pos];
 	}
 	// the load of a fresh or evicted buffer runs inside Pin, under the buffer's own lock,
 	// so loads of different buffers proceed in parallel
-	return buffer->Pin(*file_handle);
-}
-
-CSVBufferResidency CSVRandomAccessBufferManager::GetBufferResidency(const idx_t pos,
-                                                                    shared_ptr<CSVBufferHandle> &handle) {
-	shared_ptr<CSVBuffer> buffer;
-	{
-		lock_guard<mutex> parallel_lock(main_mutex);
-		if (pos >= cached_buffers.size()) {
-			return CSVBufferResidency::END_OF_FILE;
-		}
-		if (!cached_buffers[pos]) {
-			return CSVBufferResidency::NEEDS_LOAD;
-		}
-		buffer = cached_buffers[pos];
-	}
-	// a buffer with a load in flight reports NEEDS_LOAD, the caller's load task then doubles as a wait handle
-	return buffer->TryPin(handle) ? CSVBufferResidency::IN_MEMORY : CSVBufferResidency::NEEDS_LOAD;
+	return buffer->Pin(*file_handle, sniffing);
 }
 
 void CSVRandomAccessBufferManager::ResetBuffer(const idx_t buffer_idx) {

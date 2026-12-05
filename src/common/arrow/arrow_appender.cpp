@@ -14,11 +14,6 @@
 
 namespace duckdb {
 
-//! A 32-byte little-endian two's complement Arrow decimal256 value
-struct ArrowDecimal256 {
-	uint64_t words[4];
-};
-
 //! Converts the BIGNUM blob of a wide decimal into an Arrow decimal256
 struct ArrowWideDecimalConverter {
 	template <class TGT, class SRC>
@@ -26,15 +21,6 @@ struct ArrowWideDecimalConverter {
 		TGT result;
 		DecimalHelper<bignum_t>::ToTwosComplement(input, data_ptr_cast(&result), sizeof(TGT), false);
 		return result;
-	}
-
-	static bool SkipNulls() {
-		return true;
-	}
-
-	template <class TGT>
-	static void SetNull(TGT &value) {
-		memset(&value, 0, sizeof(TGT));
 	}
 };
 
@@ -49,15 +35,6 @@ struct ArrowUhugeintDecimal256Converter {
 		result.words[3] = 0;
 		return result;
 	}
-
-	static bool SkipNulls() {
-		return true;
-	}
-
-	template <class TGT>
-	static void SetNull(TGT &value) {
-		memset(&value, 0, sizeof(TGT));
-	}
 };
 
 //! Appends a UHUGEINT as an Arrow decimal128 (format version 1.0), which only holds values below 2^127
@@ -70,15 +47,6 @@ struct ArrowUhugeintDecimal128Converter {
 			                            input.ToString());
 		}
 		return input;
-	}
-
-	static bool SkipNulls() {
-		return true;
-	}
-
-	template <class TGT>
-	static void SetNull(TGT &value) {
-		value = TGT(0);
 	}
 };
 
@@ -123,6 +91,21 @@ idx_t ArrowAppender::ByteSize() const {
 		bytes += data->ByteSize();
 	}
 	return bytes;
+}
+
+vector<idx_t> ArrowAppender::AuxSizes() const {
+	vector<idx_t> sizes;
+	sizes.reserve(root_data.size());
+	for (auto &data : root_data) {
+		sizes.push_back(data->GetAuxBuffer().size());
+	}
+	return sizes;
+}
+
+void ArrowAppender::ReserveAux(const vector<idx_t> &sizes) {
+	for (idx_t i = 0; i < sizes.size() && i < root_data.size(); i++) {
+		root_data[i]->GetAuxBuffer().reserve(sizes[i]);
+	}
 }
 
 void ArrowAppender::ReleaseArray(ArrowArray *array) {

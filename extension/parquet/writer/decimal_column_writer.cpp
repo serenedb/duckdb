@@ -20,28 +20,6 @@ class ColumnWriterPageState;
 class ParquetWriter;
 class Vector;
 
-static void WriteParquetDecimal(hugeint_t input, data_ptr_t result) {
-	bool positive = input >= 0;
-	// numbers are stored as two's complement so some muckery is required
-	if (!positive) {
-		input = NumericLimits<hugeint_t>::Maximum() + input + 1;
-	}
-	uint64_t high_bytes = uint64_t(input.upper);
-	uint64_t low_bytes = input.lower;
-
-	for (idx_t i = 0; i < sizeof(uint64_t); i++) {
-		auto shift_count = (sizeof(uint64_t) - i - 1) * 8;
-		result[i] = (high_bytes >> shift_count) & 0xFF;
-	}
-	for (idx_t i = 0; i < sizeof(uint64_t); i++) {
-		auto shift_count = (sizeof(uint64_t) - i - 1) * 8;
-		result[sizeof(uint64_t) + i] = (low_bytes >> shift_count) & 0xFF;
-	}
-	if (!positive) {
-		result[0] |= 0x80;
-	}
-}
-
 class FixedDecimalStatistics : public ColumnWriterStatistics {
 public:
 	FixedDecimalStatistics() : min(NumericLimits<hugeint_t>::Maximum()), max(NumericLimits<hugeint_t>::Minimum()) {
@@ -53,7 +31,7 @@ public:
 public:
 	string GetStats(hugeint_t &input) {
 		data_t buffer[16];
-		WriteParquetDecimal(input, buffer);
+		Decimal::EncodeBigEndian(input, sizeof(hugeint_t), buffer);
 		return string(const_char_ptr_cast(buffer), 16);
 	}
 
@@ -121,7 +99,7 @@ void FixedDecimalColumnWriter::WriteVector(WriteStream &temp_writer, ColumnWrite
 	for (idx_t r = chunk_start; r < chunk_end; r++) {
 		if (mask.RowIsValid(r)) {
 			stats.Update(ptr[r]);
-			WriteParquetDecimal(ptr[r], temp_buffer);
+			Decimal::EncodeBigEndian(ptr[r], sizeof(hugeint_t), temp_buffer);
 			temp_writer.WriteData(temp_buffer, 16);
 		}
 	}
@@ -180,6 +158,21 @@ public:
 	}
 	string GetMaxValue() override {
 		return HasStats() ? GetStats(max) : string();
+	}
+
+	void Merge(const ColumnWriterStatistics &other_p) override {
+		auto &other = other_p.Cast<WideDecimalStatistics>();
+		if (!other.has_stats) {
+			return;
+		}
+		Update(bignum_t(string_t(other.min)));
+		Update(bignum_t(string_t(other.max)));
+	}
+	int CompareMin(const ColumnWriterStatistics &other_p) const override {
+		return min.compare(other_p.Cast<WideDecimalStatistics>().min);
+	}
+	int CompareMax(const ColumnWriterStatistics &other_p) const override {
+		return max.compare(other_p.Cast<WideDecimalStatistics>().max);
 	}
 };
 

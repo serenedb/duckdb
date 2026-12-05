@@ -1,5 +1,6 @@
 #include "test_helpers.hpp"
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 #include "bound_file_system.hpp"
 #include "test_exception_matcher.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -30,6 +31,8 @@
 #include "duckdb/storage/external_file_cache/cache_validation.hpp"
 #include "duckdb/storage/external_file_cache/input_file_reader.hpp"
 #include "duckdb/storage/external_file_cache/caching_file_system.hpp"
+#include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
+#include "duckdb/formats/row_remote.hpp"
 #include "duckdb/storage/external_file_cache/external_file_cache.hpp"
 #include "duckdb/storage/external_file_cache/read_ahead_window.hpp"
 
@@ -4738,11 +4741,6 @@ TEST_CASE("A file that changed after the cache learned its version is read and k
 	const auto holds = [](CachingFileHandle &handle, idx_t block, char byte) {
 		return ReadFull(handle, BLOCK, block * BLOCK) == string(BLOCK, byte);
 	};
-	const auto holds_in_order = [](CachingFileHandle &handle, idx_t block, char byte) {
-		string bytes(BLOCK, '\0');
-		handle.ReadInOrder(BLOCK, block * BLOCK).CopyTo(data_ptr_cast(bytes.data()), BLOCK);
-		return bytes == string(BLOCK, byte);
-	};
 	const auto with_database = [&](auto &&callback) {
 		DBConfig config;
 		config.SetOptionByName("external_file_cache_remote_max_block_size", Value::UBIGINT(BLOCK));
@@ -4777,8 +4775,9 @@ TEST_CASE("A file that changed after the cache learned its version is read and k
 		REQUIRE(handle->GetVersionTag() == "v1");
 		if (reads_ahead) {
 			for (idx_t block = 0; block < KNOWN; block++) {
-				REQUIRE(holds_in_order(*handle, block, 'A'));
+				REQUIRE(holds(*handle, block, 'A'));
 			}
+			handle->ReadAhead(BLOCK, KNOWN * BLOCK, 0);
 			REQUIRE(handle->GetVersionTag() == "v2");
 		}
 		for (idx_t block = KNOWN; block < BLOCKS; block++) {
@@ -5875,6 +5874,77 @@ TEST_CASE("External file cache benchmark: concurrent buffer manager allocations 
 		                threads, double(threads * ALLOCATIONS) / elapsed / 1000.0,
 		                elapsed * 1000000.0 / double(ALLOCATIONS));
 	}
+}
+
+TEST_CASE("A remote row source has the cache fetch its next batch while its reader is still in the batch before",
+          "[external_file_cache]") {
+	DuckDB db = MakeCacheLocalFilesDB();
+	auto &context = db.instance->GetContext();
+	CountingSourceFileSystem fs;
+	TestFile file("remote_row_source_ahead.bin", 40 * BLOCK);
+	BoundFileSystem bound_fs(fs, context);
+	auto wrapper = make_shared_ptr<CachingFileSystemWrapper>(bound_fs, *db.instance, CachingMode::ALWAYS_CACHE);
+	auto handle = wrapper->OpenFile(context, MakeTestOpenFileInfo(file.path), FileFlags::FILE_FLAGS_READ);
+	RemoteRowSource source(context, *handle, 40 * BLOCK, BufferAllocator::Get(*db.instance));
+	REQUIRE(source.cached);
+	auto cursor = source.Cursor();
+	fs.Hold(true);
+	fs.ReleaseRead(0);
+	fs.ReleaseRead(8 * BLOCK);
+	vector<uint8_t> bytes(40 * BLOCK);
+	REQUIRE(cursor->Read(char_ptr_cast(bytes.data()), 8 * BLOCK, 0) == 8 * BLOCK);
+	REQUIRE(cursor->Read(char_ptr_cast(bytes.data() + 8 * BLOCK), 1, 8 * BLOCK) == 1);
+	fs.AwaitReads(3);
+	auto reads = fs.TakeReads();
+	std::sort(reads.begin(), reads.end());
+	REQUIRE(reads == vector<pair<idx_t, idx_t>> {{0, 8 * BLOCK}, {8 * BLOCK, 16 * BLOCK}, {24 * BLOCK, 16 * BLOCK}});
+	fs.Hold(false);
+	const idx_t rest = 40 * BLOCK - (8 * BLOCK + 1);
+	REQUIRE(cursor->Read(char_ptr_cast(bytes.data() + 8 * BLOCK + 1), rest, 8 * BLOCK + 1) == rest);
+	REQUIRE(HoldsExpectedBytesAt(bytes.data(), bytes.size(), 0));
+	REQUIRE(fs.TakeReads().empty());
+}
+
+TEST_CASE("A remote row source asks again for what the cache left of a batch above its bytes in flight",
+          "[external_file_cache]") {
+	constexpr idx_t MEGABYTE = idx_t(1) << 20;
+	constexpr idx_t STEP = MEGABYTE / 4;
+	const idx_t file_size = 127 * MEGABYTE + ExternalFileCache::MAX_FILE_IN_FLIGHT + 32 * MEGABYTE;
+	const auto path = TestCreatePath("remote_row_source_budget.bin");
+	{
+		auto handle =
+		    TestLocalFileSystem().OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		data_t last = 0;
+		handle->Write(TestServicesContext(), &last, 1, file_size - 1);
+	}
+	{
+		DuckDB db = MakeCacheLocalFilesDB();
+		auto &context = db.instance->GetContext();
+		CountingSourceFileSystem fs;
+		BoundFileSystem bound_fs(fs, context);
+		auto wrapper = make_shared_ptr<CachingFileSystemWrapper>(bound_fs, *db.instance, CachingMode::ALWAYS_CACHE);
+		auto handle = wrapper->OpenFile(context, MakeTestOpenFileInfo(path), FileFlags::FILE_FLAGS_READ);
+		RemoteRowSource source(context, *handle, file_size, BufferAllocator::Get(*db.instance));
+		auto cursor = source.Cursor();
+		fs.Throttle(absl::Milliseconds(20), 0);
+		const vector<uint8_t> zeros(STEP);
+		idx_t equal_steps = 0;
+		for (idx_t offset = 0; offset < file_size; offset += STEP) {
+			vector<uint8_t> bytes(STEP, 1);
+			equal_steps += cursor->Read(char_ptr_cast(bytes.data()), STEP, offset) == STEP && bytes == zeros;
+		}
+		REQUIRE(equal_steps == file_size / STEP);
+		auto reads = fs.TakeReads();
+		REQUIRE(reads.size() <= file_size / (2 * MEGABYTE));
+		std::sort(reads.begin(), reads.end());
+		idx_t next = 0;
+		for (const auto &read : reads) {
+			REQUIRE(read.first == next);
+			next += read.second;
+		}
+		REQUIRE(next == file_size);
+	}
+	TestLocalFileSystem().RemoveFile(path);
 }
 
 TEST_CASE("External file cache benchmark: cold reads of a 16 MiB range from a slow source",

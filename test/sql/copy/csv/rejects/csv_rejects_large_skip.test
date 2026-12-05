@@ -1,0 +1,18 @@
+# name: test/sql/copy/csv/rejects/csv_rejects_large_skip.test
+# description: reject_scans holds its largest number for more skipped rows than that
+# group: [rejects]
+
+require skip_reload
+
+statement ok
+COPY (SELECT i FROM range(10) t(i)) TO '{TEST_DIR}/large_skip.csv' (HEADER false);
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/large_skip.csv', columns = {'a': 'INTEGER'}, header = false, auto_detect = false, skip = 9223372036854775807, store_rejects = true);
+----
+0
+
+query I
+SELECT skip_rows FROM reject_scans;
+----
+4294967295

@@ -1098,6 +1098,9 @@ GenericCopyOptionValue:
   rules:
     - GenericCopyOptionValue
     - GenericCopyOptionOrderList
+    - CopyFormatKeyword
+    - CopyBooleanKeyword
+    - CopyVerboseKeyword
     - GenericCopyOptionExpression
 
 MacroParameter:

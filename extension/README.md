@@ -63,18 +63,18 @@ declarations. An extension project can therefore supply its own repository URLs 
 
 ```bash
 EXTENSION_CONFIGS=/path/to/project/extension_config.cmake \
-BUILD_EXTENSIONS='httpfs;avro;aws' make reldebug
+BUILD_EXTENSIONS='httpfs;azure;aws' make reldebug
 ```
 
 `EXTENSION_CONFIGS` is a semicolon-separated list; earlier files take precedence over later
 files. Make passes it to CMake as `DUCKDB_EXTENSION_CONFIGS`.
 
 To own the entire directory of named configs, set `EXTENSION_CONFIG_BASE_DIR`. For example,
-the following reads `httpfs.cmake` and `avro.cmake` from the project's directory:
+the following reads `httpfs.cmake` and `azure.cmake` from the project's directory:
 
 ```bash
 EXTENSION_CONFIG_BASE_DIR=/path/to/project/extension-configs \
-BUILD_EXTENSIONS='httpfs;avro' make reldebug
+BUILD_EXTENSIONS='httpfs;azure' make reldebug
 ```
 
 The default is DuckDB's `.github/config/extensions`. A custom directory replaces that

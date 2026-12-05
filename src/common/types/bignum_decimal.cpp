@@ -347,6 +347,11 @@ string DecimalHelper<bignum_t>::ToString(const bignum_t &value, uint32_t width, 
 	return FormatScaled(value, scale, context);
 }
 
+void DecimalHelper<bignum_t>::ToString(BignumCastScratch &scratch, const bignum_t &value, uint32_t scale,
+                                       string &result) {
+	FormatScaled(scratch, result, value, scale);
+}
+
 bool DecimalHelper<bignum_t>::TryParse(const char *data, idx_t size, uint32_t width, uint32_t scale, string &result,
                                        char decimal_separator, optional_ptr<ClientContext> context) {
 	idx_t pos = 0;
@@ -738,6 +743,10 @@ string DecimalHelper<bignum_t>::FromTwosComplement(const_data_ptr_t data, idx_t 
 	}
 	if (size - start == 1 && magnitude[start] == 0) {
 		return Bignum::InitializeBignumZero();
+	}
+	if (size - start > Bignum::MAX_DATA_SIZE) {
+		throw InvalidInputException("A decimal of %llu bytes does not fit a BIGNUM, which holds at most %llu bytes",
+		                            size - start, idx_t(Bignum::MAX_DATA_SIZE));
 	}
 	return Bignum::FromByteArray(magnitude.data() + start, size - start, negative);
 }

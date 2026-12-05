@@ -43,7 +43,7 @@ TEST_CASE("A task error that fails to be created for another reason is not repor
 }
 
 TEST_CASE("Parsing the JSON message of an error throws std::bad_alloc when memory runs out", "[api]") {
-	// yyjson reports an input this long as an allocation failure before reading it
+	// an input this long cannot be copied, which is an allocation failure before it is read
 	string json = "{}";
 	JSONParseError error;
 	REQUIRE_THROWS_AS(JSONDocument::TryParse(json.c_str(), NumericLimits<idx_t>::Maximum(), error), std::bad_alloc);

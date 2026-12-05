@@ -1062,16 +1062,15 @@ data_ptr_t BufferAllocatorData::Reallocate(data_ptr_t pointer, idx_t old_size, i
 	if (old_size == size) {
 		return pointer;
 	}
-	// Keep logical growth charged while BlockAllocator decides whether optional rounding fits. This does not
-	// impose admission on the required bytes, and failure releases only this provisional growth.
-	TempBufferPoolReservation growth(MemoryTag::ALLOCATOR, manager.GetBufferPool(),
-	                                 size > old_size ? size - old_size : 0);
-	auto result = BlockAllocator::Get(manager.db).ReallocateData(pointer, old_size, size);
-	if (size < old_size) {
-		// Release logical shrinkage only after the allocator has accounted any newly retained padding.
-		Release(old_size - size);
+	if (size > old_size) {
+		auto growth = Reserve(size - old_size);
+		auto result = BlockAllocator::Get(manager.db).ReallocateData(pointer, old_size, size);
+		growth.size = 0;
+		return result;
 	}
-	growth.size = 0;
+	auto result = BlockAllocator::Get(manager.db).ReallocateData(pointer, old_size, size);
+	// Release logical shrinkage only after the allocator has accounted any newly retained padding.
+	Release(old_size - size);
 	return result;
 }
 

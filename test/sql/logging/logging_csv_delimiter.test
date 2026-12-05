@@ -1,0 +1,18 @@
+# name: test/sql/logging/logging_csv_delimiter.test
+# description: Log entries that contain the delimiter of the log file are quoted
+# group: [logging]
+
+require noforcestorage
+
+require notwindows
+
+statement ok
+CALL enable_logging(['QueryLog'], storage='file', storage_config={'path': '{TEMP_DIR}/logging_csv_delimiter.csv', 'delim': ';'});
+
+statement ok
+SELECT 'a;b' AS s;
+
+query I
+SELECT message FROM read_csv('{TEMP_DIR}/logging_csv_delimiter.csv', delim=';');
+----
+SELECT 'a;b' AS s

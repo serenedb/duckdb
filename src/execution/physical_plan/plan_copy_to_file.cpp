@@ -44,7 +44,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCopyToFile &op, Physi
 	}
 	auto mode = CopyFunctionExecutionMode::REGULAR_COPY_TO_FILE;
 	if (op.function.execution_mode) {
-		mode = op.function.execution_mode(preserve_insertion_order, supports_batch_index);
+		mode = op.function.execution_mode(preserve_insertion_order, supports_batch_index, *op.bind_data);
 	}
 	if (mode == CopyFunctionExecutionMode::BATCH_COPY_TO_FILE) {
 		if (!supports_batch_index) {
@@ -59,8 +59,10 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCopyToFile &op, Physi
 		cast_copy.use_tmp_file = op.use_tmp_file;
 		cast_copy.children.push_back(plan);
 		cast_copy.return_type = op.return_type;
-		cast_copy.query_names = op.query_names;
-		cast_copy.query_types = op.query_types;
+		if (CopyFunctionReturnsColumnTypes(op.return_type)) {
+			cast_copy.query_names = op.GetReturnedNames(context);
+			cast_copy.query_types = op.query_types;
+		}
 		cast_copy.write_empty_file = op.write_empty_file;
 
 		cast_copy.batch_size = op.batch_size;
@@ -91,8 +93,10 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCopyToFile &op, Physi
 	cast_copy.file_size_bytes = op.file_size_bytes;
 
 	cast_copy.return_type = op.return_type;
-	cast_copy.query_names = op.query_names;
-	cast_copy.query_types = op.query_types;
+	if (CopyFunctionReturnsColumnTypes(op.return_type)) {
+		cast_copy.query_names = op.GetReturnedNames(context);
+		cast_copy.query_types = op.query_types;
+	}
 	cast_copy.partition_output = op.partition_output;
 	cast_copy.partition_columns = op.partition_columns;
 	cast_copy.write_partition_columns = op.write_partition_columns;

@@ -5,6 +5,7 @@
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/hugeint.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/number_text.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/windows_undefs.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -60,10 +61,8 @@ const hugeint_t Hugeint::POWERS_OF_TEN[] {
     hugeint_t(1000000000000000000) * hugeint_t(1000000000000000000) * hugeint_t(100)};
 
 string Hugeint::ToString(hugeint_t input) {
-	char buffer[NumericLimits<hugeint_t>::Digits() + 1];
-	auto end = buffer + sizeof(buffer);
-	auto start = NumericHelper::FormatSigned(input, end);
-	return string(start, end);
+	char buffer[NumberText::SLACK];
+	return string(buffer, NumberText::WriteSigned(input, buffer));
 }
 
 //===--------------------------------------------------------------------===//

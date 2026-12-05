@@ -1,33 +1,13 @@
 #include "json_schema_inference.hpp"
 
 #include "duckdb/common/enum_util.hpp"
+#include "duckdb/formats/value_parsers.hpp"
 #include "json_geojson.hpp"
 #include "json_scan.hpp"
 #include "json_transform.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 
 namespace duckdb {
-
-static bool IsNumeric(LogicalTypeId type) {
-	return type == LogicalTypeId::DOUBLE || type == LogicalTypeId::UBIGINT || type == LogicalTypeId::BIGINT ||
-	       type == LogicalTypeId::HUGEINT;
-}
-
-static LogicalTypeId MaxNumericType(const LogicalTypeId &a, const LogicalTypeId &b) {
-	D_ASSERT(a != b);
-	if (a == LogicalTypeId::DOUBLE || b == LogicalTypeId::DOUBLE) {
-		return LogicalTypeId::DOUBLE;
-	}
-	if (a == LogicalTypeId::HUGEINT || b == LogicalTypeId::HUGEINT) {
-		return LogicalTypeId::HUGEINT;
-	}
-	// One is BIGINT and the other is UBIGINT - need HUGEINT to represent both ranges
-	if ((a == LogicalTypeId::BIGINT && b == LogicalTypeId::UBIGINT) ||
-	    (a == LogicalTypeId::UBIGINT && b == LogicalTypeId::BIGINT)) {
-		return LogicalTypeId::HUGEINT;
-	}
-	return LogicalTypeId::BIGINT;
-}
 
 JSONStructureNode::JSONStructureNode(const bool case_insensitive_keys_p)
     : count(0), null_count(0), case_insensitive_keys(case_insensitive_keys_p) {
@@ -79,13 +59,13 @@ JSONStructureDescription &JSONStructureNode::GetOrCreateDescription(const Logica
 	}
 
 	// Check if type is already in there or if we can merge numerics
-	const auto is_numeric = IsNumeric(type);
+	const auto is_numeric = JSONCommon::IsNumeric(type);
 	for (auto &description : descriptions) {
 		if (type == description.type) {
 			return description;
 		}
-		if (is_numeric && IsNumeric(description.type)) {
-			description.type = MaxNumericType(type, description.type);
+		if (is_numeric && JSONCommon::IsNumeric(description.type)) {
+			description.type = JSONCommon::MaxNumericType(type, description.type);
 			return description;
 		}
 	}
@@ -152,7 +132,7 @@ void JSONStructureNode::InitializeCandidateTypes(const idx_t max_depth, const bo
 	}
 }
 
-void JSONStructureNode::RefineCandidateTypes(yyjson_val *vals[], const idx_t val_count, Vector &string_vector,
+void JSONStructureNode::RefineCandidateTypes(const JSONNode *vals[], const idx_t val_count, Vector &string_vector,
                                              ArenaAllocator &allocator, MutableDateFormatMap &date_format_map,
                                              const bool user_specified_timestamp_format) {
 	if (descriptions.size() != 1) {
@@ -178,7 +158,7 @@ void JSONStructureNode::RefineCandidateTypes(yyjson_val *vals[], const idx_t val
 	}
 }
 
-void JSONStructureNode::RefineCandidateTypesArray(yyjson_val *vals[], const idx_t val_count, Vector &string_vector,
+void JSONStructureNode::RefineCandidateTypesArray(const JSONNode *vals[], const idx_t val_count, Vector &string_vector,
                                                   ArenaAllocator &allocator, MutableDateFormatMap &date_format_map,
                                                   const bool user_specified_timestamp_format) {
 	D_ASSERT(descriptions.size() == 1 && descriptions[0].type == LogicalTypeId::LIST);
@@ -188,22 +168,20 @@ void JSONStructureNode::RefineCandidateTypesArray(yyjson_val *vals[], const idx_
 
 	idx_t total_list_size = 0;
 	for (idx_t i = 0; i < val_count; i++) {
-		if (vals[i] && !unsafe_yyjson_is_null(vals[i])) {
-			D_ASSERT(yyjson_is_arr(vals[i]));
-			total_list_size += unsafe_yyjson_get_len(vals[i]);
+		if (vals[i] && vals[i]->type != JSONValueType::JSON_NULL) {
+			D_ASSERT(vals[i]->type == JSONValueType::ARRAY);
+			total_list_size += vals[i]->size;
 		}
 	}
 
 	idx_t offset = 0;
-	auto child_vals =
-	    reinterpret_cast<yyjson_val **>(allocator.AllocateAligned(total_list_size * sizeof(yyjson_val *)));
+	auto child_vals = reinterpret_cast<const JSONNode **>(
+	    allocator.AllocateAligned(MaxValue<idx_t>(total_list_size, 1) * sizeof(const JSONNode *)));
 
-	size_t idx, max;
-	yyjson_val *child_val;
 	for (idx_t i = 0; i < val_count; i++) {
-		if (vals[i] && !unsafe_yyjson_is_null(vals[i])) {
-			yyjson_arr_foreach(vals[i], idx, max, child_val) {
-				child_vals[offset++] = child_val;
+		if (vals[i] && vals[i]->type != JSONValueType::JSON_NULL) {
+			for (auto &child_val : vals[i]->Elements()) {
+				child_vals[offset++] = &child_val;
 			}
 		}
 	}
@@ -211,39 +189,36 @@ void JSONStructureNode::RefineCandidateTypesArray(yyjson_val *vals[], const idx_
 	                           user_specified_timestamp_format);
 }
 
-void JSONStructureNode::RefineCandidateTypesObject(yyjson_val *vals[], const idx_t val_count, Vector &string_vector,
+void JSONStructureNode::RefineCandidateTypesObject(const JSONNode *vals[], const idx_t val_count, Vector &string_vector,
                                                    ArenaAllocator &allocator, MutableDateFormatMap &date_format_map,
                                                    const bool user_specified_timestamp_format) {
 	D_ASSERT(descriptions.size() == 1 && descriptions[0].type == LogicalTypeId::STRUCT);
 	auto &desc = descriptions[0];
 
 	const idx_t child_count = desc.children.size();
-	vector<yyjson_val **> child_vals;
+	vector<const JSONNode **> child_vals;
 	child_vals.reserve(child_count);
 	for (idx_t child_idx = 0; child_idx < child_count; child_idx++) {
-		child_vals.emplace_back(
-		    reinterpret_cast<yyjson_val **>(allocator.AllocateAligned(val_count * sizeof(yyjson_val *))));
+		child_vals.emplace_back(reinterpret_cast<const JSONNode **>(
+		    allocator.AllocateAligned(MaxValue<idx_t>(val_count, 1) * sizeof(const JSONNode *))));
 	}
 
-	const auto found_keys = reinterpret_cast<bool *>(allocator.AllocateAligned(sizeof(bool) * child_count));
+	const auto found_keys =
+	    reinterpret_cast<bool *>(allocator.AllocateAligned(sizeof(bool) * MaxValue<idx_t>(child_count, 1)));
 
-	const auto &key_map = desc.key_map;
-	size_t idx, max;
-	yyjson_val *child_key, *child_val;
 	for (idx_t i = 0; i < val_count; i++) {
-		if (vals[i] && !unsafe_yyjson_is_null(vals[i])) {
+		if (vals[i] && vals[i]->type != JSONValueType::JSON_NULL) {
 			idx_t found_key_count = 0;
 			memset(found_keys, false, child_count);
 
-			D_ASSERT(yyjson_is_obj(vals[i]));
-			yyjson_obj_foreach(vals[i], idx, max, child_key, child_val) {
-				D_ASSERT(yyjson_is_str(child_key));
-				const auto key_ptr = unsafe_yyjson_get_str(child_key);
-				const auto key_len = unsafe_yyjson_get_len(child_key);
-				auto it = key_map.find({key_ptr, key_len});
-				D_ASSERT(it != key_map.end());
-				const auto child_idx = it->second;
-				child_vals[child_idx][i] = child_val;
+			D_ASSERT(vals[i]->type == JSONValueType::OBJECT);
+			idx_t next = 0;
+			for (auto &child_key : vals[i]->Keys()) {
+				const auto found = desc.FindChild(child_key.str, child_key.size, next);
+				D_ASSERT(found.IsValid());
+				const auto child_idx = found.GetIndex();
+				next = child_idx + 1;
+				child_vals[child_idx][i] = &child_key + 1;
 				found_key_count += !found_keys[child_idx];
 				found_keys[child_idx] = true;
 			}
@@ -269,15 +244,27 @@ void JSONStructureNode::RefineCandidateTypesObject(yyjson_val *vals[], const idx
 	}
 }
 
-void JSONStructureNode::RefineCandidateTypesString(yyjson_val *vals[], const idx_t val_count, Vector &string_vector,
+void JSONStructureNode::RefineCandidateTypesString(const JSONNode *vals[], const idx_t val_count, Vector &string_vector,
                                                    MutableDateFormatMap &date_format_map,
                                                    const bool user_specified_timestamp_format) {
 	D_ASSERT(descriptions.size() == 1 && descriptions[0].type == LogicalTypeId::VARCHAR);
 	if (descriptions[0].candidate_types.empty()) {
 		return;
 	}
-	JSONTransformOptions options;
-	JSONTransform::GetStringVector(vals, val_count, LogicalType::SQLNULL, string_vector, options);
+	if (val_count > STANDARD_VECTOR_SIZE) {
+		string_vector.Initialize(VectorDataInitialization::UNINITIALIZED, val_count);
+	}
+	auto strings = FlatVector::GetDataMutable<string_t>(string_vector);
+	auto &validity = FlatVector::ValidityMutable(string_vector);
+	validity.SetAllValid(val_count);
+	for (idx_t i = 0; i < val_count; i++) {
+		const auto val = vals[i];
+		if (!val || val->type != JSONValueType::STRING) {
+			validity.SetInvalid(i);
+			continue;
+		}
+		strings[i] = string_t(val->str, val->size);
+	}
 	EliminateCandidateTypes(val_count, string_vector, date_format_map, user_specified_timestamp_format);
 }
 
@@ -327,6 +314,27 @@ static void UpdateTimestampOffsetState(JSONStructureDescription &description, co
 	}
 }
 
+static bool StringsParse(const LogicalType &type, Vector &string_vector, Vector &result_vector, const idx_t count) {
+	if (!HasValueParser(type)) {
+		string error_message;
+		return VectorOperations::DefaultTryCast(string_vector, result_vector, count, &error_message, true);
+	}
+	const StrpTimeFormat no_format;
+	const auto strings = FlatVector::GetData<string_t>(string_vector);
+	const auto &validity = FlatVector::Validity(string_vector);
+	for (idx_t i = 0; i < count; i++) {
+		if (!validity.RowIsValid(i)) {
+			continue;
+		}
+		const auto &value = strings[i];
+		const ValueParseContext context {&no_format, &no_format, value.GetData() + value.GetSize(), '.'};
+		if (!ValueParses(type, value.GetData(), value.GetSize(), context)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void JSONStructureNode::EliminateCandidateTypes(const idx_t vec_count, Vector &string_vector,
                                                 MutableDateFormatMap &date_format_map,
                                                 const bool user_specified_timestamp_format) {
@@ -373,13 +381,10 @@ void JSONStructureNode::EliminateCandidateTypes(const idx_t vec_count, Vector &s
 			} else {
 				candidate_types.pop_back();
 			}
+		} else if (!StringsParse(type, string_vector, result_vector, vec_count)) {
+			candidate_types.pop_back();
 		} else {
-			string error_message;
-			if (!VectorOperations::DefaultTryCast(string_vector, result_vector, vec_count, &error_message, true)) {
-				candidate_types.pop_back();
-			} else {
-				return;
-			}
+			return;
 		}
 	}
 }
@@ -442,8 +447,7 @@ bool JSONStructureNode::EliminateCandidateFormats(const idx_t vec_count, Vector 
 }
 
 JSONStructureDescription::JSONStructureDescription(const LogicalTypeId type_p, const bool case_insensitive_keys)
-    : type(type_p),
-      key_map(0, JSONKeyOptionalCaseHash {case_insensitive_keys}, JSONKeyOptionalCaseEquality {case_insensitive_keys}) {
+    : type(type_p), key_map(0, JSONKeyHash {case_insensitive_keys}, JSONKeyEquality {case_insensitive_keys}) {
 }
 
 static void SwapJSONStructureDescription(JSONStructureDescription &a, JSONStructureDescription &b) noexcept {
@@ -451,7 +455,6 @@ static void SwapJSONStructureDescription(JSONStructureDescription &a, JSONStruct
 	std::swap(a.key_map, b.key_map);
 	std::swap(a.children, b.children);
 	std::swap(a.candidate_types, b.candidate_types);
-	std::swap(a.has_large_ubigint, b.has_large_ubigint);
 	std::swap(a.timestamp_offset_state, b.timestamp_offset_state);
 }
 
@@ -474,102 +477,83 @@ JSONStructureNode &JSONStructureDescription::GetOrCreateChild() {
 }
 
 JSONStructureNode &JSONStructureDescription::GetOrCreateChild(const char *key_ptr, const size_t key_size) {
-	// Check if there is already a child with the same key
-	const JSONKey temp_key {key_ptr, key_size};
-	const auto it = key_map.find(temp_key);
-	if (it != key_map.end()) {
-		return children[it->second]; // Found it
+	return children[GetOrCreateChildIndex(key_ptr, key_size, children.size())];
+}
+
+optional_idx JSONStructureDescription::FindChild(const char *key_ptr, const size_t key_size, const idx_t hint) const {
+	if (hint < children.size()) {
+		const auto &key = *children[hint].key;
+		if (key.size() == key_size && memcmp(key.data(), key_ptr, key_size) == 0) {
+			return hint;
+		}
 	}
+	const auto it = key_map.find(std::string_view(key_ptr, key_size));
+	if (it == key_map.end()) {
+		return optional_idx();
+	}
+	return it->second;
+}
 
-	// Didn't find, create a new child (the first spelling of a key names it when keys are case-insensitive)
+idx_t JSONStructureDescription::GetOrCreateChildIndex(const char *key_ptr, const size_t key_size, const idx_t hint) {
+	const auto found = FindChild(key_ptr, key_size, hint);
+	if (found.IsValid()) {
+		return found.GetIndex();
+	}
 	children.emplace_back(key_ptr, key_size, key_map.hash_function().case_insensitive);
-	const auto &persistent_key_string = *children.back().key;
-	JSONKey new_key {persistent_key_string.c_str(), persistent_key_string.length()};
-	key_map.emplace(new_key, children.size() - 1);
-	return children.back();
+	key_map.emplace(std::string_view(*children.back().key), children.size() - 1);
+	return children.size() - 1;
 }
 
-JSONStructureNode &JSONStructureDescription::GetOrCreateChild(yyjson_val *key, yyjson_val *val,
-                                                              const bool ignore_errors, const bool detect_geojson,
-                                                              const idx_t depth) {
-	D_ASSERT(yyjson_is_str(key));
-	auto &child = GetOrCreateChild(unsafe_yyjson_get_str(key), unsafe_yyjson_get_len(key));
-	JSONStructure::ExtractStructure(val, child, ignore_errors, detect_geojson, depth);
-	return child;
-}
-
-static void ExtractStructureArray(yyjson_val *arr, JSONStructureNode &node, const bool ignore_errors,
-                                  const bool detect_geojson, const idx_t depth) {
-	D_ASSERT(yyjson_is_arr(arr));
+static void ExtractStructureArray(const JSONNode &arr, JSONStructureNode &node, const bool detect_geojson,
+                                  const idx_t max_depth) {
+	D_ASSERT(arr.type == JSONValueType::ARRAY);
 	auto &description = node.GetOrCreateDescription(LogicalTypeId::LIST);
 	auto &child = description.GetOrCreateChild();
 
-	size_t idx, max;
-	yyjson_val *val;
-	yyjson_arr_foreach(arr, idx, max, val) {
-		JSONStructure::ExtractStructure(val, child, ignore_errors, detect_geojson, depth + 1);
+	for (auto &val : arr.Elements()) {
+		JSONStructure::ExtractStructure(val, child, detect_geojson, max_depth - 1);
 	}
 }
 
-static void ExtractStructureObject(yyjson_val *obj, JSONStructureNode &node, const bool ignore_errors,
-                                   const bool detect_geojson, const idx_t depth) {
-	D_ASSERT(yyjson_is_obj(obj));
+static void ExtractStructureObject(const JSONNode &obj, JSONStructureNode &node, const bool detect_geojson,
+                                   const idx_t max_depth) {
+	D_ASSERT(obj.type == JSONValueType::OBJECT);
 	auto &description = node.GetOrCreateDescription(LogicalTypeId::STRUCT);
-
-	// Keep track of keys so we can detect duplicates
-	unordered_set<string> obj_keys;
-	case_insensitive_set_t ci_obj_keys;
-
-	size_t idx, max;
-	yyjson_val *key, *val;
-	yyjson_obj_foreach(obj, idx, max, key, val) {
-		const string obj_key(unsafe_yyjson_get_str(key), unsafe_yyjson_get_len(key));
-		auto insert_result = obj_keys.insert(obj_key);
-		if (!ignore_errors && !insert_result.second) { // Exact match
-			JSONCommon::ThrowValFormatError("Duplicate key \"" + obj_key + "\" in object %s", obj);
-		}
-		auto ci_insert_result = ci_obj_keys.insert(obj_key);
-		if (!ignore_errors && !ci_insert_result.second) { // Case-insensitive match
-			JSONCommon::ThrowValFormatError("Duplicate key (different case) \"" + obj_key + "\" and \"" +
-			                                    *ci_insert_result.first + "\" in object %s",
-			                                obj);
-		}
-		description.GetOrCreateChild(key, val, ignore_errors, detect_geojson, depth + 1);
+	idx_t next = 0;
+	for (auto &key : obj.Keys()) {
+		D_ASSERT(key.type == JSONValueType::STRING);
+		const auto child = description.GetOrCreateChildIndex(key.str, key.size, next);
+		next = child + 1;
+		JSONStructure::ExtractStructure(*(&key + 1), description.children[child], detect_geojson, max_depth - 1);
 	}
 }
 
-static void ExtractStructureVal(yyjson_val *val, JSONStructureNode &node) {
-	D_ASSERT(!yyjson_is_arr(val) && !yyjson_is_obj(val));
-	const auto val_type = JSONCommon::ValTypeToLogicalTypeId(val);
-	auto &desc = node.GetOrCreateDescription(val_type);
-	if (val_type == LogicalTypeId::UBIGINT &&
-	    unsafe_yyjson_get_uint(val) > static_cast<uint64_t>(NumericLimits<int64_t>::Maximum())) {
-		desc.has_large_ubigint = true;
-	}
+static void ExtractStructureVal(const JSONNode &val, JSONStructureNode &node) {
+	D_ASSERT(!val.IsContainer());
+	node.GetOrCreateDescription(JSONCommon::ValTypeToLogicalTypeId(val));
 }
 
-void JSONStructure::ExtractStructure(yyjson_val *val, JSONStructureNode &node, const bool ignore_errors,
-                                     const bool detect_geojson, const idx_t depth) {
-	if (depth >= JSONCommon::MAX_RECURSION_DEPTH) {
-		throw InvalidInputException("JSON exceeds maximum recursion depth of %d", JSONCommon::MAX_RECURSION_DEPTH);
-	}
+void JSONStructure::ExtractStructure(const JSONNode &val, JSONStructureNode &node, const bool detect_geojson,
+                                     const idx_t max_depth) {
 	node.count++;
-	const auto tag = yyjson_get_tag(val);
-	if (tag == (YYJSON_TYPE_NULL | YYJSON_SUBTYPE_NONE)) {
+	if (val.type == JSONValueType::JSON_NULL) {
 		node.null_count++;
 	}
+	if (max_depth == 0) {
+		return;
+	}
 
-	switch (tag) {
-	case YYJSON_TYPE_ARR | YYJSON_SUBTYPE_NONE:
-		return ExtractStructureArray(val, node, ignore_errors, detect_geojson, depth);
-	case YYJSON_TYPE_OBJ | YYJSON_SUBTYPE_NONE:
+	switch (val.type) {
+	case JSONValueType::ARRAY:
+		return ExtractStructureArray(val, node, detect_geojson, max_depth);
+	case JSONValueType::OBJECT:
 		// A GeoJSON geometry is a leaf: it becomes GEOMETRY rather than a struct of type/coordinates. Detecting it
 		// here (rather than on the finished tree) means geometries of different kinds still merge into one type.
-		if (detect_geojson && JSONGeometry::IsGeoJSONGeometry(val)) {
+		if (detect_geojson && JSONGeometry::IsGeoJSONGeometry(&val)) {
 			node.GetOrCreateDescription(LogicalTypeId::GEOMETRY);
 			return;
 		}
-		return ExtractStructureObject(val, node, ignore_errors, detect_geojson, depth);
+		return ExtractStructureObject(val, node, detect_geojson, max_depth);
 	default:
 		return ExtractStructureVal(val, node);
 	}
@@ -610,9 +594,6 @@ static void MergeNodeVal(JSONStructureNode &merged, const JSONStructureDescripti
                          const bool node_initialized) {
 	D_ASSERT(child_desc.type != LogicalTypeId::LIST && child_desc.type != LogicalTypeId::STRUCT);
 	auto &merged_desc = merged.GetOrCreateDescription(child_desc.type);
-	if (child_desc.has_large_ubigint) {
-		merged_desc.has_large_ubigint = true;
-	}
 	if (merged_desc.type != LogicalTypeId::VARCHAR || !node_initialized || merged.descriptions.size() != 1) {
 		return;
 	}
@@ -875,10 +856,7 @@ LogicalType JSONStructure::StructureToType(ClientContext &context, const JSONStr
 	case LogicalTypeId::VARCHAR:
 		return StructureToTypeString(node);
 	case LogicalTypeId::UBIGINT:
-		if (desc.has_large_ubigint) {
-			return LogicalTypeId::HUGEINT;
-		}
-		return LogicalTypeId::BIGINT;
+		return LogicalTypeId::HUGEINT;
 	case LogicalTypeId::SQLNULL:
 		return LogicalType::SQLNULL;
 	case LogicalTypeId::GEOMETRY:

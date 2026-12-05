@@ -56,7 +56,7 @@ SELECT line, error_type FROM reject_errors;
 statement error
 SELECT g FROM read_csv('{TEMP_DIR}/malformed_wkt.csv', columns={'g': 'GEOMETRY'}, header=true);
 ----
-Could not convert string "POINT(1" to 'GEOMETRY'
+Could not convert string 'POINT(1' to GEOMETRY
 
 statement ok
 CREATE TABLE geoms (g GEOMETRY);

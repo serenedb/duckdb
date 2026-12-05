@@ -158,6 +158,18 @@ BindResult ExpressionBinder::BindGroupingInEnclosingScope(OperatorExpression &op
 	return BindResult(std::move(bind_error));
 }
 
+static bool IsJSONMemberName(const Expression &key) {
+	if (key.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+		return false;
+	}
+	auto &value = key.Cast<BoundConstantExpression>().GetValue();
+	if (value.IsNull() || value.type().id() != LogicalTypeId::VARCHAR) {
+		return false;
+	}
+	auto &name = StringValue::Get(value);
+	return !name.empty() && name[0] != '$' && name[0] != '/';
+}
+
 BindResult ExpressionBinder::BindExpression(OperatorExpression &op, idx_t depth) {
 	auto operator_type = op.GetExpressionType();
 	if (operator_type == ExpressionType::GROUPING_FUNCTION) {
@@ -224,26 +236,19 @@ BindResult ExpressionBinder::BindExpression(OperatorExpression &op, idx_t depth)
 		if (b_exp_type.id() == LogicalTypeId::MAP) {
 			function_name = "map_extract_value";
 		} else if (b_exp_type.IsJSONType() && children.size() == 2) {
-			auto &i_exp = *children[1];
-			const auto &key_type = i_exp.GetReturnType();
-			if (key_type.id() == LogicalTypeId::VARCHAR && !key_type.IsJSONType()) {
+			auto &key = *children[1];
+			const auto &key_type = key.GetReturnType();
+			if (key_type.id() == LogicalTypeId::VARCHAR && !key_type.IsJSONType() &&
+			    (!IsJSONMemberName(key) ||
+			     key.Cast<BoundConstantExpression>().GetValue().TryCastAs(context, LogicalType::UINTEGER))) {
 				return BindOperatorAsFunction(op, Identifier("__internal_json_subscript"), std::move(children), true);
 			}
 			function_name = "json_extract";
-			// Make sure we only extract array elements, not fields, by adding the $[] syntax
-			if (i_exp.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
-			    !i_exp.Cast<BoundConstantExpression>().GetValue().IsNull()) {
-				auto &const_exp = i_exp.Cast<BoundConstantExpression>();
-				auto uinteger_value = const_exp.GetValue().TryCastAs(context, LogicalType::UINTEGER);
-				if (uinteger_value) {
-					// Array extraction: if the cast fails it's definitely out-of-bounds for a JSON array
-					auto index = UIntegerValue::Get(*uinteger_value);
-					children[1] = const_exp.WithValue(Value(StringUtil::Format("$[%lld]", index)));
-				} else if (const_exp.GetReturnType().id() == LogicalType::VARCHAR) {
-					// Field extraction
-					auto key = StringUtil::Replace(const_exp.GetValue().ToString(), "\\", "\\\\");
-					key = StringUtil::Replace(key, "\"", "\\\"");
-					children[1] = const_exp.WithValue(Value("$.\"" + key + "\""));
+			if (key.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT && key_type.IsNumeric()) {
+				auto &const_exp = key.Cast<BoundConstantExpression>();
+				auto index = const_exp.GetValue().TryCastAs(context, LogicalType::BIGINT);
+				if (index) {
+					children[1] = const_exp.WithValue(std::move(*index));
 				}
 			}
 		} else if (b_exp_type.id() == LogicalTypeId::VARIANT && children.size() == 2) {
@@ -294,16 +299,10 @@ BindResult ExpressionBinder::BindExpression(OperatorExpression &op, idx_t depth)
 				}
 			}
 		} else if (extract_expr_type.IsJSONType()) {
-			function_name = "json_extract";
-			// Make sure we only extract fields, not array elements, by adding $. syntax
-			if (name_exp.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
-				auto &const_exp = name_exp.Cast<BoundConstantExpression>();
-				if (!const_exp.GetValue().IsNull()) {
-					auto key = StringUtil::Replace(const_exp.GetValue().ToString(), "\\", "\\\\");
-					key = StringUtil::Replace(key, "\"", "\\\"");
-					children[1] = const_exp.WithValue(Value("$.\"" + key + "\""));
-				}
+			if (!IsJSONMemberName(name_exp)) {
+				return BindOperatorAsFunction(op, Identifier("__internal_json_subscript"), std::move(children), true);
 			}
+			function_name = "json_extract";
 		} else if (extract_expr_type.id() == LogicalTypeId::GEOMETRY ||
 		           extract_expr_type.id() == LogicalTypeId::GEOGRAPHY) {
 			function_name = "vertex_extract";

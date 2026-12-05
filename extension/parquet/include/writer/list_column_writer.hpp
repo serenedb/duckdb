@@ -38,7 +38,8 @@ public:
 	~ListColumnWriter() override = default;
 
 public:
-	unique_ptr<ColumnWriterState> InitializeWriteState(duckdb_parquet::RowGroup &row_group) override;
+	unique_ptr<ColumnWriterState> InitializeWriteState(duckdb_parquet::RowGroup &row_group,
+	                                                   ArenaAllocator &arena) override;
 	bool HasAnalyze() override;
 	void Analyze(ColumnWriterState &state, ColumnWriterState *parent, Vector &vector, idx_t count) override;
 	void FinalizeAnalyze(ColumnWriterState &state) override;
@@ -49,7 +50,7 @@ public:
 	void Write(ColumnWriterState &state, Vector &vector, idx_t count) override;
 	void PrepareWrite(ColumnWriterState &state) override;
 	void FinalizeWrite(ColumnWriterState &state) override;
-	idx_t FinalizeSchema(duckdb_parquet::SchemaElementList &schemas) override;
+	idx_t FinalizeSchema(vector<duckdb_parquet::SchemaElement> &schemas) override;
 
 protected:
 	ColumnWriter &GetChildWriter();

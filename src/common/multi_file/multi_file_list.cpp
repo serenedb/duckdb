@@ -272,7 +272,16 @@ bool MultiFileList::FileIsAvailable(idx_t i) const {
 //===--------------------------------------------------------------------===//
 // SimpleMultiFileList
 //===--------------------------------------------------------------------===//
-SimpleMultiFileList::SimpleMultiFileList(vector<OpenFileInfo> paths_p) : paths(std::move(paths_p)) {
+static vector<OpenFileInfo> NumberedFiles(vector<OpenFileInfo> files) {
+	for (idx_t i = 0; i < files.size(); i++) {
+		if (!files[i].file_index.IsValid()) {
+			files[i].file_index = i;
+		}
+	}
+	return files;
+}
+
+SimpleMultiFileList::SimpleMultiFileList(vector<OpenFileInfo> paths_p) : paths(NumberedFiles(std::move(paths_p))) {
 }
 
 vector<OpenFileInfo> SimpleMultiFileList::GetAllFiles() const {
@@ -367,9 +376,13 @@ bool LazyMultiFileList::ExpandNextPathInternal() const {
 		// each expansion step can be a slow remote listing, so read the clock every time
 		services->InterruptCheck();
 	}
+	auto file_index = expanded_files.size();
 	if (!ExpandNextPath()) {
 		all_files_expanded = true;
 		return false;
+	}
+	for (; file_index < expanded_files.size(); file_index++) {
+		expanded_files[file_index].file_index = file_index;
 	}
 	return true;
 }

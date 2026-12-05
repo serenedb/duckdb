@@ -150,7 +150,7 @@ class JobStagesTest(unittest.TestCase):
 
     def test_pr_extension_files_select_their_groups(self):
         cases = [
-            (".github/config/extensions/avro.cmake", "cloud"),
+            (".github/config/extensions/aws.cmake", "cloud"),
             (".github/config/extensions/iceberg.cmake", "cloud"),
             (".github/patches/extensions/glue/deleted.patch", "cloud"),
             (".github/config/extensions/legacy_parser.cmake", "core"),
@@ -270,7 +270,7 @@ class JobStagesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output_path = Path(directory) / "outputs"
             files_path = Path(directory) / "changed_extensions.txt"
-            files_path.write_text(".github/config/extensions/avro.cmake\n\n", encoding="utf-8")
+            files_path.write_text(".github/config/extensions/aws.cmake\n\n", encoding="utf-8")
             argv = [
                 "job_stages.py",
                 "--event",

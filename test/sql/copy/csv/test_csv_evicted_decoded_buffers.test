@@ -1,0 +1,25 @@
+# name: test/sql/copy/csv/test_csv_evicted_decoded_buffers.test
+# description: A decoded CSV whose sniffed buffers leave memory under a small memory_limit gives the same rows as one read with room to spare: its buffers are decoded bytes, so they come back from the temporary files and never from a seek into the encoded file
+# group: [csv]
+
+require skip_reload
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET temp_directory = '{TEMP_DIR}/evicted_decoded_buffers';
+
+statement ok
+SET VARIABLE expected = (SELECT sum(hash(column0)) FROM read_csv('{DATA_DIR}/csv/encodings/all_utf32le.csv', encoding = 'utf-32le', header = false, quote = '', delim = '', buffer_size = 16384));
+
+statement ok
+SET memory_limit = '3MB';
+
+query II
+SELECT count(*), sum(hash(column0)) = getvariable('expected') FROM read_csv('{DATA_DIR}/csv/encodings/all_utf32le.csv', encoding = 'utf-32le', header = false, quote = '', delim = '', buffer_size = 16384);
+----
+63489	true
+
+statement ok
+RESET memory_limit;

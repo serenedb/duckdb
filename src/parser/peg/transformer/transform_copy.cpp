@@ -88,6 +88,7 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformCopySelect(
 		auto options = *copy_options;
 		SetCopyOptions(info, options);
 	}
+	info->format = ResolveCopyFormat(info->format, info->file_path);
 	info->select_statement = std::move(select_statement_internal->node);
 	result->info = std::move(info);
 	return std::move(result);
@@ -130,12 +131,22 @@ string PEGTransformerFactory::ExtractFormat(const string &file_path) {
 	return format.substr(dot_pos + 1);
 }
 
-unique_ptr<SQLStatement>
-PEGTransformerFactory::TransformCopyTable(PEGTransformer &transformer, unique_ptr<BaseTableRef> base_table_name,
-                                          const optional<vector<string>> &insert_column_list, const bool &from_or_to,
-                                          unique_ptr<ParsedExpression> copy_file_name,
-                                          const optional<GenericCopyOption> &legacy_option,
-                                          const optional<vector<GenericCopyOption>> &copy_options) {
+string PEGTransformerFactory::ResolveCopyFormat(const string &format, const string &file_path) {
+	// COPY format is resolved at parse (not bind) so the pg-wire COPY-TO-STDOUT
+	// routing sees it: an explicit FORMAT wins; else the file extension; else
+	// PG's text default (STDIN/STDOUT and extensionless paths).
+	if (!format.empty()) {
+		return StringUtil::Lower(format);
+	}
+	auto extracted = ExtractFormat(file_path);
+	return extracted.empty() ? "text" : extracted;
+}
+
+unique_ptr<SQLStatement> PEGTransformerFactory::TransformCopyTable(
+    PEGTransformer &transformer, unique_ptr<BaseTableRef> base_table_name,
+    const optional<vector<string>> &insert_column_list, const bool &from_or_to,
+    unique_ptr<ParsedExpression> copy_file_name, const optional<GenericCopyOption> &legacy_option,
+    const optional<vector<GenericCopyOption>> &copy_options, optional<unique_ptr<ParsedExpression>> where_clause) {
 	auto result = make_uniq<CopyStatement>();
 	auto info = make_uniq<CopyInfo>();
 
@@ -150,7 +161,6 @@ PEGTransformerFactory::TransformCopyTable(PEGTransformer &transformer, unique_pt
 	} else {
 		info->file_path_expression = std::move(copy_file_name);
 	}
-	info->format = ExtractFormat(info->file_path);
 
 	vector<GenericCopyOption> generic_options;
 
@@ -166,6 +176,15 @@ PEGTransformerFactory::TransformCopyTable(PEGTransformer &transformer, unique_pt
 		SetCopyOptions(info, generic_options);
 	}
 
+	// PG 12+: COPY t FROM 'f.csv' WHERE expr filters rows during ingest.
+	if (where_clause) {
+		if (!info->is_from) {
+			throw ParserException("WHERE clause not allowed with COPY TO");
+		}
+		info->where_clause = std::move(*where_clause);
+	}
+
+	info->format = ResolveCopyFormat(info->format, info->file_path);
 	result->info = std::move(info);
 	return std::move(result);
 }

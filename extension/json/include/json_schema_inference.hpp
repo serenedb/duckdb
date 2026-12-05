@@ -8,7 +8,13 @@
 
 #pragma once
 
+#include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/hash.hpp"
 #include "json_common.hpp"
+
+#include <absl/container/flat_hash_map.h>
+
+#include <string_view>
 
 namespace duckdb {
 
@@ -19,6 +25,22 @@ class MutableDateFormatMap;
 
 //! Sticky ISO-8601 offset observation across refinement vectors and parallel merges (issue #14919)
 enum class TimestampOffsetState : uint8_t { UNKNOWN, WITH_OFFSET, WITHOUT_OFFSET, MIXED };
+
+struct JSONKeyHash {
+	std::size_t operator()(std::string_view key) const {
+		return case_insensitive ? StringUtil::CIHash(key) : Hash(key.data(), key.size());
+	}
+
+	bool case_insensitive = false;
+};
+
+struct JSONKeyEquality {
+	bool operator()(std::string_view lhs, std::string_view rhs) const {
+		return case_insensitive ? StringUtil::CIEquals(lhs, rhs) : lhs == rhs;
+	}
+
+	bool case_insensitive = false;
+};
 
 struct JSONStructureNode {
 public:
@@ -39,17 +61,17 @@ public:
 	bool ContainsVarchar() const;
 	void InitializeCandidateTypes(idx_t max_depth, bool convert_strings_to_integers,
 	                              bool user_specified_timestamp_format = false, idx_t depth = 0);
-	void RefineCandidateTypes(yyjson_val *vals[], idx_t val_count, Vector &string_vector, ArenaAllocator &allocator,
+	void RefineCandidateTypes(const JSONNode *vals[], idx_t val_count, Vector &string_vector, ArenaAllocator &allocator,
 	                          MutableDateFormatMap &date_format_map, bool user_specified_timestamp_format = false);
 
 private:
-	void RefineCandidateTypesArray(yyjson_val *vals[], idx_t val_count, Vector &string_vector,
+	void RefineCandidateTypesArray(const JSONNode *vals[], idx_t val_count, Vector &string_vector,
 	                               ArenaAllocator &allocator, MutableDateFormatMap &date_format_map,
 	                               bool user_specified_timestamp_format);
-	void RefineCandidateTypesObject(yyjson_val *vals[], idx_t val_count, Vector &string_vector,
+	void RefineCandidateTypesObject(const JSONNode *vals[], idx_t val_count, Vector &string_vector,
 	                                ArenaAllocator &allocator, MutableDateFormatMap &date_format_map,
 	                                bool user_specified_timestamp_format);
-	void RefineCandidateTypesString(yyjson_val *vals[], idx_t val_count, Vector &string_vector,
+	void RefineCandidateTypesString(const JSONNode *vals[], idx_t val_count, Vector &string_vector,
 	                                MutableDateFormatMap &date_format_map, bool user_specified_timestamp_format);
 	void EliminateCandidateTypes(idx_t vec_count, Vector &string_vector, MutableDateFormatMap &date_format_map,
 	                             bool user_specified_timestamp_format);
@@ -79,22 +101,19 @@ public:
 
 	JSONStructureNode &GetOrCreateChild();
 	JSONStructureNode &GetOrCreateChild(const char *key_ptr, size_t key_size);
-	JSONStructureNode &GetOrCreateChild(yyjson_val *key, yyjson_val *val, bool ignore_errors, bool detect_geojson,
-	                                    const idx_t depth);
+	idx_t GetOrCreateChildIndex(const char *key_ptr, size_t key_size, idx_t hint);
+	optional_idx FindChild(const char *key_ptr, size_t key_size, idx_t hint) const;
 
 public:
 	//! Type of this description
 	LogicalTypeId type = LogicalTypeId::INVALID;
 
 	//! Map to children and children
-	json_key_optional_case_map_t<idx_t> key_map;
+	absl::flat_hash_map<std::string_view, idx_t, JSONKeyHash, JSONKeyEquality> key_map;
 	vector<JSONStructureNode> children;
 
 	//! Candidate types (if auto-detecting and type == LogicalTypeId::VARCHAR)
 	vector<LogicalTypeId> candidate_types;
-
-	//! Whether any UBIGINT value exceeds the BIGINT range (i.e., >= 2^63)
-	bool has_large_ubigint = false;
 
 	//! MIXED clears the timestamp candidates (VARCHAR): neither TIMESTAMPTZ nor TIMESTAMP is safe
 	TimestampOffsetState timestamp_offset_state = TimestampOffsetState::UNKNOWN;
@@ -102,8 +121,7 @@ public:
 
 struct JSONStructure {
 public:
-	static void ExtractStructure(yyjson_val *val, JSONStructureNode &node, bool ignore_errors, bool detect_geojson,
-	                             const idx_t depth = 0);
+	static void ExtractStructure(const JSONNode &val, JSONStructureNode &node, bool detect_geojson, idx_t max_depth);
 	static void MergeNodes(JSONStructureNode &merged, const JSONStructureNode &node);
 	static LogicalType StructureToType(ClientContext &context, const JSONStructureNode &node, idx_t max_depth,
 	                                   double field_appearance_threshold, idx_t map_inference_threshold,

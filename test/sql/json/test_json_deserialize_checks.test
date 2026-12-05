@@ -1,0 +1,78 @@
+# name: test/sql/json/test_json_deserialize_checks.test
+# description: Checks of serialized statements beyond the ones of single expressions
+# group: [json]
+
+require json
+
+query I
+SELECT json_deserialize_sql(replace(json_serialize_sql('SELECT i FROM range(50) t(i) USING SAMPLE 5'), '"seed":-1', '"seed":42')) LIKE '%SAMPLE%';
+----
+true
+
+statement error
+SELECT json_deserialize_sql(replace(json_serialize_sql('SELECT i FROM range(50) t(i) USING SAMPLE 5'), '"seed":-1', '"seed":18446744073709551615'));
+----
+Value 18446744073709551615 is out of range for type 'int64_t'
+
+statement ok
+SET VARIABLE keyed = json_serialize_sql('WITH RECURSIVE t(a, b) USING KEY (a) AS (SELECT 1, 2 UNION SELECT a, b + 1 FROM t WHERE b < 4) SELECT * FROM t');
+
+query II
+SELECT * FROM json_execute_serialized_sql(getvariable('keyed'));
+----
+1	4
+
+statement error
+SELECT * FROM json_execute_serialized_sql(json_set(getvariable('keyed'), '$.statements[0].node.cte_map.map[0].value.key_targets', '[null]'));
+----
+Parser Error: Error parsing json: null expression found in json
+
+statement error
+SELECT json_deserialize_sql(json_set(json_serialize_sql('SELECT (WITH RECURSIVE t(a, b) USING KEY (a) AS (SELECT 1, 2 UNION SELECT a, b + 1 FROM t WHERE b < 4) SELECT max(b) FROM t)'), '$.statements[0].node.select_list[0].subquery.node.cte_map.map[0].value.key_targets', '[null]'));
+----
+Parser Error: Error parsing json: null expression found in json
+
+statement error
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT (SELECT $1)'));
+----
+Binder Error: json_execute_serialized_sql cannot execute a statement with parameters
+
+statement error
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('WITH used AS (SELECT $1 AS a) SELECT a FROM used'));
+----
+Binder Error: json_execute_serialized_sql cannot execute a statement with parameters
+
+statement error
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT i FROM range(3) t(i) ORDER BY i LIMIT $1'));
+----
+Binder Error: json_execute_serialized_sql cannot execute a statement with parameters
+
+statement error
+PREPARE same_parameter AS SELECT $1 + a FROM json_execute_serialized_sql(json_serialize_sql('SELECT $1::INTEGER AS a'));
+----
+Binder Error: json_execute_serialized_sql cannot execute a statement with parameters
+
+statement ok
+SET VARIABLE a_value = 42;
+
+statement error
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT $a_value'));
+----
+Binder Error: json_execute_serialized_sql cannot execute a statement with parameters
+
+statement ok
+BEGIN;
+
+statement ok
+CREATE TABLE own_changes(i INTEGER);
+
+statement ok
+INSERT INTO own_changes VALUES (42);
+
+query I
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM own_changes'));
+----
+42
+
+statement ok
+ROLLBACK;

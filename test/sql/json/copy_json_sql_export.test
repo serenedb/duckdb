@@ -1,0 +1,72 @@
+# name: test/sql/json/copy_json_sql_export.test
+# description: EXPLAIN (SQL) of a COPY to JSON copies the columns, not the object they are packed into
+# group: [json]
+
+require json
+
+statement ok
+CREATE TABLE copied AS SELECT i::INTEGER AS id, 'name ' || i AS "name", (i % 2)::INTEGER AS part FROM range(4) t(i);
+
+query TT
+EXPLAIN (SQL) COPY copied TO '{TEST_DIR}/json_sql_export.json';
+----
+sql	<REGEX>:(?s)COPY \(.*\) TO '.*json_sql_export\.json'\s*\(\s*FORMAT 'json',.*\)
+
+statement error
+EXPLAIN (SQL) COPY (SELECT 1::VARIANT AS v) TO '{TEST_DIR}/json_sql_export_variant.json' (RETURN_COLUMN_TYPES);
+----
+The columns whose types COPY returns cannot be reconstructed
+
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+query II
+WITH written AS (COPY copied TO '{TEST_DIR}/json_sql_export.json' (RETURN_COLUMN_TYPES)) SELECT * FROM written;
+----
+4	[{'name': id, 'type': INTEGER}, {'name': name, 'type': VARCHAR}, {'name': part, 'type': INTEGER}]
+
+query I
+WITH written AS (COPY copied TO '{TEST_DIR}/json_sql_export_array.json' (ARRAY, DATE_FORMAT '%Y')) SELECT * FROM written;
+----
+4
+
+query I
+WITH written AS (COPY copied TO '{TEST_DIR}/json_sql_export_parts' (FORMAT json, PARTITION_BY (part))) SELECT * FROM written;
+----
+4
+
+query I
+WITH written AS (COPY copied TO '{TEST_DIR}/json_sql_export_parts_kept' (FORMAT json, PARTITION_BY (part), WRITE_PARTITION_COLUMNS)) SELECT * FROM written;
+----
+4
+
+statement ok
+RESET debug_verify_statement;
+
+query I
+SELECT json FROM read_json_objects('{TEST_DIR}/json_sql_export.json') ORDER BY json->>'id';
+----
+{"id":0,"name":"name 0","part":0}
+{"id":1,"name":"name 1","part":1}
+{"id":2,"name":"name 2","part":0}
+{"id":3,"name":"name 3","part":1}
+
+query I
+SELECT json FROM read_json_objects('{TEST_DIR}/json_sql_export_array.json', format='array') ORDER BY json->>'id';
+----
+{"id":0,"name":"name 0","part":0}
+{"id":1,"name":"name 1","part":1}
+{"id":2,"name":"name 2","part":0}
+{"id":3,"name":"name 3","part":1}
+
+query I
+SELECT json FROM read_json_objects('{TEST_DIR}/json_sql_export_parts/part=1/*.json') ORDER BY json->>'id';
+----
+{"id":1,"name":"name 1"}
+{"id":3,"name":"name 3"}
+
+query I
+SELECT json FROM read_json_objects('{TEST_DIR}/json_sql_export_parts_kept/part=1/*.json') ORDER BY json->>'id';
+----
+{"id":1,"name":"name 1","part":1}
+{"id":3,"name":"name 3","part":1}

@@ -1,0 +1,46 @@
+# name: test/sql/json/table/read_json_values_in_place.test
+# description: records=false decodes objects and arrays in place and scalars wrapped, long strings of both survive the scan, and a record with an escaped key decodes again from its start
+# group: [table]
+
+require json
+
+statement ok
+COPY (SELECT line FROM (VALUES (1, '"a top-level string longer than twelve bytes"'), (2, '{"k": "an object string longer than twelve bytes"}'), (3, '[1, 2, "an array string longer than twelve bytes"]'), (4, '42'), (5, 'true'), (6, 'null'), (7, '  {"k": "indented object string longer than twelve"}')) t(i, line) ORDER BY i) TO '{TEMP_DIR}/values_mixed.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT v FROM read_json('{TEMP_DIR}/values_mixed.json', format='newline_delimited', records='false', columns={'v': 'VARCHAR'}) ORDER BY v NULLS LAST
+----
+42
+[1,2,"an array string longer than twelve bytes"]
+a top-level string longer than twelve bytes
+true
+{"k":"an object string longer than twelve bytes"}
+{"k":"indented object string longer than twelve"}
+NULL
+
+statement ok
+COPY (SELECT line FROM (VALUES (1, '{"k": "first object string longer than twelve bytes", "n": 1}'), (2, '{"k": "second object string longer than twelve", "n": 2}')) t(i, line) ORDER BY i) TO '{TEMP_DIR}/values_objects.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT json.k, json.n FROM read_json('{TEMP_DIR}/values_objects.json', format='newline_delimited', records='false', columns={'json': 'STRUCT(k VARCHAR, n BIGINT)'}) ORDER BY json.n
+----
+first object string longer than twelve bytes	1
+second object string longer than twelve	2
+
+statement ok
+COPY (SELECT '{"k": 1} 2' AS line) TO '{TEMP_DIR}/values_trailing.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT * FROM read_json('{TEMP_DIR}/values_trailing.json', format='newline_delimited', records='false', columns={'json': 'STRUCT(k BIGINT)'})
+----
+Malformed JSON
+
+statement ok
+COPY (SELECT line FROM (VALUES (1, '{"' || chr(92) || 'u0061": "escaped key string longer than twelve", "b": 1}'), (2, '{"b": 2, "' || chr(92) || 'u0061": "late escaped key string longer than twelve"}'), (3, '{"a": "plain key string longer than twelve bytes", "b": 3}')) t(i, line) ORDER BY i) TO '{TEMP_DIR}/escaped_keys.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT a, b FROM read_json('{TEMP_DIR}/escaped_keys.json', format='newline_delimited', columns={'a': 'VARCHAR', 'b': 'BIGINT'}) ORDER BY b
+----
+escaped key string longer than twelve	1
+late escaped key string longer than twelve	2
+plain key string longer than twelve bytes	3

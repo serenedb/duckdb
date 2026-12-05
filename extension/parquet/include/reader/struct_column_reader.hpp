@@ -9,7 +9,6 @@
 #pragma once
 
 #include "column_reader.hpp"
-#include "parquet_arena.h"
 #include "reader/templated_column_reader.hpp"
 
 namespace duckdb {
@@ -27,8 +26,8 @@ public:
 public:
 	ColumnReader &GetChildReader(idx_t child_idx);
 
-	void InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows, const duckdb_parquet::ColumnChunkList &columns,
-	                    TProtocol &protocol_p) override;
+	void InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows, const ArenaSpan<ColumnChunk> &columns,
+	                    ThriftFileTransport &transport_p) override;
 
 	idx_t Read(ColumnReaderInput &input, Vector &result) override;
 

@@ -1,0 +1,124 @@
+# name: test/sql/arrow/arrow_testing.test
+# description: the arrow extension
+# group: [arrow]
+
+# Require statement will ensure this test is run with this extension loaded
+require arrow
+
+statement ok
+SET VARIABLE test_files = '{DATA_DIR}/arrow/arrow-testing/arrow-ipc-stream/integration/';
+
+# We can do more sophisticated things here (read the arrow_file or .json.gz
+# versions of the files, etc.)
+statement ok
+CREATE MACRO check_arrow_testing_file(test_file) AS TABLE
+    FROM read_arrow(getvariable('test_files') || test_file || '.stream');
+
+statement ok
+FROM check_arrow_testing_file('1.0.0-littleendian/generated_primitive')
+
+statement ok
+FROM check_arrow_testing_file('1.0.0-littleendian/generated_datetime')
+
+statement ok
+FROM check_arrow_testing_file('1.0.0-littleendian/generated_dictionary')
+
+statement ok
+FROM check_arrow_testing_file('1.0.0-littleendian/generated_dictionary_unsigned')
+
+statement ok
+FROM check_arrow_testing_file('1.0.0-littleendian/generated_decimal')
+
+# The children of this struct have no names, so they are named like unnamed columns
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM check_arrow_testing_file('1.0.0-littleendian/generated_duplicate_fieldnames'));
+----
+ints	TINYINT
+ints:1	INTEGER
+struct	STRUCT(v0 INTEGER, v1 VARCHAR)
+
+statement ok
+FROM check_arrow_testing_file('1.0.0-littleendian/generated_map_non_canonical')
+
+statement ok
+FROM check_arrow_testing_file('1.0.0-littleendian/generated_map')
+
+statement ok
+FROM check_arrow_testing_file('1.0.0-littleendian/generated_nested_large_offsets')
+
+statement ok
+FROM check_arrow_testing_file('1.0.0-littleendian/generated_nested')
+
+statement ok
+FROM check_arrow_testing_file('1.0.0-littleendian/generated_null_trivial')
+
+statement ok
+FROM check_arrow_testing_file('1.0.0-littleendian/generated_primitive_large_offsets')
+
+statement ok
+FROM check_arrow_testing_file('1.0.0-littleendian/generated_primitive_no_batches')
+
+statement ok
+FROM check_arrow_testing_file('1.0.0-littleendian/generated_primitive_zerolength')
+
+statement ok
+FROM check_arrow_testing_file('1.0.0-littleendian/generated_recursive_nested')
+
+statement ok
+FROM check_arrow_testing_file('2.0.0-compression/generated_uncompressible_zstd')
+
+statement ok
+FROM check_arrow_testing_file('2.0.0-compression/generated_zstd')
+
+statement ok
+FROM check_arrow_testing_file('2.0.0-compression/generated_uncompressible_lz4')
+
+statement ok
+FROM check_arrow_testing_file('2.0.0-compression/generated_lz4')
+
+query II
+SELECT f12, f32 FROM check_arrow_testing_file('1.0.0-littleendian/generated_decimal256') LIMIT 7
+----
+3898003464374060069630073596283661549958.91810	NULL
+28139394122441211601305357887800524235308.15517	1206868762363351430866325879846407733405132051.80365
+-19537745458687810836498929448033871768348.25742	992620041430498909535896087643430510660333993.86600
+8332212484239154970853936712659729467436.26960	NULL
+10449655801702439723407906284565954125308.63143	NULL
+NULL	-281453115128180663356153911146216305450860539.20693
+21022040434513603888069438446190878652928.64406	NULL
+
+query IIII
+SELECT count(*), count(f32), max(f32), min(f32) FROM check_arrow_testing_file('1.0.0-littleendian/generated_decimal256')
+----
+279	179	1840858639506123834413319529547630059687780812.34061	-1869403825475911934422919416627806547469421221.43280
+
+query I
+SELECT count(*) FROM check_arrow_testing_file('1.0.0-littleendian/generated_decimal256') WHERE f32 > 0 AND f12 IS NOT NULL
+----
+55
+
+query IIII
+FROM check_arrow_testing_file('1.0.0-littleendian/generated_custom_metadata')
+----
+NULL	NULL	NULL	NULL
+
+statement error
+FROM check_arrow_testing_file('1.0.0-littleendian/generated_interval')
+----
+Could not convert Interval to Microsecond
+
+query IIII
+SELECT f3, f4, f5, f6 FROM check_arrow_testing_file('1.0.0-littleendian/generated_interval') LIMIT 7
+----
+NULL	-2562047:47:16.854775	NULL	-2622376 days -18:40:27.994
+NULL	NULL	NULL	-3168416 days -00:43:18.138
+629445884:40:35.795966	-2243738:47:18.238925	2991 years 8 mons	NULL
+-80148794:19:46.705293	NULL	-276 years -11 mons	NULL
+-2135364349:42:15.29261	NULL	NULL	589643 days 06:29:03.218
+2332972689:49:03.058116	-340683:55:54.922054	-8585 years -2 mons	NULL
+2503101549:26:46.984308	-2288128:25:19.924228	6820 years 6 mons	NULL
+
+statement error
+FROM check_arrow_testing_file('1.0.0-littleendian/generated_union')
+----
+Unsupported Internal Arrow Type: "d" Union

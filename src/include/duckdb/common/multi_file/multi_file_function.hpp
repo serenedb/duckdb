@@ -25,7 +25,11 @@
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/storage/table/row_group_reorderer.hpp"
+#include "duckdb/common/unordered_set.hpp"
+#include <algorithm>
 #include <numeric>
 
 namespace duckdb {
@@ -133,13 +137,12 @@ public:
 		return bind_data.file_options.allow_empty && bind_data.file_list->IsEmpty();
 	}
 
-	static unique_ptr<FunctionData> MultiFileBindInternal(ClientContext &context,
-	                                                      unique_ptr<MultiFileReader> multi_file_reader_p,
-	                                                      shared_ptr<MultiFileList> multi_file_list_p,
-	                                                      vector<LogicalType> &return_types, vector<Identifier> &names,
-	                                                      MultiFileOptions file_options_p,
-	                                                      unique_ptr<BaseFileReaderOptions> options_p,
-	                                                      unique_ptr<MultiFileReaderInterface> interface_p) {
+	static unique_ptr<FunctionData>
+	MultiFileBindInternal(ClientContext &context, unique_ptr<MultiFileReader> multi_file_reader_p,
+	                      shared_ptr<MultiFileList> multi_file_list_p, vector<LogicalType> &return_types,
+	                      vector<Identifier> &names, MultiFileOptions file_options_p,
+	                      unique_ptr<BaseFileReaderOptions> options_p, unique_ptr<MultiFileReaderInterface> interface_p,
+	                      const Identifier &function_name) {
 		file_options_p.ValidateBoundSchema();
 		auto &interface = *interface_p;
 
@@ -233,7 +236,7 @@ public:
 					}
 					extended_error += names[col_idx] + " " + return_types[col_idx].ToString();
 				}
-				extended_error += "\nParquet schema: ";
+				extended_error += "\nFile schema: ";
 				for (idx_t col_idx = 0; col_idx < result->types.size(); col_idx++) {
 					if (col_idx > 0) {
 						extended_error += ", ";
@@ -242,7 +245,8 @@ public:
 				}
 				extended_error += "\n\nPossible solutions:";
 				extended_error += "\n* Manually specify which columns to insert using \"INSERT INTO tbl SELECT ... "
-				                  "FROM read_parquet(...)\"";
+				                  "FROM " +
+				                  function_name.GetIdentifierName() + "(...)\"";
 				throw ConversionException(
 				    "Failed to read file(s) \"%s\" - column count mismatch: expected %d columns but found %d\n%s",
 				    file_string, return_types.size(), result->types.size(), extended_error);
@@ -264,7 +268,8 @@ public:
 	//! Bind using an explicitly provided interface - used by wrappers that construct the interface themselves
 	static unique_ptr<FunctionData> MultiFileBindInterface(ClientContext &context, TableFunctionBindInput &input,
 	                                                       vector<LogicalType> &return_types, vector<Identifier> &names,
-	                                                       unique_ptr<MultiFileReaderInterface> interface_p) {
+	                                                       unique_ptr<MultiFileReaderInterface> interface_p,
+	                                                       shared_ptr<MultiFileList> expanded = nullptr) {
 		auto interface = std::move(interface_p);
 		auto multi_file_reader = MultiFileReader::Create(input.table_function);
 
@@ -282,7 +287,8 @@ public:
 			}
 		}
 
-		auto file_list = multi_file_reader->CreateFileList(context, input.inputs[0], glob_input);
+		auto file_list =
+		    expanded ? std::move(expanded) : multi_file_reader->CreateFileList(context, input.inputs[0], glob_input);
 
 		interface->InitializeInterface(context, *multi_file_reader, *file_list);
 
@@ -297,7 +303,8 @@ public:
 			throw NotImplementedException("Unimplemented option %s", kv.first);
 		}
 		return MultiFileBindInternal(context, std::move(multi_file_reader), std::move(file_list), return_types, names,
-		                             std::move(file_options), std::move(options), std::move(interface));
+		                             std::move(file_options), std::move(options), std::move(interface),
+		                             input.table_function.GetName());
 	}
 
 	static unique_ptr<FunctionData> MultiFileBindCopy(ClientContext &context, CopyFromFunctionBindInput &input,
@@ -337,7 +344,8 @@ public:
 		interface->FinalizeCopyBind(context, *options, expected_names, expected_types);
 
 		return MultiFileBindInternal(context, std::move(multi_file_reader), std::move(file_list), expected_types,
-		                             expected_names, std::move(file_options), std::move(options), std::move(interface));
+		                             expected_names, std::move(file_options), std::move(options), std::move(interface),
+		                             input.tf.name);
 	}
 
 	static unique_ptr<MultiFileList> MultiFileFilterPushdown(ClientContext &context, const MultiFileBindData &data,
@@ -375,6 +383,7 @@ public:
 		auto &reader = *reader_data.reader;
 		// Mark the file in the file list we are scanning here
 		reader.file_list_idx = file_idx;
+		reader.sample_options = global_state.sample_options;
 
 		// 'reader_bind.schema' could be set explicitly by:
 		// 1. The MultiFileReader::Bind call
@@ -406,7 +415,8 @@ public:
 	//! Opens a file already marked OPENING. The parallel lock must not be held on entry, it is re-locked on return.
 	static bool OpenMarkedFile(ClientContext &context, const MultiFileBindData &bind_data,
 	                           MultiFileGlobalState &global_state, MultiFileReaderData &current_reader_data,
-	                           idx_t current_file_index, unique_lock<mutex> &parallel_lock) {
+	                           idx_t current_file_index, unique_lock<mutex> &parallel_lock,
+	                           optional_ptr<LocalTableFunctionState> local_state = nullptr) {
 		D_ASSERT(!parallel_lock.owns_lock());
 		D_ASSERT(current_reader_data.file_state == MultiFileFileState::OPENING);
 		try {
@@ -433,6 +443,9 @@ public:
 				if (global_state.read_ahead && global_state.read_ahead->PrefetchEnabled()) {
 					current_reader_data.reader->PrepareReadAhead(context, *global_state.global_state);
 				}
+				if (local_state && current_reader_data.reader->NeedsLocalState(*local_state)) {
+					current_reader_data.reader->PrepareLocalState(context, *local_state);
+				}
 			}
 
 			// Now re-lock the state and add the reader
@@ -456,12 +469,13 @@ public:
 
 	static bool OpenFile(ClientContext &context, const MultiFileBindData &bind_data, MultiFileGlobalState &global_state,
 	                     MultiFileReaderData &current_reader_data, idx_t current_file_index,
-	                     unique_lock<mutex> &parallel_lock) {
+	                     unique_lock<mutex> &parallel_lock, optional_ptr<LocalTableFunctionState> local_state) {
 		D_ASSERT(parallel_lock.owns_lock());
 		D_ASSERT(current_reader_data.file_state == MultiFileFileState::UNOPENED);
 		current_reader_data.file_state = MultiFileFileState::OPENING;
 		parallel_lock.unlock();
-		return OpenMarkedFile(context, bind_data, global_state, current_reader_data, current_file_index, parallel_lock);
+		return OpenMarkedFile(context, bind_data, global_state, current_reader_data, current_file_index, parallel_lock,
+		                      local_state);
 	}
 
 	//! Record an error of an async file open. Read-ahead is optional, and a scan drains the opens it scheduled
@@ -549,7 +563,8 @@ public:
 
 	//! Helper function that try to start opening a next file. Parallel lock should be locked when calling.
 	static bool TryOpenNextFile(ClientContext &context, const MultiFileBindData &bind_data,
-	                            MultiFileGlobalState &global_state, unique_lock<mutex> &parallel_lock) {
+	                            MultiFileGlobalState &global_state, unique_lock<mutex> &parallel_lock,
+	                            idx_t &opened_index, optional_ptr<LocalTableFunctionState> local_state) {
 		if (!parallel_lock.owns_lock()) {
 			InternalException::Throw("parallel_lock is not held in TryOpenNextFile, this should not happen");
 		}
@@ -557,6 +572,9 @@ public:
 		const auto file_lookahead_limit = TaskScheduler::QueryThreads(context);
 
 		idx_t file_index = global_state.file_index;
+		if (!global_state.claims_in_order) {
+			file_index = MaxValue<idx_t>(file_index, global_state.first_unopened);
+		}
 		idx_t i = 0;
 		while (i < file_lookahead_limit) {
 			// Try to get new files to open in this loop too otherwise we will only ever open 1 file ahead
@@ -568,16 +586,18 @@ public:
 
 			auto &current_reader_data = *global_state.readers[current_file_index];
 			if (current_reader_data.file_state == MultiFileFileState::UNOPENED) {
+				global_state.first_unopened = current_file_index + 1;
 				if (TrySkipFileFromFilters(context, bind_data, global_state, current_reader_data, current_file_index)) {
 					//! Intentionally do not increase 'i'
 					continue;
 				}
 
-				if (!OpenFile(context, bind_data, global_state, current_reader_data, current_file_index,
-				              parallel_lock)) {
+				if (!OpenFile(context, bind_data, global_state, current_reader_data, current_file_index, parallel_lock,
+				              local_state)) {
 					//! Intentionally do not increase 'i'
 					continue;
 				}
+				opened_index = current_file_index;
 				return true;
 			}
 			i++;
@@ -644,16 +664,34 @@ public:
 		}
 	}
 
-	static void InitializeDecodeChunk(ClientContext &context, MultiFileLocalState &lstate,
-	                                  MultiFileGlobalState &gstate) {
+	static void InitializeDecodeChunk(ClientContext &context, MultiFileLocalState &lstate, MultiFileGlobalState &gstate,
+	                                  idx_t output_columns) {
 		auto &job = *lstate.job;
-		InitializeDecodeChunk(context, *job.reader, *job.reader_data, gstate, lstate.scan_chunk, lstate.executor);
+		lstate.scans_into_output = InitializeDecodeChunk(context, *job.reader, *job.reader_data, gstate,
+		                                                 lstate.scan_chunk, lstate.executor, output_columns);
 		lstate.scan_chunk_file_index = job.file_index;
 	}
 
-	static void InitializeDecodeChunk(ClientContext &context, BaseFileReader &reader, MultiFileReaderData &reader_data,
-	                                  MultiFileGlobalState &gstate, DataChunk &scan_chunk,
-	                                  ExpressionExecutor &executor) {
+	static bool ScansIntoOutput(const BaseFileReader &reader, const MultiFileReaderData &reader_data,
+	                            const MultiFileGlobalState &gstate, idx_t output_columns) {
+		auto &expressions = reader_data.expressions;
+		if (!reader.CanScanIntoOutput() || !gstate.projection_ids.empty() || expressions.size() != output_columns ||
+		    reader.column_indexes.size() != output_columns) {
+			return false;
+		}
+		for (idx_t i = 0; i < output_columns; i++) {
+			auto &expression = *expressions[i];
+			if (expression.GetExpressionClass() != ExpressionClass::BOUND_REF ||
+			    expression.Cast<BoundReferenceExpression>().Index() != i) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	static bool InitializeDecodeChunk(ClientContext &context, BaseFileReader &reader, MultiFileReaderData &reader_data,
+	                                  MultiFileGlobalState &gstate, DataChunk &scan_chunk, ExpressionExecutor &executor,
+	                                  idx_t output_columns) {
 		auto &projection_ids = gstate.projection_ids;
 
 		if (!reader_data.extra_columns.empty()) {
@@ -689,6 +727,11 @@ public:
 				}
 			}
 		}
+		executor.ClearExpressions();
+		if (ScansIntoOutput(reader, reader_data, gstate, output_columns)) {
+			scan_chunk.Destroy();
+			return true;
+		}
 		//! Initialize the intermediate chunk to be used by the underlying reader before being finalized
 		vector<LogicalType> intermediate_chunk_types;
 		auto &local_column_ids = reader.column_indexes;
@@ -717,10 +760,11 @@ public:
 				}
 			}
 		}
-		scan_chunk.Destroy();
-		scan_chunk.Initialize(BufferAllocator::Get(context), intermediate_chunk_types);
+		if (scan_chunk.ColumnCount() == 0 || scan_chunk.GetTypes() != intermediate_chunk_types) {
+			scan_chunk.Destroy();
+			scan_chunk.Initialize(BufferAllocator::Get(context), intermediate_chunk_types);
+		}
 
-		executor.ClearExpressions();
 		if (!projection_ids.empty()) {
 			for (auto &id : projection_ids) {
 				executor.AddExpression(*reader_data.expressions[id]);
@@ -730,11 +774,415 @@ public:
 				executor.AddExpression(*expr);
 			}
 		}
+		return false;
+	}
+
+	//! Whether the plan pins the partitions the scan reads (rather than only ordering them) - they are then numbered
+	//! the way get_partition_stats numbered them when the query was planned
+	static bool PinsPartitions(const MultiFileBindData &bind_data) {
+		auto &order = bind_data.scan_order;
+		return bind_data.partitions_to_scan ||
+		       (order && (order->row_group_offset != 0 || order->leading_null_group_offset != 0));
+	}
+
+	static bool PlansSample(const MultiFileGlobalState &gstate) {
+		return gstate.sample_options && !gstate.sample_options->is_percentage;
+	}
+
+	//! The vectors a repeatable percentage sample keeps follow from the order its random numbers are drawn in, so one
+	//! thread reads them, without read-ahead
+	static bool SamplesInOrder(const MultiFileGlobalState &gstate) {
+		return gstate.sample_options && gstate.sample_options->repeatable && gstate.sample_options->is_percentage;
+	}
+
+	//! The column of an opened file the order column of the scan is read from as it is - a cast or a default would not
+	//! keep its order, so there is none then
+	static optional_idx OrderColumnOf(const MultiFileBindData &bind_data, MultiFileGlobalState &gstate,
+	                                  MultiFileReaderData &reader_data) {
+		auto &order = *bind_data.scan_order;
+		if (bind_data.file_list->GetExpandResult() == FileExpandResult::SINGLE_FILE &&
+		    bind_data.reader_bind.schema.empty() && bind_data.file_options.bound_schema.empty()) {
+			if (bind_data.IsGeneratedColumn(order.column_idx.GetPrimaryIndex())) {
+				return optional_idx();
+			}
+			return order.column_idx.GetPrimaryIndex();
+		}
+		if (order.column_idx.HasChildren()) {
+			return optional_idx();
+		}
+		for (idx_t i = 0; i < gstate.column_indexes.size() && i < reader_data.expressions.size(); i++) {
+			auto &column_index = gstate.column_indexes[i];
+			if (column_index.IsVirtualColumn() || column_index.HasChildren() ||
+			    column_index.GetPrimaryIndex() != order.column_idx.GetPrimaryIndex()) {
+				continue;
+			}
+			auto &expression = *reader_data.expressions[i];
+			if (expression.GetExpressionType() != ExpressionType::BOUND_REF) {
+				return optional_idx();
+			}
+			auto &reader = *reader_data.reader;
+			const auto scan_index = expression.Cast<BoundReferenceExpression>().Index();
+			if (scan_index >= reader.column_ids.size()) {
+				return optional_idx();
+			}
+			const auto local_id = reader.column_ids[MultiFileLocalIndex(scan_index)].GetId();
+			if (local_id >= reader.GetColumns().size() || reader.cast_map.find(local_id) != reader.cast_map.end() ||
+			    reader.GetColumns()[local_id].type != expression.GetReturnType()) {
+				return optional_idx();
+			}
+			return local_id;
+		}
+		return optional_idx();
+	}
+
+	//! The partitions of one file of a planned scan, with the statistics of the order column in each
+	struct FilePartitions {
+		bool listed = false;
+		bool opened = false;
+		vector<PartitionStatistics> partitions;
+		vector<RowGroupReorderer::PartitionOrderStatistics> statistics;
+	};
+
+	static bool CreatePlannedReader(ClientContext &context, const MultiFileBindData &bind_data,
+	                                MultiFileGlobalState &gstate, idx_t file_idx, bool create_file_filter) {
+		auto &reader_data = *gstate.readers[file_idx];
+		if (reader_data.union_data) {
+			reader_data.reader = bind_data.multi_file_reader->CreateReader(context, *gstate.global_state,
+			                                                               *reader_data.union_data, bind_data);
+		} else {
+			reader_data.reader = bind_data.multi_file_reader->CreateReader(
+			    context, *gstate.global_state, reader_data.file_to_be_opened, file_idx, bind_data);
+		}
+		return InitializeReader(reader_data, bind_data, gstate.column_indexes, gstate.filters, context, file_idx,
+		                        gstate, create_file_filter) != ReaderInitializeType::SKIP_READING_FILE;
+	}
+
+	static void OpenClaimedFile(ClientContext &context, const MultiFileBindData &bind_data,
+	                            MultiFileGlobalState &gstate, idx_t file_idx, unique_lock<mutex> &parallel_lock) {
+		auto &reader_data = *gstate.readers[file_idx];
+		reader_data.file_state = MultiFileFileState::OPENING;
+		parallel_lock.unlock();
+		bool opened = false;
+		try {
+			unique_lock<mutex> file_lock(*reader_data.file_mutex);
+			opened = CreatePlannedReader(context, bind_data, gstate, file_idx, true);
+			if (opened) {
+				reader_data.reader->SetPartitionsToScan(std::move(reader_data.planned_partitions),
+				                                        std::move(reader_data.planned_sampling));
+				reader_data.reader->PrepareReader(context, *gstate.global_state);
+				if (gstate.read_ahead && gstate.read_ahead->PrefetchEnabled()) {
+					reader_data.reader->PrepareReadAhead(context, *gstate.global_state);
+				}
+			}
+			parallel_lock.lock();
+		} catch (...) {
+			parallel_lock.lock();
+			gstate.error_opening_file = true;
+			throw;
+		}
+		reader_data.file_state = opened ? MultiFileFileState::OPEN : MultiFileFileState::SKIPPED;
+		if (!opened) {
+			reader_data.reader = nullptr;
+		}
+	}
+
+	static optional_idx NextPlannedFileToOpen(ClientContext &context, const MultiFileGlobalState &gstate) {
+		const auto lookahead = TaskScheduler::QueryThreads(context);
+		idx_t files_ahead = 0;
+		for (auto claim = gstate.planned_claim + 1; claim < gstate.planned_files.size() && files_ahead < lookahead;
+		     claim++) {
+			const auto file_index = gstate.planned_files[claim];
+			switch (gstate.readers[file_index]->file_state) {
+			case MultiFileFileState::UNOPENED:
+				return file_index;
+			case MultiFileFileState::OPENING:
+			case MultiFileFileState::OPEN:
+				files_ahead++;
+				break;
+			default:
+				break;
+			}
+		}
+		return optional_idx();
+	}
+
+	static void ReleaseListedFile(MultiFileGlobalState &gstate, idx_t file_idx) {
+		auto &reader_data = *gstate.readers[file_idx];
+		if (reader_data.file_state != MultiFileFileState::OPEN) {
+			reader_data.reader = nullptr;
+			return;
+		}
+		gstate.readers[file_idx] = reader_data.union_data ? make_uniq<MultiFileReaderData>(reader_data.union_data)
+		                                                  : make_uniq<MultiFileReaderData>(reader_data.reader->file);
+	}
+
+	//! Open a file of a planned scan, unless the filters skip it, and list its partitions
+	static void ListFilePartitions(ClientContext &context, const MultiFileBindData &bind_data,
+	                               MultiFileGlobalState &gstate, idx_t file_idx, FilePartitions &result) {
+		auto &reader_data = *gstate.readers[file_idx];
+		if (reader_data.file_state == MultiFileFileState::UNOPENED && !PinsPartitions(bind_data) &&
+		    TrySkipFileFromFilters(context, bind_data, gstate, reader_data, file_idx)) {
+			// the partitions of a file the filters skip are not read - only pinned partitions need its numbering
+			result.listed = true;
+			return;
+		}
+		if (reader_data.file_state == MultiFileFileState::UNOPENED) {
+			result.opened = true;
+			reader_data.file_state = CreatePlannedReader(context, bind_data, gstate, file_idx, false)
+			                             ? MultiFileFileState::OPEN
+			                             : MultiFileFileState::SKIPPED;
+		}
+		if (!reader_data.reader) {
+			throw InternalException("A file of a scan that plans its partitions was released before planning");
+		}
+		if (!reader_data.reader->ListPartitions(context, result.partitions)) {
+			if (PinsPartitions(bind_data)) {
+				throw InvalidInputException("The row groups of \"%s\" are no longer known - the files of the scan "
+				                            "changed after the query was planned",
+				                            reader_data.reader->GetFileName());
+			}
+			ReleaseListedFile(gstate, file_idx);
+			return;
+		}
+		result.listed = true;
+		// a file the filters skip has no rows to order - its partitions stay unordered, and are not read
+		const auto order_column = bind_data.scan_order && reader_data.file_state == MultiFileFileState::OPEN
+		                              ? OrderColumnOf(bind_data, gstate, reader_data)
+		                              : optional_idx();
+		for (auto &partition : result.partitions) {
+			if (order_column.IsValid() && partition.partition_row_group) {
+				auto storage_index = bind_data.scan_order->column_idx;
+				storage_index.SetIndex(order_column.GetIndex());
+				result.statistics.push_back({partition.partition_row_group->GetColumnStatistics(storage_index),
+				                             partition.partition_row_group->MinMaxIsExact(storage_index)});
+			} else {
+				result.statistics.emplace_back();
+			}
+			partition.partition_row_group.reset();
+		}
+		ReleaseListedFile(gstate, file_idx);
+	}
+
+	//! Plan the partitions a scan reads (MultiFileBindData::PlansPartitions): every file is opened, the partitions of
+	//! all of them are numbered in file order - as get_partition_stats numbers them - and ordered and selected as the
+	//! plan asks. Every file is then told which of its partitions to read in which order, and the claims are made in
+	//! the planned order across the files
+	static void PlanPartitions(ClientContext &context, const MultiFileBindData &bind_data,
+	                           MultiFileGlobalState &gstate) {
+		{
+			unique_lock<mutex> parallel_lock(gstate.lock);
+			while (TryGetNextFile(gstate, parallel_lock)) {
+			}
+		}
+		// the files are opened and their partitions listed in parallel, as a scan opens the files it reads
+		vector<FilePartitions> listed(gstate.readers.size());
+		const auto tasks = MinValue<idx_t>(listed.size(), TaskScheduler::QueryThreads(context));
+		RunLookupTasks(context, tasks, listed.size(), [&](idx_t, idx_t file_idx) {
+			ListFilePartitions(context, bind_data, gstate, file_idx, listed[file_idx]);
+		});
+		for (auto &file : listed) {
+			if (!file.listed) {
+				// the partitions cannot be planned - every file is read in the regular way
+				return;
+			}
+		}
+		vector<PartitionStatistics> partitions;
+		vector<RowGroupReorderer::PartitionOrderStatistics> statistics;
+		vector<idx_t> file_starts;
+		for (auto &file : listed) {
+			gstate.files_opened += file.opened;
+			file_starts.push_back(partitions.size());
+			for (idx_t i = 0; i < file.partitions.size(); i++) {
+				partitions.push_back(std::move(file.partitions[i]));
+				statistics.push_back(std::move(file.statistics[i]));
+			}
+		}
+		file_starts.push_back(partitions.size());
+
+		vector<idx_t> order;
+		if (bind_data.scan_order) {
+			order = RowGroupReorderer::OrderPartitions(*bind_data.scan_order, statistics, [&](idx_t partition) {
+				auto &stats = partitions[partition];
+				return stats.count_type == CountType::COUNT_EXACT ? stats.count : 0;
+			});
+		} else {
+			for (idx_t i = 0; i < partitions.size(); i++) {
+				order.push_back(i);
+			}
+		}
+		if (bind_data.partitions_to_scan) {
+			auto &to_scan = *bind_data.partitions_to_scan;
+			for (auto partition : to_scan) {
+				if (partition >= partitions.size()) {
+					throw InvalidInputException("The files of the scan changed after the query was planned");
+				}
+			}
+			unordered_set<idx_t> wanted(to_scan.begin(), to_scan.end());
+			vector<idx_t> kept;
+			for (auto partition : order) {
+				if (wanted.count(partition)) {
+					kept.push_back(partition);
+				}
+			}
+			order = std::move(kept);
+		}
+		optional<ScanSamplingInfo> sampling;
+		vector<idx_t> partition_rows;
+		if (PlansSample(gstate)) {
+			idx_t rows = 0;
+			for (auto &partition : partitions) {
+				partition_rows.push_back(rows);
+				rows += partition.count;
+			}
+			sampling = ScanSamplingInfo::FromOptions(*gstate.sample_options, rows);
+			sampling->SetRowCount(rows);
+			vector<idx_t> sampled;
+			for (auto partition : order) {
+				if (sampling->KeepsAnyRow(partition_rows[partition], partitions[partition].count)) {
+					sampled.push_back(partition);
+				}
+			}
+			order = std::move(sampled);
+		}
+
+		vector<vector<idx_t>> file_partitions(gstate.readers.size());
+		for (auto partition : order) {
+			const auto file_idx =
+			    NumericCast<idx_t>(std::upper_bound(file_starts.begin(), file_starts.end(), partition) -
+			                       file_starts.begin()) -
+			    1;
+			file_partitions[file_idx].push_back(partition - file_starts[file_idx]);
+			gstate.planned_files.push_back(file_idx);
+		}
+		gstate.planned_claims_left.resize(gstate.readers.size());
+		for (idx_t file_idx = 0; file_idx < gstate.readers.size(); file_idx++) {
+			gstate.planned_claims_left[file_idx] = file_partitions[file_idx].size();
+		}
+		for (idx_t file_idx = 0; file_idx < gstate.readers.size(); file_idx++) {
+			auto &reader_data = *gstate.readers[file_idx];
+			if (reader_data.file_state != MultiFileFileState::UNOPENED || file_partitions[file_idx].empty()) {
+				// none of the partitions of this file are read
+				reader_data.file_state = MultiFileFileState::SKIPPED;
+				reader_data.reader = nullptr;
+				continue;
+			}
+			reader_data.planned_partitions = std::move(file_partitions[file_idx]);
+			if (sampling) {
+				reader_data.planned_sampling = sampling;
+				reader_data.planned_sampling->first_row = partition_rows[file_starts[file_idx]];
+			}
+		}
+		gstate.file_index = gstate.readers.size();
+		gstate.planned = true;
+	}
+
+	//! Claim the next planned partition (see PlanPartitions). The parallel lock is held on entry, and released when a
+	//! partition is claimed
+	static MultiFileClaimResult ClaimPlannedJob(ClientContext &context, const MultiFileBindData &bind_data,
+	                                            MultiFileGlobalState &gstate, MultiFileScanJob &job,
+	                                            unique_lock<mutex> &parallel_lock,
+	                                            vector<shared_ptr<BaseFileReader>> &retired) {
+		while (gstate.planned_claim < gstate.planned_files.size()) {
+			if (gstate.error_opening_file) {
+				return MultiFileClaimResult::EXHAUSTED;
+			}
+			const auto file_index = gstate.planned_files[gstate.planned_claim];
+			auto &reader_data = *gstate.readers[file_index];
+			if (reader_data.file_state == MultiFileFileState::UNOPENED) {
+				OpenClaimedFile(context, bind_data, gstate, file_index, parallel_lock);
+				continue;
+			}
+			if (reader_data.file_state == MultiFileFileState::OPENING) {
+				const auto ahead = NextPlannedFileToOpen(context, gstate);
+				if (ahead.IsValid()) {
+					OpenClaimedFile(context, bind_data, gstate, ahead.GetIndex(), parallel_lock);
+					continue;
+				}
+				auto &file_mutex = *reader_data.file_mutex;
+				parallel_lock.unlock();
+				{
+					const TaskScheduler::BlockingScope blocking;
+					const lock_guard<mutex> file_lock(file_mutex);
+				}
+				parallel_lock.lock();
+				continue;
+			}
+			gstate.planned_claim++;
+			auto reader = reader_data.reader;
+			const bool claimed = reader && reader->TryInitializeScan(context, *gstate.global_state, *job.scan_state);
+			if (--gstate.planned_claims_left[file_index] == 0 && reader) {
+				// this was the last partition of the file - it is finished once its scans are
+				reader_data.file_state = MultiFileFileState::CLOSED;
+				reader->FinishFile(context, *gstate.global_state);
+				reader_data.closed_reader = reader;
+				retired.push_back(std::move(reader_data.reader));
+			}
+			if (!claimed) {
+				continue;
+			}
+			job.reader = std::move(reader);
+			job.reader_data = reader_data;
+			job.batch_index = gstate.batch_index++;
+			job.file_index = file_index;
+			parallel_lock.unlock();
+			job.reader->PrepareScan(context, *gstate.global_state, *job.scan_state);
+			return MultiFileClaimResult::CLAIMED;
+		}
+		bind_data.interface->FinishReading(context, *gstate.global_state, *job.scan_state);
+		return MultiFileClaimResult::EXHAUSTED;
+	}
+
+	static FileClaim TryClaimFile(ClientContext &context, MultiFileGlobalState &gstate, MultiFileScanJob &job,
+	                              idx_t file_index, unique_lock<mutex> &parallel_lock) {
+		if (auto reader = gstate.readers[file_index]->reader; reader && reader->NeedsLocalState(*job.scan_state)) {
+			parallel_lock.unlock();
+			reader->PrepareLocalState(context, *job.scan_state);
+			parallel_lock.lock();
+			const auto &now = *gstate.readers[file_index];
+			if (now.file_state != MultiFileFileState::OPEN || now.reader != reader) {
+				return FileClaim::RETRY;
+			}
+		}
+		auto &reader_data = *gstate.readers[file_index];
+		if (!reader_data.reader->TryInitializeScan(context, *gstate.global_state, *job.scan_state)) {
+			return FileClaim::DONE;
+		}
+		job.reader = reader_data.reader;
+		job.reader_data = reader_data;
+		job.batch_index = gstate.batch_index++;
+		job.file_index = file_index;
+		parallel_lock.unlock();
+		job.reader->PrepareScan(context, *gstate.global_state, *job.scan_state);
+		return FileClaim::CLAIMED;
+	}
+
+	static void CloseFile(ClientContext &context, MultiFileGlobalState &gstate, MultiFileReaderData &reader_data,
+	                      vector<shared_ptr<BaseFileReader>> &retired) {
+		reader_data.file_state = MultiFileFileState::CLOSED;
+		reader_data.reader->FinishFile(context, *gstate.global_state);
+		reader_data.closed_reader = reader_data.reader;
+		retired.push_back(std::move(reader_data.reader));
 	}
 
 	static MultiFileClaimResult ClaimNextJobInternal(ClientContext &context, const MultiFileBindData &bind_data,
 	                                                 MultiFileGlobalState &gstate, MultiFileScanJob &job) {
+		const auto previous = std::move(job.reader);
+		const auto previous_file = job.file_index;
+		vector<shared_ptr<BaseFileReader>> retired;
 		unique_lock<mutex> parallel_lock(gstate.lock);
+		if (gstate.planned) {
+			return ClaimPlannedJob(context, bind_data, gstate, job, parallel_lock, retired);
+		}
+		if (!gstate.claims_in_order && previous &&
+		    gstate.readers[previous_file]->file_state == MultiFileFileState::OPEN) {
+			const auto claim = TryClaimFile(context, gstate, job, previous_file, parallel_lock);
+			if (claim == FileClaim::CLAIMED) {
+				return MultiFileClaimResult::CLAIMED;
+			}
+			if (claim == FileClaim::DONE) {
+				CloseFile(context, gstate, *gstate.readers[previous_file], retired);
+			}
+		}
 
 		while (true) {
 			if (gstate.error_opening_file) {
@@ -753,34 +1201,19 @@ public:
 
 			auto &current_reader_data = *gstate.readers[gstate.file_index];
 			if (current_reader_data.file_state == MultiFileFileState::OPEN) {
-				if (current_reader_data.reader->TryInitializeScan(context, *gstate.global_state, *job.scan_state)) {
-					job.reader = current_reader_data.reader;
-					if (!job.reader) {
-						InternalException::Throw("MultiFileReader was moved");
-					}
-					// The current reader has data left to be scanned
-					job.reader_data = current_reader_data;
-					job.batch_index = gstate.batch_index++;
-					job.file_index = gstate.file_index;
-					parallel_lock.unlock();
-					job.reader->PrepareScan(context, *gstate.global_state, *job.scan_state);
+				const auto claim = TryClaimFile(context, gstate, job, gstate.file_index, parallel_lock);
+				if (claim == FileClaim::CLAIMED) {
 					return MultiFileClaimResult::CLAIMED;
-				} else {
-					// Set state to the next file
-					++gstate.file_index;
-
-					// Close current file
-					current_reader_data.file_state = MultiFileFileState::CLOSED;
-
-					//! Finish processing the file
-					current_reader_data.reader->FinishFile(context, *gstate.global_state);
-					current_reader_data.closed_reader = current_reader_data.reader;
-					current_reader_data.reader = nullptr;
+				}
+				if (claim == FileClaim::RETRY) {
 					continue;
 				}
-			} else if (current_reader_data.file_state == MultiFileFileState::SKIPPED) {
-				//! This file does not need to be opened or closed, the filters have determined that this file can be
-				//! skipped entirely
+				// Set state to the next file
+				++gstate.file_index;
+				CloseFile(context, gstate, current_reader_data, retired);
+				continue;
+			} else if (current_reader_data.file_state == MultiFileFileState::SKIPPED ||
+			           current_reader_data.file_state == MultiFileFileState::CLOSED) {
 				++gstate.file_index;
 				continue;
 			}
@@ -788,8 +1221,17 @@ public:
 			if (gstate.read_ahead && gstate.read_ahead->PrefetchEnabled()) {
 				// read-ahead: open files on the async pool ahead of decoding, then wait for the front one
 				ScheduleFileOpens(context, bind_data, gstate, parallel_lock);
-			} else if (TryOpenNextFile(context, bind_data, gstate, parallel_lock)) {
-				continue;
+			} else {
+				idx_t opened_index;
+				const auto local_state =
+				    gstate.claims_in_order ? nullptr : optional_ptr<LocalTableFunctionState>(job.scan_state.get());
+				if (TryOpenNextFile(context, bind_data, gstate, parallel_lock, opened_index, local_state)) {
+					if (!gstate.claims_in_order &&
+					    TryClaimFile(context, gstate, job, opened_index, parallel_lock) == FileClaim::CLAIMED) {
+						return MultiFileClaimResult::CLAIMED;
+					}
+					continue;
+				}
 			}
 
 			// Check if the current file is being opened, in that case we need to wait for it.
@@ -843,8 +1285,9 @@ public:
 		if (gstate.scheduling != MultiFileScheduling::UNINITIALIZED) {
 			return;
 		}
+		gstate.claims_in_order = input.execution_order != PipelineExecutionOrder::UNORDERED;
 		const auto type = bind_data.interface->GetReadAheadType(bind_data);
-		if (type == MultiFileReadAhead::NONE) {
+		if (type == MultiFileReadAhead::NONE || SamplesInOrder(gstate)) {
 			gstate.scheduling = MultiFileScheduling::DIRECT;
 			return;
 		}
@@ -853,7 +1296,7 @@ public:
 		const bool prefetch =
 		    TaskScheduler::QueryAsyncThreads(context) > 0 && Settings::Get<ReadAheadDepthSetting>(context) != 0;
 		if (prefetch && input.execution_order == PipelineExecutionOrder::UNORDERED && input.max_threads > 1 &&
-		    type == MultiFileReadAhead::AFFINITY) {
+		    type == MultiFileReadAhead::AFFINITY && !bind_data.scan_order) {
 			const auto shards = BlockAllocator::Get(*context.db).GetFallbackShardCount();
 			if (shards > 1 || ClientConfig::GetConfig(context).verify_parallelism) {
 				affinity_shards = shards;
@@ -883,8 +1326,11 @@ public:
 			return std::move(result);
 		}
 
-		// before instantiating a scan trigger a dynamic filter pushdown if possible
-		auto new_list = MultiFileFilterPushdown(context, bind_data, input.column_indexes, input.filters);
+		// before instantiating a scan trigger a dynamic filter pushdown if possible - unless the plan pinned the
+		// partitions to read, which are numbered over the files of the bind
+		auto new_list = PinsPartitions(bind_data)
+		                    ? nullptr
+		                    : MultiFileFilterPushdown(context, bind_data, input.column_indexes, input.filters);
 		if (new_list) {
 			result = make_uniq<MultiFileGlobalState>(std::move(new_list));
 		} else {
@@ -906,6 +1352,7 @@ public:
 			for (auto &file : bind_data.union_readers) {
 				if (bind_data.initial_reader && bind_data.initial_reader->GetFileName() == file->GetFileName()) {
 					result->readers.push_back(make_uniq<MultiFileReaderData>(std::move(bind_data.initial_reader)));
+					result->readers.back()->union_data = file;
 				} else {
 					result->readers.push_back(make_uniq<MultiFileReaderData>(file));
 				}
@@ -920,21 +1367,22 @@ public:
 		result->file_index = 0;
 		result->column_indexes = input.column_indexes;
 		result->filters = input.filters.get();
+		result->sample_options = input.sample_options;
 		result->op = input.op;
 		result->global_state = bind_data.interface->InitializeGlobalState(context, bind_data, *result);
 		result->max_threads = TaskScheduler::QueryThreads(context);
+		const bool plans_partitions = bind_data.PlansPartitions() || PlansSample(*result);
 
 		// Ensure all readers are initialized and FileListScan is sync with readers list
 		for (auto &reader_data : result->readers) {
 			OpenFileInfo file_name;
 			idx_t file_idx = result->file_list_scan.current_file_idx;
 			file_list.Scan(result->file_list_scan, file_name);
-			if (reader_data->union_data) {
+			if (!reader_data->reader) {
 				if (file_name.path != reader_data->union_data->GetFileName()) {
 					InternalException::Throw("Mismatch in filename order and union reader order in multi file scan");
 				}
 			} else {
-				D_ASSERT(reader_data->reader);
 				if (file_name.path != reader_data->reader->GetFileName()) {
 					InternalException::Throw("Mismatch in filename order and reader order in multi file scan");
 				}
@@ -943,17 +1391,30 @@ public:
 				result->files_opened++;
 				if (init_result == ReaderInitializeType::SKIP_READING_FILE) {
 					//! File can be skipped entirely, close it - the scan moves past skipped files when it reaches them,
-					//! the readers before this one still have to be scanned
+					//! the readers before this one still have to be scanned. Planning the partitions still numbers its
+					//! partitions, and releases it afterwards
 					reader_data->file_state = MultiFileFileState::SKIPPED;
-					reader_data->reader = nullptr;
+					if (!plans_partitions) {
+						reader_data->reader = nullptr;
+					}
 				}
 			}
+		}
+		if (plans_partitions) {
+			PlanPartitions(context, bind_data, *result);
 		}
 
 		auto expand_result = bind_data.file_list->GetExpandResult();
 		auto max_threads = bind_data.interface->MaxThreads(context, bind_data, *result, expand_result);
 		if (max_threads.IsValid()) {
 			result->max_threads = MinValue<idx_t>(result->max_threads, max_threads.GetIndex());
+		}
+		if (result->planned) {
+			result->max_threads =
+			    MinValue<idx_t>(result->max_threads, MaxValue<idx_t>(result->planned_files.size(), 1));
+		}
+		if (SamplesInOrder(*result)) {
+			result->max_threads = 1;
 		}
 		InitializeProjection(bind_data, input, result);
 		return std::move(result);
@@ -1076,22 +1537,27 @@ public:
 		}
 		auto &reader = *reader_data.reader;
 		if (workspace.scan_chunk_file_index != group.file_index) {
-			InitializeDecodeChunk(context, reader, reader_data, gstate, workspace.scan_chunk, workspace.executor);
+			workspace.scans_into_output =
+			    InitializeDecodeChunk(context, reader, reader_data, gstate, workspace.scan_chunk, workspace.executor,
+			                          workspace.file_output.ColumnCount());
 			workspace.scan_chunk_file_index = group.file_index;
 		}
+		auto &scan_chunk = workspace.scans_into_output ? workspace.file_output : workspace.scan_chunk;
 		const auto count = group.end - group.begin;
 		workspace.survivors.resize(count);
-		workspace.scan_chunk.Reset();
+		scan_chunk.Reset();
 		reader.Lookup(context, *gstate.global_state, *lstate.scan_states.at(group.file_index),
 		              std::span<const int64_t>(lstate.rows.data() + group.begin, count), workspace.survivors,
-		              workspace.scan_chunk);
-		const auto read = workspace.scan_chunk.size();
+		              scan_chunk);
+		const auto read = scan_chunk.size();
 		if (read == 0) {
 			return;
 		}
-		workspace.file_output.Reset();
-		workspace.file_output.SetChildCardinality(read);
-		bind_data.multi_file_reader->FinalizeChunk(context, bind_data, reader, reader_data, workspace.scan_chunk,
+		if (!workspace.scans_into_output) {
+			workspace.file_output.Reset();
+			workspace.file_output.SetChildCardinality(read);
+		}
+		bind_data.multi_file_reader->FinalizeChunk(context, bind_data, reader, reader_data, scan_chunk,
 		                                           workspace.file_output, workspace.executor,
 		                                           gstate.multi_file_reader_state);
 		lock_guard<mutex> guard(result.lock);
@@ -1148,7 +1614,7 @@ public:
 				                lstate.groups[group], result);
 			});
 		}
-		output.SetCardinality(result.found);
+		output.SetChildCardinality(result.found);
 		return OperatorResultType::NEED_MORE_INPUT;
 	}
 
@@ -1186,15 +1652,18 @@ public:
 		auto &job = *data.job;
 		if (data.scan_chunk_file_index != job.file_index) {
 			// if the file changes we need to initialize the chunk again
-			InitializeDecodeChunk(context, data, gstate);
+			InitializeDecodeChunk(context, data, gstate, output.ColumnCount());
 		}
-		auto &scan_chunk = data.scan_chunk;
-		if (!data.resuming_blocked_scan) {
+		auto &scan_chunk = data.scans_into_output ? output : data.scan_chunk;
+		if (!data.resuming_blocked_scan && !data.scans_into_output) {
 			// A BLOCKED scan leaves partial data in the chunk (e.g. filter prefetch from parquet) that the resume must
 			// keep. Hence, we only reset if we are not resuming from a blocked scan.
 			scan_chunk.Reset();
 		}
-		auto res = job.reader->Scan(context, *gstate.global_state, *job.scan_state, scan_chunk);
+		const auto interrupt = data_p.results_execution_mode == AsyncResultsExecutionMode::TASK_EXECUTOR
+		                           ? data_p.interrupt_state
+		                           : nullptr;
+		auto res = job.reader->Scan(context, *gstate.global_state, *job.scan_state, scan_chunk, interrupt);
 
 		data.resuming_blocked_scan = res.GetResultType() == AsyncResultType::BLOCKED;
 		if (res.GetResultType() == AsyncResultType::BLOCKED) {
@@ -1202,7 +1671,9 @@ public:
 			                                          : MultiFileDecodeResult::CONTINUE;
 		}
 
-		output.SetChildCardinality(scan_chunk.size());
+		if (!data.scans_into_output) {
+			output.SetChildCardinality(scan_chunk.size());
+		}
 		if (scan_chunk.size() > 0) {
 			data.rows_scanned += scan_chunk.size();
 			bind_data.multi_file_reader->FinalizeChunk(context, bind_data, *job.reader, *job.reader_data, scan_chunk,
@@ -1337,7 +1808,7 @@ public:
 			}
 			switch (DecodeCurrentJob(context, data_p, data, gstate, bind_data, output)) {
 			case MultiFileDecodeResult::CONTINUE:
-				continue;
+				break;
 			case MultiFileDecodeResult::RETURN_TO_CALLER:
 				return;
 			case MultiFileDecodeResult::JOB_FINISHED: {
@@ -1350,8 +1821,11 @@ public:
 				if (EmitOutput(data_p, output)) {
 					return;
 				}
-				continue;
+				break;
 			}
+			}
+			if (data.scans_into_output) {
+				output.Reset();
 			}
 		} while (true);
 	}
@@ -1492,6 +1966,14 @@ public:
 	static double MultiFileProgress(ClientContext &context, const FunctionData *bind_data_p,
 	                                const GlobalTableFunctionState *global_state) {
 		auto &gstate = global_state->Cast<MultiFileGlobalState>();
+		if (gstate.planned) {
+			// the planned partitions are claimed across the files - the claims made tell the progress
+			unique_lock<mutex> parallel_lock(gstate.lock);
+			if (gstate.planned_files.empty()) {
+				return 100.0;
+			}
+			return 100.0 * static_cast<double>(gstate.planned_claim) / static_cast<double>(gstate.planned_files.size());
+		}
 
 		// get the file count - for >100 files we allow a lower bound to be given instead
 		auto count_info = gstate.file_list.GetFileCount(100);

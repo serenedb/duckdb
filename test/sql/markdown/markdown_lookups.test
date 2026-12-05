@@ -1,0 +1,48 @@
+# name: test/sql/markdown/markdown_lookups.test
+# description: a Top-N over the Markdown readers fetches the other columns of the rows it keeps by their position, on every thread at once
+# group: [markdown]
+
+require markdown
+
+statement ok
+SET threads = 8
+
+statement ok
+SET late_materialization_lookup_max_rows = 10000
+
+statement ok
+COPY (SELECT 1 AS level, 'Title ' || (100000 + i) AS title, 'text ' || (100000 + i) AS content FROM range(50000) t(i)) TO '{TEST_DIR}/lookups.md' (FORMAT markdown, MARKDOWN_MODE 'document')
+
+query II
+EXPLAIN SELECT title, content FROM read_markdown_sections('{TEST_DIR}/lookups.md') ORDER BY title DESC LIMIT 5000
+----
+physical_plan	<REGEX>:.*LOOKUP_JOIN.*
+
+loop i 0 5
+
+query IIII
+SELECT count(*), min(title), max(title), bool_and(contains(content, 'text ' || right(title, 6))) FROM (
+    SELECT title, content FROM read_markdown_sections('{TEST_DIR}/lookups.md', content_as_varchar := true) ORDER BY title DESC LIMIT 5000
+)
+----
+5000	Title 145000	Title 149999	true
+
+query III
+SELECT count(*), count(DISTINCT attributes), bool_and(element_type IN ('heading', 'paragraph')) FROM (
+    SELECT element_order, element_type, content, attributes FROM read_markdown_blocks('{TEST_DIR}/lookups.md') ORDER BY element_order DESC LIMIT 5000
+)
+----
+5000	<REGEX>:\d+	true
+
+endloop
+
+query II
+SELECT title, trim(content, E'\n') FROM read_markdown_sections('{TEST_DIR}/lookups.md', content_as_varchar := true, filename := true) WHERE title >= 'Title 12' ORDER BY title LIMIT 2 OFFSET 3
+----
+Title 120003	text 120003
+Title 120004	text 120004
+
+query II
+SELECT parse_filename(filename), strlen(content) > 1000000 FROM read_markdown('{TEST_DIR}/lookups.md', content_as_varchar := true, filename := true) ORDER BY filename LIMIT 1
+----
+lookups.md	true

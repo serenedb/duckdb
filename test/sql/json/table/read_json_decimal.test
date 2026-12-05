@@ -118,7 +118,7 @@ COPY (SELECT '{"d": 123456789012345678901.5}' AS j) TO '{TEMP_DIR}/too_wide.json
 statement error
 SELECT d FROM read_json('{TEMP_DIR}/too_wide.json', columns = {d: 'DECIMAL(38,18)'});
 ----
-Failed to cast value to decimal: 123456789012345678901.5
+Could not convert string '123456789012345678901.5' to DECIMAL(38,18)
 
 query I
 SELECT d FROM read_json('{TEMP_DIR}/too_wide.json', columns = {d: 'DECIMAL(38,18)'}, ignore_errors = true);
@@ -128,7 +128,7 @@ NULL
 statement error
 SELECT d FROM read_json('{TEMP_DIR}/too_wide.json', columns = {d: 'DECIMAL(4,1)'});
 ----
-Failed to cast value to decimal: 123456789012345678901.5
+Could not convert string '123456789012345678901.5' to DECIMAL(4,1)
 
 # what the parser keeps as text either way is cast from the text and named in the error
 statement ok
@@ -137,7 +137,7 @@ COPY (SELECT '{"d": Infinity}' AS j) TO '{TEMP_DIR}/infinity.json' (FORMAT CSV, 
 statement error
 SELECT d FROM read_json('{TEMP_DIR}/infinity.json', columns = {d: 'DECIMAL(10,2)'});
 ----
-Failed to cast value to decimal: Infinity
+Could not convert string 'Infinity' to DECIMAL(10,2)
 
 statement ok
 COPY (SELECT '{"d": 1e400}' AS j) TO '{TEMP_DIR}/huge.json' (FORMAT CSV, HEADER false, QUOTE '');
@@ -145,7 +145,7 @@ COPY (SELECT '{"d": 1e400}' AS j) TO '{TEMP_DIR}/huge.json' (FORMAT CSV, HEADER 
 statement error
 SELECT d FROM read_json('{TEMP_DIR}/huge.json', columns = {d: 'DECIMAL(10,2)'});
 ----
-Failed to cast value to decimal: 1e400
+Could not convert string '1e400' to DECIMAL(10,2)
 
 # the other columns of such a file read as they do without the DECIMAL column: a number into BOOLEAN or an integer
 # type takes the number path, not a strict string cast; an integer too large for a UBIGINT is still cast from its text
@@ -168,35 +168,35 @@ false	-3	0	-1	0.5	8
 true	2	18446744073709551615	123456789012345678901234567890	0.25	7
 
 # a VARCHAR, BLOB or JSON column holding a number, or a value with numbers inside, reads the same with and without the
-# DECIMAL column: the number as the parser writes it, not as the file spells it
+# DECIMAL column: the number of a VARCHAR column in its shortest form, the numbers of a JSON value as the file spells them
 query IIII
 SELECT v, w, n, typeof(n) FROM read_json('{TEMP_DIR}/siblings.json', columns = {d: 'DECIMAL(10,2)', v: 'VARCHAR', w: 'VARCHAR', n: 'VARCHAR'}) ORDER BY d;
 ----
-1.5	100.0	[1.5,{"e":100.0}]	VARCHAR
+1.5	100.0	[1.50,{"e":1e2}]	VARCHAR
 100.0	123456789012345678901234567890	{"k":1}	VARCHAR
 
 query III
 SELECT v, w, n FROM read_json('{TEMP_DIR}/siblings.json', columns = {v: 'VARCHAR', w: 'VARCHAR', n: 'VARCHAR'}) ORDER BY v;
 ----
-1.5	100.0	[1.5,{"e":100.0}]
+1.5	100.0	[1.50,{"e":1e2}]
 100.0	123456789012345678901234567890	{"k":1}
 
 query III
 SELECT v, n, typeof(n) FROM read_json('{TEMP_DIR}/siblings.json', columns = {d: 'DECIMAL(10,2)', v: 'JSON', n: 'JSON'}) ORDER BY d;
 ----
-1.5	[1.5,{"e":100.0}]	JSON
-100.0	{"k":1}	JSON
+1.50	[1.50,{"e":1e2}]	JSON
+1e2	{"k":1}	JSON
 
 query II
 SELECT v, n FROM read_json('{TEMP_DIR}/siblings.json', columns = {v: 'JSON', n: 'JSON'}) ORDER BY v;
 ----
-1.5	[1.5,{"e":100.0}]
-100.0	{"k":1}
+1.50	[1.50,{"e":1e2}]
+1e2	{"k":1}
 
 query I
 SELECT decode(n) FROM read_json('{TEMP_DIR}/siblings.json', columns = {d: 'DECIMAL(10,2)', n: 'BLOB'}) ORDER BY d;
 ----
-[1.5,{"e":100.0}]
+[1.50,{"e":1e2}]
 {"k":1}
 
 # a JSON column without numbers is written as is
@@ -212,7 +212,7 @@ SELECT j, j = (SELECT j FROM read_json('{TEMP_DIR}/json_no_numbers.json', column
 query II
 SELECT json_transform('{"d": 1.5, "n": [1.50, {"e": 1e2}]}', '{"d": "DECIMAL(4,1)", "n": "VARCHAR"}'), json_transform('{"n": [1.50, {"e": 1e2}]}', '{"n": "VARCHAR"}');
 ----
-{'d': 1.5, 'n': '[1.5,{"e":100.0}]'}	{'n': '[1.5,{"e":100.0}]'}
+{'d': 1.5, 'n': '[1.50,{"e":1e2}]'}	{'n': '[1.50,{"e":1e2}]'}
 
 # an integer beyond 2^53 written with a fraction converts through a double, as it does without the DECIMAL: a DECIMAL
 # target is what keeps the digits
@@ -278,12 +278,12 @@ inf	inf
 statement error
 SELECT b FROM read_json('{TEMP_DIR}/overflow.json', columns = {d: 'DECIMAL(10,2)', b: 'BOOLEAN'});
 ----
-Failed to cast value to numerical: 1e400
+Could not convert string '1e400' to BOOLEAN
 
 statement error
 SELECT b FROM read_json('{TEMP_DIR}/overflow.json', columns = {b: 'BOOLEAN'});
 ----
-Failed to cast value to numerical: 1e400
+Could not convert string '1e400' to BOOLEAN
 
 query II
 SELECT json_transform('1e400', '"BOOLEAN"'), json_transform('1e400', '"DOUBLE"');
@@ -301,3 +301,35 @@ query I
 SELECT json FROM read_json_objects('{TEMP_DIR}/too_wide.json');
 ----
 {"d": 123456789012345678901.5}
+
+statement ok
+COPY (SELECT line FROM (VALUES (1, '{"d": 12}'), (2, '{"d": -3}'), (3, '{"d": 2.5}'), (4, '{"d": "7.5"}')) t(i, line) ORDER BY i) TO '{TEST_DIR}/decimals.ndjson' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT d FROM read_json('{TEST_DIR}/decimals.ndjson', columns={'d': 'DECIMAL(4,1)'}) ORDER BY d;
+----
+-3.0
+2.5
+7.5
+12.0
+
+query I
+SELECT d FROM read_json('{TEST_DIR}/decimals.ndjson', columns={'d': 'DECIMAL(18,3)'}) ORDER BY d;
+----
+-3.000
+2.500
+7.500
+12.000
+
+statement ok
+COPY (SELECT '{"d": 12345}' AS line) TO '{TEST_DIR}/decimal_overflow.ndjson' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT d FROM read_json('{TEST_DIR}/decimal_overflow.ndjson', columns={'d': 'DECIMAL(4,1)'});
+----
+<REGEX>:.*Could not convert string.*
+
+query I
+SELECT d FROM read_json('{TEST_DIR}/decimal_overflow.ndjson', columns={'d': 'DECIMAL(4,1)'}, ignore_errors=true);
+----
+NULL

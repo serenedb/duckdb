@@ -12,6 +12,7 @@
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/storage/caching_mode.hpp"
 
 namespace duckdb {
 
@@ -20,6 +21,7 @@ struct ExtendedOpenFileInfo {
 
 	//! The option that names the secret to open the file with, instead of the one that matches its path
 	static constexpr const char *SECRET_OPTION = "secret";
+	static constexpr const char *CACHING_MODE_OPTION = "caching_mode";
 
 public:
 	//! Read an option as a T - returns false when the option is not set, throws when it is set to a value
@@ -51,6 +53,7 @@ struct OpenFileInfo {
 
 	string path;
 	shared_ptr<ExtendedOpenFileInfo> extended_info;
+	optional_idx file_index;
 
 	//! The field of a file struct that holds the path of the file
 	static constexpr const char *PATH_FIELD = "filename";
@@ -62,6 +65,7 @@ public:
 	DUCKDB_API static OpenFileInfo FromValue(const Value &input, const Identifier &function_name);
 	//! The inverse of FromValue: the path as a VARCHAR for a plain path, a file struct otherwise
 	DUCKDB_API Value ToValue() const;
+	DUCKDB_API CachingMode GetCachingMode(CachingMode default_mode) const;
 
 	bool operator<(const OpenFileInfo &rhs) const {
 		return path < rhs.path;

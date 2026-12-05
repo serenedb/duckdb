@@ -5,6 +5,7 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/function/copy_function.hpp"
 #include "duckdb/function/function_serialization.hpp"
+#include "duckdb/main/query_result.hpp"
 
 namespace duckdb {
 
@@ -37,6 +38,14 @@ vector<Identifier> LogicalCopyToFile::GetNamesWithoutPartitions(const vector<Ide
 		}
 	}
 	return names;
+}
+
+vector<Identifier> LogicalCopyToFile::GetReturnedNames(ClientContext &context) const {
+	auto result = query_names;
+	const bool case_sensitive =
+	    DifferOnlyInCase(result) && Catalog::DefaultCompatibility(context) == SqlCompatibility::POSTGRES;
+	QueryResult::DeduplicateColumns(result, nullptr, case_sensitive);
+	return result;
 }
 
 void LogicalCopyToFile::Serialize(Serializer &serializer) const {
@@ -148,6 +157,8 @@ unique_ptr<LogicalOperator> LogicalCopyToFile::Deserialize(Deserializer &deseria
 		CopyFunctionBindInput function_bind_input(*copy_info, function.function_info);
 		auto names_to_write = GetNamesWithoutPartitions(names, partition_columns, write_partition_columns);
 		auto types_to_write = GetTypesWithoutPartitions(expected_types, partition_columns, write_partition_columns);
+		function_bind_input.query_names =
+		    GetNamesWithoutPartitions(query_names, partition_columns, write_partition_columns);
 		bind_data = function.copy_to_bind(context, function_bind_input, names_to_write, types_to_write);
 	}
 

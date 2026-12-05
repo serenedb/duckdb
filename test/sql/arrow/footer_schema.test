@@ -1,0 +1,92 @@
+# name: test/sql/arrow/footer_schema.test
+# description: The footer is the schema of record of an Arrow IPC file, wherever the file is read from
+# group: [arrow]
+
+require arrow
+
+test-env DATA_PATH {TEST_DIR}
+
+# Arrow JS writes the schema only in the footer, so the stream section starts with a batch
+query II
+SELECT * FROM read_arrow('{DATA_DIR}/arrow/arrow_js.arrow');
+----
+1	1.5
+2	2.5
+3	3.5
+
+query II
+SELECT * FROM read_arrow('{DATA_DIR}/arrow/arrow_js_dictionary.arrow');
+----
+1	a
+2	b
+3	a
+4	c
+
+query I
+SELECT count(*) FROM arrow_kv_metadata('{DATA_DIR}/arrow/arrow_js.arrow');
+----
+0
+
+# Polars writes views and puts the schema only in the footer, as Arrow JS does
+query II
+SELECT * FROM read_arrow('{DATA_DIR}/arrow/polars_views.arrow');
+----
+a	x
+bb	y
+
+query I
+SELECT count(*) FROM read_arrow('{DATA_DIR}/arrow/polars_views.arrow');
+----
+2
+
+query I
+SELECT * FROM read_arrow('{DATA_DIR}/arrow/views/list_view.arrow');
+----
+[1, 2]
+NULL
+[3]
+
+# The schema message of this file names the columns the other way round
+query II
+SELECT AAAA, BBBB FROM read_arrow('{DATA_DIR}/arrow/corrupt/footer_names_swapped.arrow');
+----
+1	100
+2	200
+
+# The schema message of this file has another name and no extension type
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM read_arrow('{DATA_DIR}/arrow/corrupt/footer_type_uuid.arrow'));
+----
+QQQQQQQQ	UUID
+
+query III
+SELECT field_path, key, value FROM arrow_kv_metadata('{DATA_DIR}/arrow/corrupt/footer_type_uuid.arrow');
+----
+[QQQQQQQQ]	ARROW:extension:name	arrow.uuid
+
+# A local file is told by its magic, not by its name
+statement ok
+COPY (SELECT content FROM read_blob('{DATA_DIR}/arrow/arrow_js.arrow')) TO '{TEST_DIR}/arrow_js.arrows' (FORMAT BLOB);
+
+query I
+SELECT sum(id) FROM read_arrow('{TEST_DIR}/arrow_js.arrows');
+----
+6
+
+# A remote copy binds the same schema as the local file
+statement ok
+COPY (SELECT content FROM read_blob('{DATA_DIR}/arrow/arrow_js.arrow')) TO '{DATA_PATH}/arrow_js.arrow' (FORMAT BLOB);
+
+query I
+SELECT sum(id) FROM read_arrow('{DATA_PATH}/arrow_js.arrow');
+----
+6
+
+statement ok
+COPY (SELECT content FROM read_blob('{DATA_DIR}/arrow/corrupt/footer_names_swapped.arrow')) TO '{DATA_PATH}/footer_names_swapped.arrow' (FORMAT BLOB);
+
+query II
+SELECT AAAA, BBBB FROM read_arrow('{DATA_PATH}/footer_names_swapped.arrow');
+----
+1	100
+2	200

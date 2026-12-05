@@ -1,0 +1,36 @@
+# name: test/sql/types/variant/variant_union_members.test
+# description: Every value of a UNION becomes one value of the VARIANT, also when its member is NULL or it stands in a list that isn't the first of its vector
+# group: [variant]
+
+statement ok
+CREATE TABLE lists(id INTEGER, l UNION(i INTEGER, s VARCHAR)[]);
+
+statement ok
+INSERT INTO lists VALUES (1, [NULL, NULL]), (2, [1::UNION(i INTEGER, s VARCHAR), 'x'::UNION(i INTEGER, s VARCHAR)]);
+
+query I
+SELECT l::VARIANT FROM lists WHERE id + random() >= 2;
+----
+[1, x]
+
+query II
+SELECT id, l::VARIANT FROM lists ORDER BY id;
+----
+1	[NULL, NULL]
+2	[1, x]
+
+query I
+SELECT union_value(u := union_value(i := NULL::INTEGER))::VARIANT;
+----
+NULL
+
+query I
+SELECT [union_value(u := union_value(i := NULL::INTEGER)), union_value(u := union_value(i := 1)), NULL]::VARIANT;
+----
+[NULL, 1, NULL]
+
+query I
+SELECT {'a': union_value(u := union_value(i := i)), 'b': i}::VARIANT FROM (VALUES (NULL), (7)) t(i);
+----
+{'a': NULL, 'b': NULL}
+{'a': 7, 'b': 7}

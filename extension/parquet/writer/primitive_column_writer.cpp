@@ -56,9 +56,8 @@ private:
 	AllocatedData compressed_buf;
 };
 
-static PageWriteInformation CreateDictionaryPageWriteInformation(PrimitiveColumnWriterState &state,
-                                                                 idx_t uncompressed_size, idx_t row_count) {
-	PageWriteInformation write_info(state.row_group.columns.get_allocator());
+static PageWriteInformation CreateDictionaryPageWriteInformation(idx_t uncompressed_size, idx_t row_count) {
+	PageWriteInformation write_info;
 	auto &hdr = write_info.page_header;
 	hdr.uncompressed_page_size = UnsafeNumericCast<int32_t>(uncompressed_size);
 	hdr.type = PageType::DICTIONARY_PAGE;
@@ -78,19 +77,20 @@ PrimitiveColumnWriter::PrimitiveColumnWriter(ParquetWriter &writer, ParquetColum
     : ColumnWriter(writer, std::move(column_schema), std::move(schema_path)) {
 }
 
-unique_ptr<ColumnWriterState> PrimitiveColumnWriter::InitializeWriteState(duckdb_parquet::RowGroup &row_group) {
-	auto result = make_uniq<PrimitiveColumnWriterState>(writer, row_group, row_group.columns.size());
-	RegisterToRowGroup(row_group);
+unique_ptr<ColumnWriterState> PrimitiveColumnWriter::InitializeWriteState(duckdb_parquet::RowGroup &row_group,
+                                                                          ArenaAllocator &arena) {
+	auto result = make_uniq<PrimitiveColumnWriterState>(writer, row_group, arena, row_group.columns.size());
+	RegisterToRowGroup(row_group, arena);
 	return std::move(result);
 }
 
-void PrimitiveColumnWriter::RegisterToRowGroup(duckdb_parquet::RowGroup &row_group) {
-	row_group.columns.emplace_back();
-	auto &column_chunk = row_group.columns.back();
+void PrimitiveColumnWriter::RegisterToRowGroup(duckdb_parquet::RowGroup &row_group, ArenaAllocator &arena) {
+	auto &column_chunk = row_group.columns.Append(arena);
 	column_chunk.__isset.meta_data = true;
 	column_chunk.meta_data.codec = writer.GetCodec();
-	for (auto &path_part : IdentifiersToStrings(schema_path)) {
-		column_chunk.meta_data.path_in_schema.emplace_back().assign(path_part.data(), path_part.size());
+	column_chunk.meta_data.path_in_schema.Reserve(arena, schema_path.size());
+	for (auto &part : schema_path) {
+		column_chunk.meta_data.path_in_schema.push_back(arena, ArenaString(arena, part.GetIdentifierName()));
 	}
 	column_chunk.meta_data.num_values = 0;
 	column_chunk.meta_data.type = writer.GetType(SchemaIndex());
@@ -181,7 +181,7 @@ void PrimitiveColumnWriter::BeginWrite(ColumnWriterState &state_p) {
 			state.page_info.erase_at(page_idx);
 			break;
 		}
-		PageWriteInformation write_info(state.row_group.columns.get_allocator());
+		PageWriteInformation write_info;
 		// set up the header
 		auto &hdr = write_info.page_header;
 		hdr.compressed_page_size = 0;
@@ -308,6 +308,7 @@ void PrimitiveColumnWriter::FlushPage(PrimitiveColumnWriterState &state) {
 	auto &hdr = write_info.page_header;
 
 	FlushPageState(temp_writer, write_info.page_state.get());
+	write_info.page_state.reset();
 	if (write_info.page_stats && state.stats_state) {
 		// the statistics of the column chunk are the merged statistics of its pages
 		state.stats_state->Merge(*write_info.page_stats);
@@ -375,7 +376,7 @@ void PrimitiveColumnWriter::SetParquetStatistics(PrimitiveColumnWriterState &sta
 				return;
 			}
 		}
-		column_chunk.meta_data.encodings.push_back(encoding);
+		column_chunk.meta_data.encodings.push_back(state.arena, encoding);
 	};
 
 	auto add_encoding_stat = [&](duckdb_parquet::PageType::type page_type, duckdb_parquet::Encoding::type encoding) {
@@ -385,8 +386,7 @@ void PrimitiveColumnWriter::SetParquetStatistics(PrimitiveColumnWriterState &sta
 				return;
 			}
 		}
-		column_chunk.meta_data.encoding_stats.emplace_back();
-		auto &stat = column_chunk.meta_data.encoding_stats.back();
+		auto &stat = column_chunk.meta_data.encoding_stats.Append(state.arena);
 		stat.page_type = page_type;
 		stat.encoding = encoding;
 		stat.count = 1;
@@ -433,25 +433,25 @@ void PrimitiveColumnWriter::SetParquetStatistics(PrimitiveColumnWriterState &sta
 	// this code is not going to win any beauty contests, but well
 	auto min = state.stats_state->GetMin();
 	if (!min.empty()) {
-		column_chunk.meta_data.statistics.min = min;
+		column_chunk.meta_data.statistics.min = ArenaString(state.arena, min);
 		column_chunk.meta_data.statistics.__isset.min = true;
 		column_chunk.meta_data.__isset.statistics = true;
 	}
 	auto max = state.stats_state->GetMax();
 	if (!max.empty()) {
-		column_chunk.meta_data.statistics.max = max;
+		column_chunk.meta_data.statistics.max = ArenaString(state.arena, max);
 		column_chunk.meta_data.statistics.__isset.max = true;
 		column_chunk.meta_data.__isset.statistics = true;
 	}
 
 	if (state.stats_state->HasStats()) {
-		column_chunk.meta_data.statistics.min_value = state.stats_state->GetMinValue();
+		column_chunk.meta_data.statistics.min_value = ArenaString(state.arena, state.stats_state->GetMinValue());
 		column_chunk.meta_data.statistics.__isset.min_value = true;
 		column_chunk.meta_data.__isset.statistics = true;
 		column_chunk.meta_data.statistics.is_min_value_exact = state.stats_state->MinIsExact();
 		column_chunk.meta_data.statistics.__isset.is_min_value_exact = true;
 
-		column_chunk.meta_data.statistics.max_value = state.stats_state->GetMaxValue();
+		column_chunk.meta_data.statistics.max_value = ArenaString(state.arena, state.stats_state->GetMaxValue());
 		column_chunk.meta_data.statistics.__isset.max_value = true;
 		column_chunk.meta_data.__isset.statistics = true;
 		column_chunk.meta_data.statistics.is_max_value_exact = state.stats_state->MaxIsExact();
@@ -474,7 +474,7 @@ void PrimitiveColumnWriter::SetParquetStatistics(PrimitiveColumnWriterState &sta
 		if (has_real_stats) {
 			// Write the parquet native geospatial statistics
 			column_chunk.meta_data.__isset.geospatial_statistics = true;
-			state.stats_state->WriteGeoStats(column_chunk.meta_data.geospatial_statistics);
+			state.stats_state->WriteGeoStats(state.arena, column_chunk.meta_data.geospatial_statistics);
 		}
 		if (has_json_stats) {
 			// Add the geospatial statistics to the extra GeoParquet metadata
@@ -508,12 +508,11 @@ void PrimitiveColumnWriter::FinalizeWrite(ColumnWriterState &state_p) {
 	auto &state = state_p.Cast<PrimitiveColumnWriterState>();
 	auto &column_chunk = state.row_group.columns[state.col_idx];
 
-	auto &column_writer = writer.GetWriter();
-	auto start_offset = column_writer.GetTotalWritten();
+	auto start_offset = writer.GetTotalWritten();
 	if (HasDictionary(state)) {
 		column_chunk.meta_data.statistics.distinct_count = UnsafeNumericCast<int64_t>(DictionarySize(state));
 		column_chunk.meta_data.statistics.__isset.distinct_count = true;
-		column_chunk.meta_data.dictionary_page_offset = UnsafeNumericCast<int64_t>(column_writer.GetTotalWritten());
+		column_chunk.meta_data.dictionary_page_offset = UnsafeNumericCast<int64_t>(start_offset);
 		column_chunk.meta_data.__isset.dictionary_page_offset = true;
 	}
 
@@ -522,14 +521,20 @@ void PrimitiveColumnWriter::FinalizeWrite(ColumnWriterState &state_p) {
 	SetParquetStatistics(state, column_chunk);
 
 	// write the individual pages to disk
-	const bool write_page_index = writer.WritePageIndex();
-	ParquetPageIndexEntry page_index(writer.GetMetadataArena());
+	// a chunk with a single page carries no page index: the footer statistics already describe that page, and the
+	// index would only add bytes to small files
+	const auto data_page_count = state.write_info.size() - (HasDictionary(state) ? 1 : 0);
+	const bool write_page_index = writer.WritePageIndex() && state.pages_start_at_rows && data_page_count > 1;
+	ParquetPageIndexEntry page_index;
+	if (write_page_index) {
+		page_index.Reserve(state.arena, data_page_count);
+	}
 	idx_t first_row_index = 0;
 	idx_t total_uncompressed_size = 0;
 	for (auto &write_info : state.write_info) {
 		const bool is_data_page =
 		    write_info.page_header.type == PageType::DATA_PAGE || write_info.page_header.type == PageType::DATA_PAGE_V2;
-		const auto page_offset = column_writer.GetTotalWritten();
+		const auto page_offset = writer.GetTotalWritten();
 		// set the data page offset whenever we see the *first* data page
 		if (column_chunk.meta_data.data_page_offset == 0 && is_data_page) {
 			column_chunk.meta_data.data_page_offset = UnsafeNumericCast<int64_t>(page_offset);
@@ -546,16 +551,14 @@ void PrimitiveColumnWriter::FinalizeWrite(ColumnWriterState &state_p) {
 		writer.WriteData(std::move(write_info.prepared_header));
 		writer.WriteData(std::move(write_info.prepared_payload));
 	}
-	column_chunk.meta_data.total_compressed_size =
-	    UnsafeNumericCast<int64_t>(column_writer.GetTotalWritten() - start_offset);
+	column_chunk.meta_data.total_compressed_size = UnsafeNumericCast<int64_t>(writer.GetTotalWritten() - start_offset);
 	column_chunk.meta_data.total_uncompressed_size = UnsafeNumericCast<int64_t>(total_uncompressed_size);
 	state.row_group.total_byte_size += column_chunk.meta_data.total_uncompressed_size;
 
-	// a chunk with a single page carries no page index: the footer statistics already describe that page, and the
-	// index would only add bytes to small files
-	if (write_page_index && state.pages_start_at_rows && page_index.offset_index.page_locations.size() > 1) {
+	if (write_page_index) {
+		D_ASSERT(page_index.offset_index.page_locations.size() == data_page_count);
 		FinalizePageIndex(state, page_index);
-		writer.BufferPageIndex(state.col_idx, std::move(page_index));
+		writer.BufferPageIndex(state.col_idx, page_index);
 	}
 	if (state.bloom_filter && !HasDictionary(state) &&
 	    state.bloom_filter->Get()->GetLength() * MIN_COMPRESSED_TO_FILTER_RATIO >
@@ -578,7 +581,7 @@ void PrimitiveColumnWriter::AddPageToPageIndex(PrimitiveColumnWriterState &state
 	location.offset = NumericCast<int64_t>(page_offset);
 	location.compressed_page_size = NumericCast<int32_t>(header_size + write_info.compressed_size);
 	location.first_row_index = NumericCast<int64_t>(first_row_index);
-	page_index.offset_index.page_locations.push_back(location);
+	page_index.offset_index.page_locations.push_back(state.arena, location);
 	first_row_index += write_info.num_rows;
 
 	// ColumnIndex: the bounds of the page - a page without any value has none (and neither has a type without
@@ -586,12 +589,12 @@ void PrimitiveColumnWriter::AddPageToPageIndex(PrimitiveColumnWriterState &state
 	auto &column_index = page_index.column_index;
 	optional_ptr<ColumnWriterStatistics> stats = write_info.page_stats.get();
 	const bool null_page = !stats || !stats->HasStats();
-	column_index.null_pages.push_back(null_page);
+	column_index.null_pages.push_back(state.arena, null_page);
 	const string min_value = null_page ? string() : stats->GetMinValue();
 	const string max_value = null_page ? string() : stats->GetMaxValue();
-	column_index.min_values.emplace_back().assign(min_value.data(), min_value.size());
-	column_index.max_values.emplace_back().assign(max_value.data(), max_value.size());
-	column_index.null_counts.push_back(NumericCast<int64_t>(write_info.null_count));
+	column_index.min_values.push_back(state.arena, ArenaString(state.arena, min_value));
+	column_index.max_values.push_back(state.arena, ArenaString(state.arena, max_value));
+	column_index.null_counts.push_back(state.arena, NumericCast<int64_t>(write_info.null_count));
 	column_index.__isset.null_counts = true;
 }
 
@@ -647,7 +650,7 @@ void PrimitiveColumnWriter::WriteDictionary(PrimitiveColumnWriterState &state, u
                                             idx_t row_count) {
 	D_ASSERT(temp_writer);
 
-	auto write_info = CreateDictionaryPageWriteInformation(state, temp_writer->GetPosition(), row_count);
+	auto write_info = CreateDictionaryPageWriteInformation(temp_writer->GetPosition(), row_count);
 	write_info.temp_writer = std::move(temp_writer);
 
 	// compress the contents of the dictionary page
@@ -670,7 +673,7 @@ void PrimitiveColumnWriter::WriteDictionary(PrimitiveColumnWriterState &state,
 	D_ASSERT(target_data.data.IsSet());
 	D_ASSERT(target_data.size > 0);
 
-	auto write_info = CreateDictionaryPageWriteInformation(state, target_data.size, row_count);
+	auto write_info = CreateDictionaryPageWriteInformation(target_data.size, row_count);
 
 	// compress the contents of the dictionary page
 	MemoryStream temp_writer(target_data.data.get(), target_data.data.GetSize());
@@ -687,7 +690,7 @@ void PrimitiveColumnWriter::WriteDictionary(PrimitiveColumnWriterState &state,
 	state.write_info.insert(state.write_info.begin(), std::move(write_info));
 }
 
-idx_t PrimitiveColumnWriter::FinalizeSchema(duckdb_parquet::SchemaElementList &schemas) {
+idx_t PrimitiveColumnWriter::FinalizeSchema(vector<duckdb_parquet::SchemaElement> &schemas) {
 	idx_t schema_idx = schemas.size();
 
 	auto &schema = column_schema;
@@ -706,13 +709,13 @@ idx_t PrimitiveColumnWriter::FinalizeSchema(duckdb_parquet::SchemaElementList &s
 	schema_element.__isset.num_children = false;
 	schema_element.__isset.type = true;
 	schema_element.__isset.repetition_type = true;
-	schema_element.name = name;
+	schema_element.name = writer.KeepString(name);
 	if (field_id.IsValid()) {
 		schema_element.__isset.field_id = true;
 		schema_element.field_id = NumericCast<int32_t>(field_id.GetIndex());
 	}
-	ParquetWriter::SetSchemaProperties(type, schema_element, allow_geometry, writer.GetContext(),
-	                                   writer.WriteTimestampAsInt96(), writer.TimestampIsAdjustedToUTC());
+	writer.SetSchemaProperties(type, schema_element, allow_geometry, writer.GetContext(),
+	                           writer.WriteTimestampAsInt96(), writer.TimestampIsAdjustedToUTC());
 
 	D_ASSERT(child_writers.empty());
 	return 1;

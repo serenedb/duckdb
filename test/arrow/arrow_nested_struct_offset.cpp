@@ -3,7 +3,6 @@
 #include "catch.hpp"
 
 #include "arrow/arrow_test_helper.hpp"
-#include "duckdb/common/adbc/single_batch_array_stream.hpp"
 
 #include <deque>
 #include <string>
@@ -98,8 +97,7 @@ bool ScanMatches(Node &column, const string &query) {
 	Builder builder;
 	auto &record = builder.Struct("", {&column});
 	ArrowArrayStream stream {};
-	AdbcError err {};
-	REQUIRE(duckdb_adbc::BatchToArrayStream(&record.array, &record.schema, &stream, &err) == ADBC_STATUS_OK);
+	ArrowTestHelper::SingleBatchStream(stream, record.schema, record.array);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto result = con.Query(ArrowTestHelper::ArrowScanSelect(ArrowTestHelper::ConstructArrowScan(stream)));

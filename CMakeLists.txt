@@ -1047,7 +1047,6 @@ if(NOT EXTENSION_CONFIG_BUILD)
   include_directories(third_party/mbedtls/include)
   include_directories(third_party/jaro_winkler)
   include_directories(third_party/vergesort)
-  include_directories(third_party/yyjson/include)
 endif()
 
 # todo only regenerate ub file if one of the input files changed hack alert
@@ -1160,6 +1159,10 @@ link_libraries(
   re2::re2
   zstd::zstd
   ZLIB::ZLIB
+  snappy
+  lz4_static
+  brotlienc
+  brotlidec
   ada::ada
   absl::strings
   absl::crc32c
@@ -1277,15 +1280,8 @@ if(PREBUILT_BINARY)
   add_subdirectory(src/main/extension/local_extension_repository
                    src/main/extension/local_extension_repository)
 
-  foreach(
-    DUCKDB_PREBUILT_THIRD_PARTY
-    fastpforlib
-    fsst
-    hyperloglog
-    mbedtls
-    skiplist
-    utf8proc
-    yyjson)
+  foreach(DUCKDB_PREBUILT_THIRD_PARTY fastpforlib fsst hyperloglog mbedtls
+                                      skiplist utf8proc)
     add_subdirectory(
       third_party/${DUCKDB_PREBUILT_THIRD_PARTY}
       third_party/${DUCKDB_PREBUILT_THIRD_PARTY} EXCLUDE_FROM_ALL)
@@ -1311,7 +1307,6 @@ if(NOT EXTENSION_CONFIG_BUILD)
     add_third_party(mbedtls)
     add_third_party(skiplist)
     add_third_party(utf8proc)
-    add_third_party(yyjson)
   endif()
   if(NOT DUCKDB_EXPLICIT_PLATFORM)
     set(VERSION_SOURCES tools/utils/test_platform.cpp)

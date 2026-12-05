@@ -1,0 +1,42 @@
+# name: test/sql/avro/copy/tuple.test
+# description: A TUPLE is written to Avro as a record with positional field names
+# group: [copy]
+
+require avro
+
+statement ok
+COPY (
+	SELECT * FROM (VALUES
+		(0, (1, 'a'), [(1.5::DOUBLE, (2, 3))]),
+		(1, NULL, NULL),
+		(2, (NULL, 'c'), [])
+	) v(id, t, l)
+) TO '{TEST_DIR}/tuple.avro' (FIELD_IDS {'t': {'__duckdb_field_id': 7, 'element1': 8, 'element2': 9}});
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM read_avro('{TEST_DIR}/tuple.avro'));
+----
+id	INTEGER
+t	STRUCT(element1 INTEGER, element2 VARCHAR)
+l	STRUCT(element1 DOUBLE, element2 STRUCT(element1 INTEGER, element2 INTEGER))[]
+
+query III
+SELECT * FROM read_avro('{TEST_DIR}/tuple.avro') ORDER BY id;
+----
+0	{'element1': 1, 'element2': a}	[{'element1': 1.5, 'element2': {'element1': 2, 'element2': 3}}]
+1	NULL	NULL
+2	{'element1': NULL, 'element2': c}	[]
+
+query II
+SELECT regexp_extract_all(decode(value), '"type":"record","name":"([^"]+)"', 1), regexp_extract_all(decode(value), '"field-id":([0-9]+)', 1)
+FROM avro_metadata('{TEST_DIR}/tuple.avro') WHERE key = 'avro.schema';
+----
+[root, r7, record1, record0]	[8, 9, 7]
+
+statement ok
+COPY (SELECT (1.25, (2, 3.5)) AS a, (-4.75, (5, -6.5)) AS b) TO '{TEST_DIR}/tuples.avro';
+
+query II
+SELECT * FROM read_avro('{TEST_DIR}/tuples.avro');
+----
+{'element1': 1.25, 'element2': {'element1': 2, 'element2': 3.5}}	{'element1': -4.75, 'element2': {'element1': 5, 'element2': -6.5}}

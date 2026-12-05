@@ -1,0 +1,31 @@
+# name: test/sql/json/table/read_json_ignored_record_values.test
+# description: values read from a malformed record before its error don't show up in the records after it
+# group: [table]
+
+require json
+
+statement ok
+COPY (SELECT line FROM (VALUES
+	(1, '{"l":[{"x":1,"y":2},{"x":3,"y":tru}]}'),
+	(2, '{"l":[{"y":5}]}'),
+	(3, '{"l":[{"x":6},{"x":7}]}')
+) t(i, line) ORDER BY i) TO '{TEMP_DIR}/ignored_values.ndjson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT l FROM read_ndjson('{TEMP_DIR}/ignored_values.ndjson', columns={l: 'STRUCT(x INTEGER, y INTEGER)[]'}, ignore_errors=true)
+----
+NULL
+[{'x': NULL, 'y': 5}]
+[{'x': 6, 'y': NULL}, {'x': 7, 'y': NULL}]
+
+statement ok
+COPY (SELECT line FROM (VALUES
+	(1, '{"m":{"2020-01-01":{"x":1,"y":tru}}}'),
+	(2, '{"m":{"2020-01-02":{"y":5}}}')
+) t(i, line) ORDER BY i) TO '{TEMP_DIR}/ignored_map_values.ndjson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT m FROM read_ndjson('{TEMP_DIR}/ignored_map_values.ndjson', columns={m: 'MAP(DATE, STRUCT(x INTEGER, y INTEGER))'}, ignore_errors=true)
+----
+NULL
+{2020-01-02={'x': NULL, 'y': 5}}

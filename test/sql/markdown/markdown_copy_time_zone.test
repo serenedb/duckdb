@@ -1,0 +1,25 @@
+# name: test/sql/markdown/markdown_copy_time_zone.test
+# description: A table cell holds a TIMESTAMPTZ in the session's time zone, also inside a nested value
+# group: [markdown]
+
+require markdown
+
+require icu
+
+statement ok
+SET TimeZone = 'America/New_York';
+
+statement ok
+CREATE VIEW zoned AS SELECT t, [t] AS l, {'t': t} AS s, MAP {'t': t} AS m FROM (SELECT '2024-01-02 03:04:05+00'::TIMESTAMPTZ AS t);
+
+statement ok
+COPY zoned TO '{TEST_DIR}/zoned.md' (FORMAT MARKDOWN, header false);
+
+statement ok
+COPY (SELECT COLUMNS(*)::VARCHAR FROM zoned) TO '{TEST_DIR}/zoned_texts.md' (FORMAT MARKDOWN, header false);
+
+query II
+SELECT typed.content = texts.content, len(string_split(typed.content, '2024-01-01 22:04:05-05')) - 1
+FROM read_text('{TEST_DIR}/zoned.md') typed, read_text('{TEST_DIR}/zoned_texts.md') texts;
+----
+true	4
