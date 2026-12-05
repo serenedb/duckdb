@@ -652,12 +652,7 @@ CsvScan::CsvScan(CsvScanGlobal &global_p)
 	keep.Initialize(STANDARD_VECTOR_SIZE);
 	filter_candidates.Initialize(STANDARD_VECTOR_SIZE);
 	pushed_filters.Initialize(global.context, global.source.filters.get());
-	auto &allocator = Allocator::Get(global.context);
-	vector<LogicalType> parse_types(global.columns.size(), LogicalType::VARCHAR);
-	if (!parse_types.empty()) {
-		parse_chunk.Initialize(allocator, parse_types);
-	}
-	scratch_chunk.Initialize(allocator, vector<LogicalType> {LogicalType::VARCHAR});
+	scratch_chunk.Initialize(Allocator::Get(global.context), vector<LogicalType> {LogicalType::VARCHAR});
 	decoders.resize(global.columns.size());
 	type_map_t<idx_t> type_decoder;
 	for (idx_t i = 0; i < global.columns.size(); i++) {
@@ -692,6 +687,17 @@ CsvScan::~CsvScan() {
 	if (reserved) {
 		global.ranges->FailIntake();
 	}
+}
+
+void CsvScan::ReserveParseRows(idx_t rows) {
+	if (rows <= parse_rows || global.columns.empty()) {
+		return;
+	}
+	parse_rows =
+	    decoded_text_shared ? STANDARD_VECTOR_SIZE : MinValue<idx_t>(NextPowerOfTwo(rows), STANDARD_VECTOR_SIZE);
+	parse_chunk.Destroy();
+	parse_chunk.Initialize(Allocator::Get(global.context),
+	                       vector<LogicalType>(global.columns.size(), LogicalType::VARCHAR), parse_rows);
 }
 
 void CsvScan::Start(idx_t range_p) {
@@ -955,6 +961,7 @@ void CsvScan::DecodeLookupRuns(idx_t count, RowCursor merged, DataChunk &output)
 		DecodeLean(count, output);
 		return;
 	}
+	ReserveParseRows(count);
 	output.Reset();
 	parse_chunk.Reset();
 	scratch_chunk.Reset();
@@ -1963,6 +1970,7 @@ idx_t CsvScan::ValidTo(idx_t from, idx_t to) const {
 }
 
 void CsvScan::DecodeLean(idx_t count, DataChunk &output) {
+	ReserveParseRows(count);
 	output.Reset();
 	if (decoded_text_shared) {
 		parse_chunk.Reset();
@@ -2004,6 +2012,7 @@ void CsvScan::DecodeLean(idx_t count, DataChunk &output) {
 }
 
 void CsvScan::DecodeLeanBatch(idx_t first, idx_t count, DataChunk &output) {
+	ReserveParseRows(first + count);
 	const idx_t columns = global.num_columns;
 	const idx_t to = cursor.anchor + (fields.ends[(first + count) * columns - 1] & ROW_FIELD_MASK);
 	const idx_t valid_to = ValidTo(cursor.anchor + fields.rows[first], to);
