@@ -172,6 +172,8 @@ struct JSONParseError {
 	string message;
 };
 
+enum class JSONPathStepType : uint8_t { KEY, INDEX, MEMBER, ELEMENTS, MEMBERS, DESCENT };
+
 struct JSONPathStep {
 	static JSONPathStep Key(std::string_view key) {
 		return {true, false, false, key.find('\\') != std::string_view::npos, key, 0};
@@ -265,6 +267,8 @@ public:
 	void SetUtf8Replacement(std::string_view replacement);
 
 private:
+	friend class JSONReader;
+
 	JSONReadFlags flags;
 	unique_ptr<JSONTreeParserState> state;
 };

@@ -175,6 +175,22 @@ struct JSONBuildFrame {
 	ondemand::object_iterator member;
 };
 
+struct JSONWalkFrame {
+	ondemand::object_iterator member;
+	ondemand::array_iterator element;
+	bool object;
+	bool done;
+	bool wild;
+	idx_t begin;
+	idx_t end;
+	idx_t restore;
+	uint64_t stamp;
+	idx_t open;
+	idx_t found;
+	idx_t index;
+	idx_t count;
+};
+
 static_assert(JSONTreeParser::PADDING >= simdjson::SIMDJSON_PADDING, "JSONTreeParser::PADDING covers simdjson's");
 
 template <class T>
