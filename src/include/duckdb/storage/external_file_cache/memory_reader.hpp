@@ -113,7 +113,7 @@ private:
 	const_data_ptr_t pos = nullptr;
 	const_data_ptr_t end = nullptr;
 	optional_ptr<const InputFile> file;
-	ReadAheadWindow ahead;
+	ReadAheadWindow<> ahead;
 };
 
 } // namespace duckdb

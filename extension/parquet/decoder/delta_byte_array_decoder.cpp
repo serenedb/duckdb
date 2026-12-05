@@ -138,6 +138,7 @@ void DeltaByteArrayDecoder::InitializePage() {
 		prev_len = value_len;
 		output += value_len;
 	}
+	reader.PlainPage(*plain_data);
 }
 
 void DeltaByteArrayDecoder::Read(uint8_t *defines, idx_t read_count, Vector &result, idx_t result_offset) {

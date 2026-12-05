@@ -71,6 +71,7 @@ private:
 	//! Decoded bytes that did not fit in the output buffer yet
 	string pending_decoded;
 	idx_t pending_pos = 0;
+	std::optional<TextEncoding> text_encoding;
 	//! The streaming overload of the encoding's scalar function, executed on (encoded buffer, is_last)
 	unique_ptr<Expression> decode_expression;
 	unique_ptr<ExpressionExecutor> decode_executor;
@@ -79,20 +80,20 @@ private:
 	idx_t minimum_input_window = 1;
 	//! The (mark, encoding) pairs that pick the decoder from the start of the file
 	vector<pair<string, string>> byte_order_marks;
+	bool byte_order_detected = false;
 	//! The maximum number of input bytes decoded per call, so the decoded string stays cache resident
 	static constexpr idx_t MAX_DECODE_SLICE = idx_t(64) * 1024;
-	//! Pass-on Byte, used to check if we are done with the file, but must be appended to next buffer
-	char pass_on_byte;
-	bool has_pass_on_byte = false;
 	idx_t encoded_bytes_read = 0;
 
 private:
 	//! Decodes the encoded buffer into the output buffer until either one is exhausted
 	idx_t DecodeBuffer(char *output_buffer, idx_t output_pos, idx_t output_size);
+	idx_t DecodeText(char *output_buffer, idx_t output_pos, idx_t output_size);
 	//! Binds the streaming overload of the encoding's scalar function as the decoder
 	shared_ptr<const ScalarFunction> BindDecoder(ClientContext &context, ScalarFunctionCatalogEntry &entry);
-	//! Binds the decoder of the encoding picked by the byte order mark at the start of the file
-	void DetectByteOrder();
+	//! Binds the decoder of the encoding picked by the byte order mark at the start of the file, returns false if the
+	//! bytes read so far are only a part of a mark
+	bool DetectByteOrder();
 	//! Runs the encoding's scalar function over the input, returns the number of bytes consumed.
 	//! The decoded string lives in the result vector.
 	idx_t Decode(const char *input, idx_t input_size, bool is_last, Vector &result, string_t &decoded);

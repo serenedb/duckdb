@@ -16,11 +16,6 @@
 #include "duckdb/common/profiler.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 
-namespace duckdb_yyjson {
-struct yyjson_mut_doc;
-struct yyjson_mut_val;
-} // namespace duckdb_yyjson
-
 namespace duckdb {
 
 struct MetricsTimer;

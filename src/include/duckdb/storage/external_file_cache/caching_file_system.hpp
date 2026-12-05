@@ -15,19 +15,23 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/common/optional.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/winapi.hpp"
 #include "duckdb/main/context.hpp"
+#include "duckdb/storage/caching_mode.hpp"
 #include "duckdb/storage/external_file_cache/cache_validation.hpp"
 #include "duckdb/storage/external_file_cache/external_file_cache.hpp"
 #include "duckdb/storage/external_file_cache/file_buffer_handle_group.hpp"
-#include "duckdb/storage/external_file_cache/read_ahead_window.hpp"
+
+#include <span>
 
 namespace duckdb {
 
 class ClientContext;
 class DatabaseInstance;
 class CachingFileSystem;
+class MappedRowSource;
 
 struct CachingFileHandle {
 	friend class CachingFileSystem;
@@ -42,19 +46,23 @@ public:
 public:
 	//! Get shared ownership of the underlying FileHandle
 	DUCKDB_API shared_ptr<FileHandle> GetFileHandle();
+	DUCKDB_API void MapLocalFile();
 	//! Read [nr_bytes] bytes at the requested [location].
 	//! Returns a buffer handle group that keeps the data pinned in memory.
-	DUCKDB_API FileBufferHandleGroup Read(idx_t nr_bytes, idx_t location);
-	//! Read [nr_bytes] bytes at [location]; within [absorb_ranges], cached blocks are re-fetched with the gaps around
-	//! them when that saves a request (see ExternalFileCacheRead)
-	DUCKDB_API FileBufferHandleGroup Read(idx_t nr_bytes, idx_t location, const vector<FileRange> &absorb_ranges);
-	//! Read for a reader that does not size its requests and may read on in order, as the users of the FileSystem API
-	//! do: a read that starts where the one before ended asks for the bytes behind it ahead of the reader, in windows
-	//! that grow (ReadAheadWindow)
-	DUCKDB_API FileBufferHandleGroup ReadInOrder(idx_t nr_bytes, idx_t location);
-	//! Try to pin the entire range from resident cache buffers without file I/O or waiting for a fetch.
+	//! Within [absorb_ranges], cached blocks are re-fetched with the gaps around them when that saves a request (see
+	//! ExternalFileCacheRead)
+	DUCKDB_API FileBufferHandleGroup Read(idx_t nr_bytes, idx_t location,
+	                                      std::span<const FileRange> absorb_ranges = {});
+	//! Try to pin the entire range from resident cache buffers (or from the page cache, if the file is mapped)
+	//! without file I/O or waiting for a fetch.
 	//! On a miss, releases any acquired pins and returns nullopt.
 	DUCKDB_API optional<FileBufferHandleGroup> TryReadResident(idx_t nr_bytes, idx_t location);
+	DUCKDB_API optional_idx ReadAhead(idx_t nr_bytes, idx_t location, idx_t needed);
+	//! Whether the settings let this file's reads go through the external file cache
+	DUCKDB_API bool CacheAllowed() const;
+	Context &GetContext() const {
+		return context;
+	}
 	//! Read [nr_bytes] bytes and sets [nr_bytes] to the actually read bytes.
 	DUCKDB_API FileBufferHandleGroup Read(idx_t &nr_bytes);
 	//! Tell the file system of a read of [nr_bytes] bytes at [location] that its caller makes itself
@@ -91,8 +99,6 @@ private:
 	shared_ptr<FileHandle> TryGetFileHandle();
 	//! Remove the 'force_full_download' option from the file handle if present, and return whether it was present
 	bool StripForceFullDownloadIfPresent();
-	//! Whether the settings let this file's reads go through the external file cache
-	bool CacheAllowed() const;
 	//! The external file cache's view of the file, registered on first use; null when reads must not use the cache
 	shared_ptr<InputFile> GetInputFile();
 	shared_ptr<FileHandle> GetSource();
@@ -105,10 +111,7 @@ private:
 	FileBufferHandleGroup ReadUncached(idx_t nr_bytes, idx_t location);
 	//! Read into [buffer] without caching, and record the time and the freshness deadline of the response
 	void ReadAndRecord(data_ptr_t buffer, idx_t nr_bytes, idx_t location);
-	FileBufferHandleGroup Read(idx_t nr_bytes, idx_t location, std::span<const FileRange> absorb, bool in_order);
-	//! Asks for the bytes of [file] behind a read of [nr_bytes] at [location] when it starts where the read before
-	//! ended; a read elsewhere starts the window over
-	void ReadAhead(InputFile &file, idx_t nr_bytes, idx_t location);
+	FileBufferHandleGroup PinMapped(idx_t nr_bytes, idx_t location);
 	//! Record a timed read of a local file into the throughput estimate
 	void RecordReadThroughput(double total_seconds, idx_t bytes);
 
@@ -124,6 +127,7 @@ private:
 	FileOpenFlags flags;
 	//! Cache validation mode for this file
 	CacheValidationMode validate;
+	const CachingMode caching_mode;
 
 	ExternalFileCacheFileInfo known_info;
 	//! The metadata of the file: from the cache when it knew the file at the open, until a read needs the file itself,
@@ -142,11 +146,7 @@ private:
 
 	//! Current position (if non-seeking reads)
 	idx_t position;
-
-	annotated_mutex ahead_lock;
-	//! Where the last read in order ended
-	idx_t ahead_next DUCKDB_GUARDED_BY(ahead_lock) = NumericLimits<idx_t>::Maximum();
-	ReadAheadWindow ahead DUCKDB_GUARDED_BY(ahead_lock);
+	shared_ptr<MappedRowSource> rows;
 
 	//! Throughput fitted from this handle's own uncached reads, used for local files (remote files measure their
 	//! own).

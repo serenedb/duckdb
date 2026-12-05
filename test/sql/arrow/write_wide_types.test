@@ -1,0 +1,100 @@
+# name: test/sql/arrow/write_wide_types.test
+# description: HUGEINT, UHUGEINT, DECIMALs above 38 digits, TUPLE, GEOMETRY and GEOGRAPHY written to Arrow files and read back, whole and filtered
+# group: [arrow]
+
+require arrow
+
+require no_force_storage
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+CREATE TABLE wide AS SELECT
+	i AS id,
+	CASE WHEN i % 5 <> 0 THEN i::HUGEINT * 1000000000000000000000000000000 - 1 END AS h,
+	CASE WHEN i % 6 <> 0 THEN 340282366920938463463374607431768211455::UHUGEINT - i::UHUGEINT END AS uh,
+	CASE WHEN i % 7 <> 0 THEN (i || repeat('7', 50) || '.12345')::DECIMAL(60, 5) END AS d60,
+	('-' || i || repeat('1', 70) || '.5')::DECIMAL(76, 1) AS d76,
+	(i, 's' || i) AS t,
+	CASE WHEN i % 8 <> 0 THEN ('POINT(' || i || ' 1)')::GEOMETRY END AS g,
+	CASE WHEN i % 9 <> 0 THEN ('POINT(' || i % 180 || ' 2)')::GEOGRAPHY END AS geo
+FROM range(3000) r(i);
+
+statement ok
+COPY wide TO '{DATA_PATH}/wide_default.arrow' (FORMAT ARROW, ROW_GROUP_SIZE 1000);
+
+statement ok
+SET arrow_lossless_conversion = true;
+
+statement ok
+COPY wide TO '{DATA_PATH}/wide_lossless.arrows' (FORMAT ARROWS, ROW_GROUP_SIZE 1000, COMPRESSION 'zstd');
+
+statement ok
+RESET arrow_lossless_conversion;
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM read_arrow('{DATA_PATH}/wide_default.arrow'));
+----
+id	BIGINT
+h	DECIMAL(38,0)
+uh	DECIMAL(39,0)
+d60	DECIMAL(60,5)
+d76	DECIMAL(76,1)
+t	STRUCT(element1 BIGINT, element2 VARCHAR)
+g	GEOMETRY
+geo	GEOGRAPHY
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM read_arrow('{DATA_PATH}/wide_lossless.arrows')) WHERE column_name IN ('h', 'uh', 'd60');
+----
+h	HUGEINT
+uh	UHUGEINT
+d60	DECIMAL(60,5)
+
+foreach file wide_default.arrow wide_lossless.arrows
+
+foreach condition id>=0 id%10=3 id>2900
+
+query I
+SELECT (SELECT count(*) FROM read_arrow('{DATA_PATH}/{file}') WHERE {condition}) = (SELECT count(*) FROM wide WHERE {condition});
+----
+true
+
+query I
+SELECT count(*) FROM (
+	SELECT id, h::VARCHAR, uh::VARCHAR, d60, d76, t.element1, t.element2, g::VARCHAR, geo::VARCHAR FROM read_arrow('{DATA_PATH}/{file}') WHERE {condition}
+	EXCEPT ALL
+	SELECT id, h::VARCHAR, uh::VARCHAR, d60, d76, id, 's' || id, g::VARCHAR, geo::VARCHAR FROM wide WHERE {condition}
+);
+----
+0
+
+endloop
+
+endloop
+
+statement error
+COPY (SELECT 1::DECIMAL(77, 0) AS d) TO '{DATA_PATH}/error.arrow';
+----
+Arrow decimals support at most 76 digits (decimal256)
+
+statement ok
+SET arrow_output_version = '1.0';
+
+statement error
+COPY (SELECT 1::DECIMAL(39, 0) AS d) TO '{DATA_PATH}/error.arrow';
+----
+decimals wider than 38 digits require decimal256, SET arrow_output_version to 1.1 or later
+
+statement error
+COPY (SELECT 170141183460469231731687303715884105728::UHUGEINT AS u) TO '{DATA_PATH}/error.arrow';
+----
+Cannot convert UHUGEINT value 170141183460469231731687303715884105728 to Arrow format version 1.0
+
+statement ok
+COPY (SELECT 99999999999999999999999999999999999999::UHUGEINT AS u, 5::HUGEINT AS h) TO '{DATA_PATH}/uhugeint_1_0.arrow';
+
+query III
+SELECT u, typeof(u), h FROM read_arrow('{DATA_PATH}/uhugeint_1_0.arrow');
+----
+99999999999999999999999999999999999999	DECIMAL(38,0)	5

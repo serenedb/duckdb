@@ -1,0 +1,70 @@
+# name: test/sql/copy/csv/csv_comment_lines.test
+# description: A line is a comment line when nothing but spaces stands before the comment, for skipped lines, headers and rows alike
+# group: [csv]
+
+foreach line "a";"b"#x a;"b"_#x a;b_#x a;__#x a;_#x
+
+statement ok
+COPY (SELECT replace('{line}', '_', ' ') || chr(10) || '1;2' || chr(10) || '4;5') TO '{TEST_DIR}/header_with_comment.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+FROM read_csv('{TEST_DIR}/header_with_comment.csv', auto_detect = false, delim = ';', quote = '"', comment = '#', header = true, columns = {'a': 'BIGINT', 'b': 'BIGINT'});
+----
+1	2
+4	5
+
+query II
+FROM read_csv('{TEST_DIR}/header_with_comment.csv', auto_detect = false, delim = ';', quote = '"', comment = '#', header = false, skip = 1, columns = {'a': 'BIGINT', 'b': 'BIGINT'});
+----
+1	2
+4	5
+
+endloop
+
+foreach spaces 0 1 2 70
+
+statement ok
+COPY (SELECT repeat(' ', {spaces}) || '# note' || chr(10) || 'a;b' || chr(10) || '1;2' || chr(10) || repeat(' ', {spaces}) || '# note' || chr(10) || '4;5') TO '{TEST_DIR}/comment_lines_behind_spaces.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+FROM read_csv('{TEST_DIR}/comment_lines_behind_spaces.csv', auto_detect = false, delim = ';', quote = '"', comment = '#', header = true, columns = {'a': 'BIGINT', 'b': 'BIGINT'});
+----
+1	2
+4	5
+
+query II
+FROM read_csv('{TEST_DIR}/comment_lines_behind_spaces.csv', auto_detect = false, delim = ';', quote = '"', comment = '#', header = false, skip = 1, columns = {'a': 'BIGINT', 'b': 'BIGINT'});
+----
+1	2
+4	5
+
+query II
+FROM read_csv('{TEST_DIR}/comment_lines_behind_spaces.csv', delim = ';', comment = '#', header = true);
+----
+1	2
+4	5
+
+endloop
+
+foreach spaces 1 2 70
+
+statement ok
+COPY (SELECT '1;2;' || repeat(' ', {spaces}) || '# note' || chr(10) || '3;4;5 # note') TO '{TEST_DIR}/blank_value_before_comment.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query III
+SELECT a, b, length(c) - CASE WHEN a = 1 THEN {spaces} ELSE 0 END FROM read_csv('{TEST_DIR}/blank_value_before_comment.csv', auto_detect = false, delim = ';', quote = '"', comment = '#', header = false, columns = {'a': 'BIGINT', 'b': 'BIGINT', 'c': 'VARCHAR'});
+----
+1	2	0
+3	4	2
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/blank_value_before_comment.csv', auto_detect = false, delim = ';', quote = '"', comment = '#', header = false, columns = {'a': 'BIGINT', 'b': 'BIGINT', 'c': 'VARCHAR'});
+----
+2
+
+endloop
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/blank_value_before_comment.csv', auto_detect = false, delim = ';', header = false, skip = 9223372036854775807, columns = {'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'});
+----
+0

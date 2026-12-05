@@ -1,0 +1,106 @@
+# name: test/sql/json/scalar/test_json_repeated_document.test
+# description: A document that repeats from row to row gives every row the value of its own path
+# group: [scalar]
+
+require json
+
+statement ok
+CREATE TABLE paths AS
+SELECT * FROM (VALUES (1, '$.name'), (2, '$.missing'), (3, '$.list[1]'), (4, NULL), (5, '$.object.nested'),
+                      (6, '$.list[#-1]'), (7, '$.text'), (8, '$.list')) t(id, path);
+
+statement ok
+CREATE TABLE document AS
+SELECT '{"name": "duck", "list": [1, {"two": 2}, 3], "object": {"nested": [true, null]}, "text": "a \"quoted\" text"}' AS doc;
+
+query IIII
+SELECT id, json_extract(doc, path), json_extract_string(doc, path), json_exists(doc, path)
+FROM paths, document ORDER BY id;
+----
+1	"duck"	duck	true
+2	NULL	NULL	false
+3	{"two":2}	{"two":2}	true
+4	NULL	NULL	NULL
+5	[true,null]	[true,null]	true
+6	3	3	true
+7	"a \"quoted\" text"	a "quoted" text	true
+8	[1,{"two":2},3]	[1,{"two":2},3]	true
+
+query III
+SELECT id, json_array_length(doc, path), json_keys(doc, path)
+FROM document, (VALUES (1, '$.list'), (2, '$.object'), (3, '$'), (4, '$.name'), (5, '$.list')) t(id, path) ORDER BY id;
+----
+1	3	[]
+2	0	[nested]
+3	0	[name, list, object, text]
+4	0	[]
+5	3	[]
+
+statement ok
+CREATE TABLE documents AS
+SELECT i AS id, '{"id": ' || i || ', "name": "customer number ' || i || '", "tags": ["a", ' || i || ']}' AS doc FROM range(3) t(i);
+
+query IIII
+SELECT id, k, doc->>k, (doc::JSON)[k] FROM (SELECT id, doc, unnest(json_keys(doc)) AS k FROM documents) ORDER BY id, k;
+----
+0	id	0	0
+0	name	customer number 0	"customer number 0"
+0	tags	["a",0]	["a",0]
+1	id	1	1
+1	name	customer number 1	"customer number 1"
+1	tags	["a",1]	["a",1]
+2	id	2	2
+2	name	customer number 2	"customer number 2"
+2	tags	["a",2]	["a",2]
+
+query II
+SELECT count(*), count(*) FILTER (WHERE v = i % 7)
+FROM (SELECT i, json_extract('{"k0": 0, "k1": 1, "k2": 2, "k3": 3, "k4": 4, "k5": 5, "k6": 6}', '$.k' || (i % 7))::BIGINT AS v
+      FROM range(10000) t(i));
+----
+10000	10000
+
+query II
+SELECT n, json_extract(left('1234567890123456789', n), path)
+FROM (VALUES (13, '$'), (14, '$'), (15, '$'), (15, '$')) t(n, path) ORDER BY n;
+----
+13	1234567890123
+14	12345678901234
+15	123456789012345
+15	123456789012345
+
+query II
+SELECT id, json_extract('{"a": [1, 2,], "b": {"c": "long text",},}', path)
+FROM (VALUES (1, '$.a'), (2, '$.a[1]'), (3, '$.b'), (4, '$.b.c')) t(id, path) ORDER BY id;
+----
+1	[1,2]
+2	2
+3	{"c":"long text"}
+4	"long text"
+
+query I
+SELECT json_extract('{"good": 1, "bad": tru}', path) FROM (VALUES ('$.good'), ('$.good'), ('$.good')) t(path);
+----
+1
+1
+1
+
+statement error
+SELECT json_extract('{"good": 1, "bad": tru}', path) FROM (VALUES ('$.good'), ('$.good'), ('$.bad')) t(path);
+----
+Malformed JSON
+
+statement ok
+SET json_strict_paths = true;
+
+statement error
+SELECT json_extract('{"good": 1, "bad": tru}', path) FROM (VALUES ('$.good'), ('$.good'), ('$.good')) t(path);
+----
+Malformed JSON
+
+query II
+SELECT id, json_extract_string(doc, path) FROM paths, document WHERE id IN (1, 5, 7) ORDER BY id;
+----
+1	duck
+5	[true,null]
+7	a "quoted" text

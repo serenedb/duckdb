@@ -1,0 +1,55 @@
+# name: test/sql/avro/avro_metadata.test
+# group: [avro]
+
+require avro
+
+query II
+from avro_metadata('data/avro/iceberg/snap-3776207205136740581-1-cf3d0be5-cf70-453d-ad8f-48fdc412e608.avro') where key = 'sequence-number';
+----
+sequence-number	1
+
+query II
+from avro_metadata('data/avro/iceberg/snap-3776207205136740581-1-cf3d0be5-cf70-453d-ad8f-48fdc412e608.avro') where key = 'avro.codec';
+----
+avro.codec	deflate
+
+query I
+from read_avro('data/avro/reader/binary_metadata.avro');
+----
+1
+
+# the Avro specification defines file metadata as a map of bytes, whose keys are strings: a value that is not valid UTF-8 is returned as is
+query I
+select count(*) from avro_metadata('data/avro/reader/binary_metadata.avro') where key = 'user.binary' and octet_length(value) > 0;
+----
+1
+
+query I
+from read_avro('data/avro/reader/binary_metadata_key.avro');
+----
+1
+
+statement error
+select count(*) from avro_metadata('data/avro/reader/binary_metadata_key.avro');
+----
+has a metadata key that is not valid UTF-8
+
+statement error
+from avro_metadata(NULL);
+----
+avro_metadata requires a non-NULL file name
+
+statement ok
+copy (select 'Obj\x01\x02\x16avro.schema\x0A"int"\x04\x02k\x02a\x02k\x02b\x00\x5D\x4E\x1A\xC0\xFF\xEE\x7A\x1B\x2C\x3D\x4E\x5F\x60\x71\x82\x93\x02\x02\x0A\x5D\x4E\x1A\xC0\xFF\xEE\x7A\x1B\x2C\x3D\x4E\x5F\x60\x71\x82\x93'::BLOB) to '{TEST_DIR}/repeated_metadata_key.avro' (format blob);
+
+query II
+select key, decode(value) from avro_metadata('{TEST_DIR}/repeated_metadata_key.avro') order by all;
+----
+avro.schema	"int"
+k	a
+k	b
+
+query I
+from read_avro('{TEST_DIR}/repeated_metadata_key.avro');
+----
+5

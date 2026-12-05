@@ -1,0 +1,27 @@
+# name: test/sql/json/scalar/test_json_compare_deep_nesting.test
+# description: json_contains and json_merge_patch_diff refuse values nested too deeply for the stack
+# group: [scalar]
+
+require json
+
+query II
+SELECT json_contains(x, x), json_merge_patch_diff('{"a":' || x || '}', '{"a":' || x || '}')
+FROM (SELECT repeat('[', 1000) || '1' || repeat(']', 1000) AS x);
+----
+true	{}
+
+statement error
+SELECT json_contains(x, x) FROM (SELECT repeat('[', 1000000) || repeat(']', 1000000) AS x);
+----
+stack depth limit exceeded
+
+statement error
+SELECT json_contains(repeat('[', 1000000) || repeat(']', 1000000), '1');
+----
+stack depth limit exceeded
+
+statement error
+SELECT json_merge_patch_diff('{"a":' || x || '}', '{"a":' || x || '}')
+FROM (SELECT repeat('[', 1000000) || repeat(']', 1000000) AS x);
+----
+stack depth limit exceeded

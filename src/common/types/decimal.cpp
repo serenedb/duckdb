@@ -1,6 +1,6 @@
 #include "duckdb/common/types/decimal.hpp"
 
-#include "duckdb/common/operator/decimal_cast_operators.hpp"
+#include "duckdb/common/text_parse.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/common/types/decimal_helper.hpp"
 #include "duckdb/common/limits.hpp"
@@ -97,10 +97,7 @@ template <class T, class POWERS_OF_TEN_CLASS>
 bool FixedSizeDecimalHelper<T, POWERS_OF_TEN_CLASS>::TryParse(const char *data, idx_t size, uint32_t width,
                                                               uint32_t scale, T &result, char decimal_separator,
                                                               optional_ptr<ClientContext> context) {
-	if (decimal_separator == ',') {
-		return TryDecimalStringCast<T, ','>(data, size, result, width, scale);
-	}
-	return TryDecimalStringCast<T, '.'>(data, size, result, width, scale);
+	return TextParse::Decimal(data, size, data + size, decimal_separator, width, scale, result).Ok();
 }
 
 template <class T, class POWERS_OF_TEN_CLASS>

@@ -22,7 +22,8 @@ static const string &InternCompressionName(string name) {
 bool FileCompressionType::TryGetBuiltIn(const string &lower_compression, Kind &result) {
 	if (lower_compression == "infer" || lower_compression == "auto" || lower_compression == "auto_detect") {
 		result = Kind::AUTO_DETECT;
-	} else if (lower_compression == "none" || lower_compression.empty() || lower_compression == "uncompressed") {
+	} else if (lower_compression == "none" || lower_compression == "null" || lower_compression.empty() ||
+	           lower_compression == "uncompressed") {
 		result = Kind::UNCOMPRESSED;
 	} else if (lower_compression == "gzip") {
 		result = Kind::GZIP;
@@ -106,6 +107,13 @@ bool IsFileCompressed(string path, const FileCompressionType &type) {
 		return true;
 	}
 	return false;
+}
+
+void AppendCompressionExtension(string &extension, const FileCompressionType &type) {
+	if ((type == FileCompressionType::GZIP || type == FileCompressionType::ZSTD) &&
+	    !IsFileCompressed(extension, type)) {
+		extension += CompressionExtensionFromType(type);
+	}
 }
 
 } // namespace duckdb

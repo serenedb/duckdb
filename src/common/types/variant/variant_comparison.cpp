@@ -1,6 +1,6 @@
 #include "duckdb/common/types/uhugeint.hpp"
 #include "duckdb/common/types/bignum.hpp"
-#include "duckdb/common/types/cast_helpers.hpp"
+#include "duckdb/common/number_text.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/types/variant_iterator.hpp"
 #include "duckdb/common/types/variant_comparison.hpp"
@@ -14,7 +14,7 @@ constexpr int64_t NANOS_PER_SEC = 1000000000;
 constexpr int64_t NANOS_PER_DAY = 86400LL * NANOS_PER_SEC;
 
 //! Build a number key from a sign, the decimal digits of the magnitude (no leading zeros, as e.g.
-//! produced by NumericHelper::FormatUnsigned) and a base-10 scale (value = magnitude / 10^scale)
+//! produced by NumberText::WriteUnsigned) and a base-10 scale (value = magnitude / 10^scale)
 VariantNumberKey BuildNumberKey(bool negative, const char *digits, idx_t count, int64_t scale) {
 	VariantNumberKey key;
 	// find the first non-zero digit (magnitude digits have no leading zeros, but be defensive)
@@ -43,10 +43,9 @@ VariantNumberKey BuildNumberKey(bool negative, const char *digits, idx_t count, 
 
 //! Build a number key from a 128-bit magnitude
 VariantNumberKey BuildNumberKey(bool negative, uhugeint_t magnitude, int64_t scale) {
-	char buffer[NumericLimits<uhugeint_t>::Digits()];
-	auto end = buffer + sizeof(buffer);
-	auto start = NumericHelper::FormatUnsigned(magnitude, end);
-	return BuildNumberKey(negative, start, NumericCast<idx_t>(end - start), scale);
+	char buffer[NumberText::SLACK];
+	const auto end = NumberText::WriteUnsigned(magnitude, buffer);
+	return BuildNumberKey(negative, buffer, NumericCast<idx_t>(end - buffer), scale);
 }
 
 //! Decompose a 128-bit signed value (hugeint) into (sign, magnitude)
@@ -68,10 +67,9 @@ VariantNumberKey IntegerNumberKey(T value) {
 			magnitude = static_cast<uint64_t>(0) - magnitude; // unsigned negate -> |value| (also handles the minimum)
 		}
 	}
-	char buffer[NumericLimits<uint64_t>::Digits()];
-	auto end = buffer + sizeof(buffer);
-	auto start = NumericHelper::FormatUnsigned(magnitude, end);
-	return BuildNumberKey(negative, start, NumericCast<idx_t>(end - start), 0);
+	char buffer[NumberText::SLACK];
+	const auto end = NumberText::WriteUnsigned(magnitude, buffer);
+	return BuildNumberKey(negative, buffer, NumericCast<idx_t>(end - buffer), 0);
 }
 } // namespace
 

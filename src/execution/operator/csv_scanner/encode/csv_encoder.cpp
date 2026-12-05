@@ -43,7 +43,7 @@ void CSVEncoderBuffer::Reset() {
 }
 
 CSVEncoder::CSVEncoder(ClientContext &context_p, const string &encoding_name_to_find, idx_t buffer_size)
-    : context(context_p), pass_on_byte(0) {
+    : context(context_p) {
 	encoding_name = StringUtil::Lower(encoding_name_to_find);
 	if (encoding_name == "utf-8") {
 		// UTF-8 is read straight into the CSV buffers (see CSVFileHandle::Read), the encoder buffers are never used
@@ -79,13 +79,16 @@ CSVEncoder::CSVEncoder(ClientContext &context_p, const string &encoding_name_to_
 			byte_order_marks.emplace_back(StringValue::Get(fields[0]), StringValue::Get(fields[1]));
 		}
 	}
-	// The encoded buffer is even for utf-16, and fits a full input window plus the probe byte
-	encoded_buffer.Initialize(MaxValue<idx_t>(buffer_size - buffer_size % 2, 2 * minimum_input_window + 2));
+	encoded_buffer.Initialize(MaxValue<idx_t>(buffer_size, 2 * minimum_input_window));
 }
 
 shared_ptr<const ScalarFunction> CSVEncoder::BindDecoder(ClientContext &context_p, ScalarFunctionCatalogEntry &entry) {
 	// Bind the streaming overload: decode_<name>(encoded BLOB, is_last BOOLEAN)
 	auto function = entry.functions.GetFunctionByArguments(context_p, {LogicalType::BLOB, LogicalType::BOOLEAN});
+	text_encoding = FindTextEncoding(entry.name.GetIdentifierName());
+	if (text_encoding) {
+		return function;
+	}
 	vector<unique_ptr<Expression>> children;
 	children.push_back(make_uniq<BoundReferenceExpression>(LogicalType::BLOB, 0));
 	children.push_back(make_uniq<BoundReferenceExpression>(LogicalType::BOOLEAN, 1));
@@ -94,10 +97,13 @@ shared_ptr<const ScalarFunction> CSVEncoder::BindDecoder(ClientContext &context_
 	return function;
 }
 
-void CSVEncoder::DetectByteOrder() {
+bool CSVEncoder::DetectByteOrder() {
+	const std::string_view start(encoded_buffer.Ptr(), encoded_buffer.GetSize());
 	for (auto &mark : byte_order_marks) {
-		if (encoded_buffer.GetSize() < mark.first.size() ||
-		    memcmp(encoded_buffer.Ptr(), mark.first.data(), mark.first.size()) != 0) {
+		if (!start.starts_with(mark.first)) {
+			if (!encoded_buffer.last_buffer && std::string_view(mark.first).starts_with(start)) {
+				return false;
+			}
 			continue;
 		}
 		auto &client_context = *context.TryGetClientContext();
@@ -106,8 +112,10 @@ void CSVEncoder::DetectByteOrder() {
 			throw InternalException("Encoding \"%s\" picked by a byte order mark does not exist", mark.second);
 		}
 		BindDecoder(client_context, *entry);
-		return;
+		encoded_buffer.cur_pos = mark.first.size();
+		break;
 	}
+	return true;
 }
 
 void CSVEncoder::Reset() {
@@ -115,7 +123,7 @@ void CSVEncoder::Reset() {
 	encoded_buffer.last_buffer = false;
 	pending_decoded.clear();
 	pending_pos = 0;
-	has_pass_on_byte = false;
+	byte_order_detected = false;
 	encoded_bytes_read = 0;
 }
 
@@ -132,7 +140,38 @@ idx_t CSVEncoder::Decode(const char *input, idx_t input_size, bool is_last, Vect
 	return UnsafeNumericCast<idx_t>(entry.GetChildValue<1>().GetValue());
 }
 
+idx_t CSVEncoder::DecodeText(char *output_buffer, idx_t output_pos, idx_t output_size) {
+	const char *input = encoded_buffer.Ptr() + encoded_buffer.cur_pos;
+	const idx_t input_size = encoded_buffer.GetSize() - encoded_buffer.cur_pos;
+	const auto result =
+	    DecodeToUtf8(*text_encoding, input, input_size, output_buffer + output_pos, output_size - output_pos);
+	encoded_buffer.cur_pos += result.read;
+	output_pos += result.written;
+	if (result.status == Utf8DecodeStatus::DONE || output_pos == output_size) {
+		return output_pos;
+	}
+	if (result.status == Utf8DecodeStatus::FULL) {
+		const idx_t room = output_size - output_pos;
+		char utf8[4];
+		const auto rest =
+		    DecodeToUtf8(*text_encoding, input + result.read, input_size - result.read, utf8, sizeof(utf8));
+		D_ASSERT(rest.written > room);
+		memcpy(output_buffer + output_pos, utf8, room);
+		pending_decoded.assign(utf8 + room, rest.written - room);
+		pending_pos = 0;
+		encoded_buffer.cur_pos += rest.read;
+		return output_size;
+	}
+	if (result.status == Utf8DecodeStatus::INVALID || encoded_buffer.last_buffer) {
+		ThrowInvalidEncoding(*text_encoding, result.status);
+	}
+	return output_pos;
+}
+
 idx_t CSVEncoder::DecodeBuffer(char *output_buffer, idx_t output_pos, idx_t output_size) {
+	if (text_encoding) {
+		return DecodeText(output_buffer, output_pos, output_size);
+	}
 	while (encoded_buffer.HasDataToRead() && output_pos < output_size) {
 		const idx_t available = encoded_buffer.GetSize() - encoded_buffer.cur_pos;
 		// Decode as much input as there is room in the output, extended until it holds a complete character
@@ -180,41 +219,21 @@ idx_t CSVEncoder::Encode(FileHandle &file_handle_input, char *output_buffer, con
 		output_buffer_pos = DecodeBuffer(output_buffer, output_buffer_pos, decoded_buffer_size);
 	}
 	// 3. a new encoded buffer from the file
-	while (output_buffer_pos < decoded_buffer_size) {
-		idx_t current_decoded_buffer_start = output_buffer_pos;
-		const bool file_start = encoded_bytes_read == 0;
+	while (output_buffer_pos < decoded_buffer_size && !encoded_buffer.last_buffer) {
 		// An incomplete character at the end of the buffer is moved to the start of the next buffer
 		const idx_t tail_size = encoded_buffer.GetSize() - encoded_buffer.cur_pos;
 		memmove(encoded_buffer.Ptr(), encoded_buffer.Ptr() + encoded_buffer.cur_pos, tail_size);
 		encoded_buffer.Reset();
-		if (has_pass_on_byte) {
-			encoded_buffer.Ptr()[tail_size] = pass_on_byte;
+		const auto bytes_read = static_cast<idx_t>(file_handle_input.Read(context, encoded_buffer.Ptr() + tail_size,
+		                                                                  encoded_buffer.GetCapacity() - tail_size));
+		encoded_bytes_read += bytes_read;
+		encoded_buffer.SetSize(tail_size + bytes_read);
+		encoded_buffer.last_buffer = bytes_read == 0;
+		if (!byte_order_detected && !DetectByteOrder()) {
+			continue;
 		}
-		const idx_t bytes_to_read = encoded_buffer.GetCapacity() - tail_size - has_pass_on_byte;
-		auto actual_encoded_bytes = static_cast<idx_t>(
-		    file_handle_input.Read(context, encoded_buffer.Ptr() + tail_size + has_pass_on_byte, bytes_to_read));
-		encoded_bytes_read += actual_encoded_bytes;
-		encoded_buffer.SetSize(actual_encoded_bytes + tail_size + has_pass_on_byte);
-		if (actual_encoded_bytes < bytes_to_read) {
-			encoded_buffer.last_buffer = true;
-			has_pass_on_byte = false;
-		} else {
-			auto bytes_read = static_cast<idx_t>(file_handle_input.Read(context, &pass_on_byte, 1));
-			encoded_bytes_read += bytes_read;
-			if (bytes_read == 0) {
-				encoded_buffer.last_buffer = true;
-				has_pass_on_byte = false;
-			} else {
-				has_pass_on_byte = true;
-			}
-		}
-		if (file_start) {
-			DetectByteOrder();
-		}
+		byte_order_detected = true;
 		output_buffer_pos = DecodeBuffer(output_buffer, output_buffer_pos, decoded_buffer_size);
-		if (output_buffer_pos == current_decoded_buffer_start) {
-			return output_buffer_pos;
-		}
 	}
 	return output_buffer_pos;
 }

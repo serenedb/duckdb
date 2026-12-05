@@ -1,8 +1,10 @@
+#include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/to_string.hpp"
 #include "duckdb/common/exception/parser_exception.hpp"
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 
 #include "duckdb/common/vector.hpp"
 #include <string>
@@ -576,6 +578,19 @@ TEST_CASE("Test ToString of doubles", "[string_util]") {
 	REQUIRE(StringUtil::ToString(-2.25) == "-2.250000");
 	REQUIRE(StringUtil::ToString(1.0 / 3.0) == "0.333333");
 	REQUIRE(StringUtil::ToString(1e20) == "100000000000000000000.000000");
+}
+
+TEST_CASE("Test JSON map parsing replaces each maximal invalid UTF-8 subpart with one replacement character",
+          "[string_util]") {
+	auto json_map = StringUtil::ParseJSONMap("{\"message\": \"bad \xE9\x80 bytes \x80\x80\x80 end\", "
+	                                         "\"code\": 18446744073709551616}");
+	REQUIRE(json_map["message"] == "bad \xEF\xBF\xBD bytes \xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD end");
+	REQUIRE(json_map["code"] == "18446744073709551616.000000");
+
+	REQUIRE_THROWS_MATCHES(
+	    StringUtil::ParseJSONMap("{\"message\": \"cut \xE9"), std::exception,
+	    ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("Failed to parse JSON string")));
+	REQUIRE(StringUtil::ParseJSONMap("{\"message\": \"cut \xE9", true).empty());
 }
 
 TEST_CASE("Test CIHash is independent of char signedness", "[string_util]") {

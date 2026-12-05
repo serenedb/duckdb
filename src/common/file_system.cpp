@@ -24,6 +24,14 @@ void FileSystem::RegisterCompressionFilesystem(unique_ptr<CompressedFileSystem> 
 	GetFileSystem().RegisterCompressionFilesystem(std::move(fs));
 }
 
+optional_ptr<CompressedFileSystem> FileSystem::GetCompressedFileSystem(const FileCompressionType &compression,
+                                                                       const string &path, bool for_writing) {
+	if (GetFixedFileSystem()) {
+		return nullptr;
+	}
+	return GetFileSystem().GetCompressedFileSystem(compression, path, for_writing);
+}
+
 unique_ptr<FileHandle> FileSystem::OpenFile(const string &path, const FileOpenFlags &flags) {
 	return OpenFile(OpenFileInfo(path), flags);
 }
@@ -43,6 +51,9 @@ unique_ptr<FileHandle> FileSystem::OpenFile(const OpenFileInfo &file, const File
 	auto fixed_fs = GetFixedFileSystem();
 	if (fixed_fs) {
 		return fixed_fs->OpenFile(GetContext(), file, flags);
+	}
+	if (flags.GetCachingMode() != CachingMode::NO_CACHING) {
+		flags.SetCachingMode(file.GetCachingMode(flags.GetCachingMode()));
 	}
 	if (flags.GetCachingMode() == CachingMode::NO_CACHING) {
 		return GetFileSystem().OpenFile(GetContext(), file, flags);

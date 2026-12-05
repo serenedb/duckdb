@@ -63,7 +63,7 @@ public:
 
 	vector<Identifier> names;
 	vector<LogicalType> expected_types;
-	//! The names and types of the copied query before the copy function changes them, for RETURN_COLUMN_TYPES
+	//! The names and types of the copied query before the copy function changes them
 	vector<Identifier> query_names;
 	vector<LogicalType> query_types;
 
@@ -73,6 +73,7 @@ public:
 
 	vector<ColumnBinding> GetColumnBindings() override;
 	idx_t EstimateCardinality(ClientContext &context) override;
+	vector<Identifier> GetReturnedNames(ClientContext &context) const;
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<LogicalOperator> Deserialize(Deserializer &deserializer);
 	static vector<LogicalType> GetTypesWithoutPartitions(const vector<LogicalType> &col_types,

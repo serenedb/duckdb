@@ -89,6 +89,9 @@ public:
 	idx_t MaxThreads() const override {
 		return max_threads;
 	}
+	bool CanRemoveFilterColumns() const {
+		return !projection_ids.empty();
+	}
 
 public:
 	//! The file that is read - declared before the state below, which refers to it
@@ -97,9 +100,12 @@ public:
 	//! Handing out the next row group is done single-threadedly
 	mutex lock;
 	idx_t max_threads = 1;
+	vector<idx_t> projection_ids;
+	vector<LogicalType> scanned_types;
 };
 
 struct ReadSingleParquetFileLocalState : public LocalTableFunctionState {
+	DataChunk all_columns;
 	ParquetReadLocalState state;
 	unique_ptr<ParquetLookupCursor> lookup;
 	vector<idx_t> lookup_order;
@@ -208,16 +214,8 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleParquetFileInitGlobal(Clie
 	vector<ColumnIndex> column_indexes;
 	for (auto &column_index : input.column_indexes) {
 		const auto col_id = column_index.GetPrimaryIndex();
-		// a virtual column is either projected under its own id, or - when our caller reads several files - under
-		// an index of its own past the columns of this file
-		auto virtual_id = col_id;
-		if (file_input.virtual_columns) {
-			auto entry = file_input.virtual_columns->find(col_id);
-			if (entry != file_input.virtual_columns->end()) {
-				virtual_id = entry->second;
-			}
-		}
-		if (!IsVirtualColumn(virtual_id)) {
+		const auto virtual_id = file_input.VirtualColumn(col_id);
+		if (virtual_id == DConstants::INVALID_INDEX) {
 			reader.column_ids.push_back(MultiFileLocalColumnId(col_id));
 			column_indexes.push_back(column_index);
 			continue;
@@ -234,6 +232,13 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleParquetFileInitGlobal(Clie
 		reader.AddVirtualColumn(virtual_id);
 	}
 	reader.column_indexes = std::move(column_indexes);
+	if (input.CanRemoveFilterColumns()) {
+		result->projection_ids = input.projection_ids;
+		for (auto &index : reader.column_indexes) {
+			auto &column = reader.columns[index.GetPrimaryIndex()];
+			result->scanned_types.push_back(index.HasType() ? index.GetScanType() : column.type);
+		}
+	}
 	if (input.filters) {
 		// the filters are evaluated by the reader itself, so that row groups can be pruned on them
 		reader.filters = input.filters->Copy();
@@ -257,14 +262,35 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleParquetFileInitGlobal(Clie
 		// by the caller, which outlives this scan
 		reader.deletion_filter = make_uniq<BorrowedDeleteFilter>(*file_input.deletion_filter);
 	}
-	result->max_threads = MaxValue<idx_t>(reader.NumRowGroups(), 1);
+	if (input.sample_options) {
+		reader.sampling = file_input.sampling ? *file_input.sampling
+		                                      : ScanSamplingInfo::FromOptions(*input.sample_options, reader.NumRows());
+		reader.sample_seed = input.sample_options->seed;
+	}
+	if (file_input.partitions) {
+		// our caller planned which row groups of the file are read, and in which order
+		for (auto row_group : *file_input.partitions) {
+			if (row_group >= reader.NumRowGroups()) {
+				throw InvalidInputException("\"%s\" has fewer row groups than when the query was planned",
+				                            parquet_data.file.path);
+			}
+		}
+		result->state.row_group_order = make_uniq<vector<idx_t>>(*file_input.partitions);
+	}
+	const auto row_groups = file_input.partitions ? file_input.partitions->size() : reader.NumRowGroups();
+	result->max_threads = MaxValue<idx_t>(row_groups, 1);
 	return std::move(result);
 }
 
 static unique_ptr<LocalTableFunctionState> ReadSingleParquetFileInitLocal(ExecutionContext &context,
                                                                           TableFunctionInitInput &input,
                                                                           GlobalTableFunctionState *global_state) {
-	return make_uniq<ReadSingleParquetFileLocalState>();
+	auto result = make_uniq<ReadSingleParquetFileLocalState>();
+	auto &gstate = global_state->Cast<ReadSingleParquetFileGlobalState>();
+	if (gstate.CanRemoveFilterColumns()) {
+		result->all_columns.Initialize(context.client, gstate.scanned_types);
+	}
+	return std::move(result);
 }
 
 //! Assign the next row group of the file to this thread
@@ -295,6 +321,7 @@ static void LoadClaimedRowGroup(ClientContext &context, ReadSingleParquetFileGlo
 static bool ReadSingleParquetFileClaimBatch(ClientContext &context, TableFunctionInput &input) {
 	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
 	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
+	lstate.state.scan_state.filter_order = input.filter_order;
 	// our caller hands out the row groups, so we must not claim the next one ourselves
 	lstate.claimed_externally = true;
 	// our caller holds the lock of its scan here - the claimed row group is prepared in the prepare_batch callback
@@ -305,6 +332,7 @@ static bool ReadSingleParquetFileClaimBatch(ClientContext &context, TableFunctio
 static void ReadSingleParquetFilePrepareBatch(ClientContext &context, TableFunctionInput &input) {
 	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
 	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
+	lstate.state.scan_state.filter_order = input.filter_order;
 	gstate.reader->PrepareScan(context, gstate.state, lstate.state);
 	lstate.has_row_group = true;
 }
@@ -324,6 +352,7 @@ static bool ReadSingleParquetFileSupportsReadAhead(optional_ptr<const FunctionDa
 static AsyncResult ReadSingleParquetFileScheduleIO(ClientContext &context, TableFunctionInput &input) {
 	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
 	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
+	lstate.state.scan_state.filter_order = input.filter_order;
 	if (!lstate.has_row_group) {
 		return SourceResultType::HAVE_MORE_OUTPUT;
 	}
@@ -345,6 +374,8 @@ static void ReadSingleParquetFileFinishBatch(ClientContext &context, TableFuncti
 static void ReadSingleParquetFileFunction(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
 	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
+	lstate.state.scan_state.filter_order = input.filter_order;
+	auto &scanned = gstate.CanRemoveFilterColumns() ? lstate.all_columns : output;
 
 	bool resuming_blocked_scan = false;
 	while (true) {
@@ -362,9 +393,9 @@ static void ReadSingleParquetFileFunction(ClientContext &context, TableFunctionI
 		if (!resuming_blocked_scan) {
 			// a blocked scan left partial data in the chunk that resuming it completes - everything else starts
 			// from an empty chunk
-			output.Reset();
+			scanned.Reset();
 		}
-		auto scan_result = gstate.reader->Scan(context, gstate.state, lstate.state, output);
+		auto scan_result = gstate.reader->Scan(context, gstate.state, lstate.state, scanned, nullptr);
 		resuming_blocked_scan = scan_result.GetResultType() == AsyncResultType::BLOCKED;
 		switch (scan_result.GetResultType()) {
 		case AsyncResultType::BLOCKED:
@@ -373,34 +404,43 @@ static void ReadSingleParquetFileFunction(ClientContext &context, TableFunctionI
 			scan_result.ExecuteTasksSynchronously(context);
 			continue;
 		case AsyncResultType::HAVE_MORE_OUTPUT:
-			if (output.size() == 0) {
+			if (scanned.size() == 0) {
 				// every row of this chunk was filtered out - there is more to read in this row group
 				continue;
 			}
-			return;
+			break;
 		case AsyncResultType::FINISHED:
 			// this row group is done - the next one is claimed above
 			lstate.has_row_group = false;
-			if (output.size() != 0) {
-				return;
+			if (scanned.size() == 0) {
+				continue;
 			}
-			continue;
+			break;
 		default:
 			throw InternalException("Unexpected result type %s scanning a parquet file",
 			                        EnumUtil::ToChars(scan_result.GetResultType()));
 		}
+		if (gstate.CanRemoveFilterColumns()) {
+			output.ReferenceColumns(scanned, gstate.projection_ids);
+		}
+		return;
 	}
 }
 
 static void ReadSingleParquetFileLookup(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
 	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
+	lstate.state.scan_state.filter_order = input.filter_order;
 	auto &reader = *gstate.reader;
 	if (!lstate.lookup) {
-		vector<idx_t> output_to_scan_col(output.ColumnCount());
-		std::iota(output_to_scan_col.begin(), output_to_scan_col.end(), 0);
-		lstate.lookup =
-		    make_uniq<ParquetLookupCursor>(context, reader, output.GetTypes(), std::move(output_to_scan_col));
+		auto scan_types = gstate.scanned_types;
+		auto output_to_scan_col = gstate.projection_ids;
+		if (!gstate.CanRemoveFilterColumns()) {
+			scan_types = output.GetTypes();
+			output_to_scan_col.resize(output.ColumnCount());
+			std::iota(output_to_scan_col.begin(), output_to_scan_col.end(), 0);
+		}
+		lstate.lookup = make_uniq<ParquetLookupCursor>(context, reader, scan_types, std::move(output_to_scan_col));
 	}
 	ParquetLookupRows(context, reader, gstate.state, *lstate.lookup, input.pk_lookups, input.pk_survivors, output);
 }
@@ -463,7 +503,7 @@ static unique_ptr<NodeStatistics> ReadSingleParquetFileCardinality(ClientContext
 	}
 	// Execution reuses these row groups; the footer's total is not validated against their population.
 	idx_t maximum = 0;
-	for (auto &group : parquet_data.metadata->metadata->file_metadata.row_groups) {
+	for (auto &group : parquet_data.metadata->metadata->row_groups) {
 		if (group.num_rows < 0 || !TryAddOperator::Operation(maximum, static_cast<idx_t>(group.num_rows), maximum)) {
 			return result;
 		}
@@ -477,10 +517,7 @@ static unique_ptr<NodeStatistics> ReadSingleParquetFileCardinality(ClientContext
 static virtual_column_map_t ReadSingleParquetFileVirtualColumns(ClientContext &context,
                                                                 optional_ptr<FunctionData> bind_data) {
 	virtual_column_map_t result;
-	result.insert(make_pair(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
-	                        TableColumn("file_row_number", LogicalType::BIGINT)));
-	result.insert(make_pair(ParquetReader::COLUMN_IDENTIFIER_FILE_ROW_GROUP_NUMBER,
-	                        TableColumn("file_row_group_number", LogicalType::UBIGINT)));
+	ParquetMultiFileInfo::AddVirtualColumns(result);
 	return result;
 }
 
@@ -505,7 +542,7 @@ static unique_ptr<BaseStatistics> ReadSingleParquetFileStatistics(ClientContext 
 	if (column_index >= parquet_data.parquet_names.size()) {
 		return nullptr;
 	}
-	return parquet_data.GetMetadataReader(context).ReadStatistics(parquet_data.parquet_names[column_index]);
+	return parquet_data.GetMetadataReader(context).ReadStatistics(column_index);
 }
 
 //! The row groups read from this file. The counts accumulate, so that a scan over several files reports their sum
@@ -534,6 +571,41 @@ static vector<PartitionStatistics> ReadSingleParquetFilePartitionStats(ClientCon
 	return result;
 }
 
+static void PushProjectionExpression(MultiFileBindData &bind_data, idx_t column,
+                                     const ParquetReaderProjectionExpression &expression) {
+	auto &options = bind_data.bind_data->Cast<TableFunctionMultiFileData>().options;
+	optional_ptr<TableFunctionFileReader> initial_reader;
+	if (bind_data.initial_reader) {
+		initial_reader = bind_data.initial_reader->Cast<TableFunctionFileReader>();
+		initial_reader->bind_data.reset();
+	}
+	options.schema_bind_data.reset();
+	auto &description = bind_data.union_readers[0];
+	if (description.use_count() > 1) {
+		description = description->Cast<TableFunctionUnionData>().Copy();
+	}
+	auto &file = description->Cast<TableFunctionUnionData>();
+	if (file.bind_data.use_count() > 1) {
+		file.bind_data = file.bind_data->Copy();
+	}
+	file.bind_data->Cast<ReadSingleParquetFileData>().AddProjectionExpression(column, expression);
+	const auto &type = expression.return_type;
+	file.types[column] = type;
+	bind_data.types[column] = type;
+	bind_data.columns[column].type = type;
+	options.schema_bind_data = file.bind_data;
+	if (column < options.expected_types.size()) {
+		options.expected_types[column] = type;
+	}
+	if (initial_reader) {
+		initial_reader->bind_data = file.bind_data;
+		initial_reader->types[column] = type;
+		if (column < initial_reader->columns.size()) {
+			initial_reader->columns[column].type = type;
+		}
+	}
+}
+
 bool ParquetScanFunction::ProjectionExpressionPushdown(ClientContext &context,
                                                        const TableFunctionProjectionExpressionInput &input) {
 	if (input.expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
@@ -543,7 +615,7 @@ bool ParquetScanFunction::ProjectionExpressionPushdown(ClientContext &context,
 	if (const Identifier &name = fn.Function().GetName(); name != "strlen" && name != "octet_length") {
 		return false;
 	}
-	auto &bind_data = input.get.bind_data.write().Cast<MultiFileBindData>();
+	const auto &bind_data = input.get.bind_data->Cast<MultiFileBindData>();
 	// Don't do pushdown on custom schema users like Ducklake, or when the schemas of several files are unified
 	if (!bind_data.reader_bind.schema.empty() || bind_data.file_options.union_by_name) {
 		return false;
@@ -568,12 +640,11 @@ bool ParquetScanFunction::ProjectionExpressionPushdown(ClientContext &context,
 	if (input.get.table_filters.HasFilter(input.column_index)) {
 		return false;
 	}
-	auto &file = bind_data.union_readers[0]->Cast<TableFunctionUnionData>();
-	if (!file.bind_data) {
+	const auto &file = bind_data.union_readers[0]->Cast<TableFunctionUnionData>();
+	if (!file.bind_data || !bind_data.bind_data->Cast<TableFunctionMultiFileData>().options.schema_bind_data) {
 		return false;
 	}
-	auto &parquet_data = file.bind_data->Cast<ReadSingleParquetFileData>();
-	auto &metadata_reader = parquet_data.GetMetadataReader(context);
+	auto &metadata_reader = file.bind_data->Cast<ReadSingleParquetFileData>().GetMetadataReader(context);
 	auto &children = metadata_reader.root_schema->children;
 	if (idx >= children.size() || idx >= bind_data.types.size() || idx >= file.types.size()) {
 		return false;
@@ -593,28 +664,9 @@ bool ParquetScanFunction::ProjectionExpressionPushdown(ClientContext &context,
 		}
 	}
 
-	const LogicalType type = LogicalType::BIGINT;
-	const ParquetReaderProjectionExpression expression {ParquetReaderProjectionExpressionType::BYTE_LENGTH, type};
-	// the file is read with this bind data, and every other bind of it takes the expression from here
-	parquet_data.AddProjectionExpression(idx, expression);
-	bind_data.types[idx] = type;
-	bind_data.columns[idx].type = type;
-	file.types[idx] = type;
-	if (bind_data.initial_reader) {
-		// The cached reader was bound before the expression was pushed down.
-		auto &reader = bind_data.initial_reader->Cast<TableFunctionFileReader>();
-		reader.types[idx] = type;
-		if (idx < reader.columns.size()) {
-			reader.columns[idx].type = type;
-		}
-	}
-	auto &data = bind_data.bind_data->Cast<TableFunctionMultiFileData>();
-	if (data.options.schema_bind_data && data.options.schema_bind_data != file.bind_data) {
-		data.options.schema_bind_data->Cast<ReadSingleParquetFileData>().AddProjectionExpression(idx, expression);
-	}
-	if (idx < data.options.expected_types.size()) {
-		data.options.expected_types[idx] = type;
-	}
+	PushProjectionExpression(
+	    input.get.bind_data.write().Cast<MultiFileBindData>(), idx,
+	    ParquetReaderProjectionExpression {ParquetReaderProjectionExpressionType::BYTE_LENGTH, LogicalType::BIGINT});
 	return true;
 }
 
@@ -639,8 +691,7 @@ TableFunction ParquetScanFunction::GetSingleFileFunction() {
 	read_parquet.supports_lookup = ReadSingleParquetFileSupportsLookup;
 	read_parquet.get_lookup_function = ReadSingleParquetFileGetLookupFunction;
 	read_parquet.filter_pushdown = true;
-	// the scan emits every column it reads: the columns that are only used in filters are not pruned here
-	read_parquet.filter_prune = false;
+	read_parquet.filter_prune = true;
 	ParquetScanFunction::AddNamedParameters(read_parquet);
 	return read_parquet;
 }
@@ -652,6 +703,7 @@ TableFunctionMultiFileSettings ParquetScanFunction::GetMultiFileSettings() {
 	settings.claim_batch = ReadSingleParquetFileClaimBatch;
 	settings.prepare_batch = ReadSingleParquetFilePrepareBatch;
 	settings.finish_batch = ReadSingleParquetFileFinishBatch;
+	settings.scans_partitions = true;
 	settings.supports_read_ahead = ReadSingleParquetFileSupportsReadAhead;
 	settings.schedule_io = ReadSingleParquetFileScheduleIO;
 	settings.get_scan_affinity = ReadSingleParquetFileGetScanAffinity;

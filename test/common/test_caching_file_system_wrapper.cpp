@@ -9,6 +9,9 @@
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/thread_annotation.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/formats/row_remote.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
@@ -366,7 +369,8 @@ TEST_CASE("CachingFileSystemWrapper sequential reads", "[file_system][caching]")
 	}
 }
 
-TEST_CASE("CachingFileSystemWrapper reads in order read ahead in growing windows", "[file_system][caching]") {
+TEST_CASE("CachingFileSystemWrapper reads in order read ahead in the batches of the remote row source",
+          "[file_system][caching]") {
 	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	DuckDB db = MakeCacheLocalFilesDB();
 	BoundFileSystem caching_wrapper_bound(*tracking_fs, CfsTestContext());
@@ -390,16 +394,88 @@ TEST_CASE("CachingFileSystemWrapper reads in order read ahead in growing windows
 		offset += NumericCast<idx_t>(handle->Read(&read[offset], 32 * 1024));
 	}
 	REQUIRE(read == content);
-	REQUIRE(tracking_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{0, BLOCK},
-	                                                                {BLOCK, 2 * BLOCK},
-	                                                                {3 * BLOCK, 4 * BLOCK},
-	                                                                {7 * BLOCK, 8 * BLOCK},
-	                                                                {15 * BLOCK, 16 * BLOCK},
-	                                                                {31 * BLOCK, 32 * BLOCK},
-	                                                                {63 * BLOCK, BLOCK + 50}});
+	REQUIRE(tracking_fs->TakeReads() ==
+	        vector<pair<idx_t, idx_t>> {
+	            {0, 8 * BLOCK}, {8 * BLOCK, 16 * BLOCK}, {24 * BLOCK, 32 * BLOCK}, {56 * BLOCK, 8 * BLOCK + 50}});
+
+	auto again = caching_wrapper->OpenFile(CfsTestContext(), file_info, FileFlags::FILE_FLAGS_READ);
+	string reread(FILE_SIZE, '\0');
+	for (idx_t offset = 0; offset < FILE_SIZE;) {
+		offset += NumericCast<idx_t>(again->Read(&reread[offset], 32 * 1024));
+	}
+	REQUIRE(reread == content);
+	REQUIRE(tracking_fs->TakeReads().empty());
 }
 
-TEST_CASE("CachingFileSystemWrapper read elsewhere starts the read-ahead window over", "[file_system][caching]") {
+TEST_CASE("A remote row source reads its batches through the external file cache, which a later scan reads from",
+          "[file_system][caching]") {
+	auto tracking_fs = make_uniq<TrackingFileSystem>();
+	DuckDB db = MakeCacheLocalFilesDB();
+	BoundFileSystem caching_wrapper_bound(*tracking_fs, CfsTestContext());
+	auto caching_wrapper =
+	    make_shared_ptr<CachingFileSystemWrapper>(caching_wrapper_bound, *db.instance, CachingMode::ALWAYS_CACHE);
+
+	const idx_t BLOCK = ExternalFileCache::DEFAULT_BLOCK_SIZE;
+	const idx_t FILE_SIZE = 40 * BLOCK + 7;
+	string content(FILE_SIZE, '\0');
+	for (idx_t i = 0; i < FILE_SIZE; i++) {
+		content[i] = static_cast<char>('a' + (i * 11) % 26);
+	}
+	TestFileGuard test_file("test_remote_row_source_cached.bin", content);
+	OpenFileInfo file_info(test_file.GetPath());
+	file_info.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
+	file_info.extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
+
+	const auto scan = [&]() {
+		auto handle = caching_wrapper->OpenFile(CfsTestContext(), file_info, FileFlags::FILE_FLAGS_READ);
+		RemoteRowSource source(CfsTestContext(), *handle, FILE_SIZE, BufferAllocator::Get(*db.instance));
+		REQUIRE(source.cached);
+		auto cursor = source.Cursor();
+		string read(FILE_SIZE, '\0');
+		for (idx_t offset = 0; offset < FILE_SIZE;) {
+			const auto step = MinValue<idx_t>(100 * 1024, FILE_SIZE - offset);
+			REQUIRE(cursor->Read(&read[offset], step, offset) == step);
+			offset += step;
+		}
+		REQUIRE(read == content);
+		string middle(1000, '\0');
+		REQUIRE(cursor->Read(&middle[0], 1000, 20 * BLOCK - 500) == 1000);
+		REQUIRE(middle == content.substr(20 * BLOCK - 500, 1000));
+	};
+	scan();
+	REQUIRE(tracking_fs->TakeReads() ==
+	        vector<pair<idx_t, idx_t>> {{0, 8 * BLOCK}, {8 * BLOCK, 16 * BLOCK}, {24 * BLOCK, 16 * BLOCK + 7}});
+	scan();
+	REQUIRE(tracking_fs->TakeReads().empty());
+}
+
+TEST_CASE("CachingFileSystemWrapper asks for nothing ahead at the first read after a seek", "[file_system][caching]") {
+	auto tracking_fs = make_uniq<TrackingFileSystem>();
+	DuckDB db = MakeCacheLocalFilesDB();
+	BoundFileSystem caching_wrapper_bound(*tracking_fs, CfsTestContext());
+	auto caching_wrapper =
+	    make_shared_ptr<CachingFileSystemWrapper>(caching_wrapper_bound, *db.instance, CachingMode::ALWAYS_CACHE);
+
+	const idx_t BLOCK = ExternalFileCache::DEFAULT_BLOCK_SIZE;
+	TestFileGuard test_file("test_caching_seek_reads.bin", string(64 * BLOCK, 'x'));
+	OpenFileInfo file_info(test_file.GetPath());
+	file_info.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
+	file_info.extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
+
+	auto handle = caching_wrapper->OpenFile(CfsTestContext(), file_info, FileFlags::FILE_FLAGS_READ);
+	string buffer(BLOCK, '\0');
+	for (idx_t block : {32, 16, 48}) {
+		CAPTURE(block);
+		handle->Seek(block * BLOCK);
+		REQUIRE(handle->Read(&buffer[0], BLOCK) == NumericCast<int64_t>(BLOCK));
+		REQUIRE(buffer == string(BLOCK, 'x'));
+		REQUIRE(tracking_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{block * BLOCK, BLOCK}});
+	}
+	REQUIRE(handle->Read(&buffer[0], BLOCK) == NumericCast<int64_t>(BLOCK));
+	REQUIRE(tracking_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{49 * BLOCK, 8 * BLOCK}});
+}
+
+TEST_CASE("CachingFileSystemWrapper reads at an offset fetch only the blocks they lack", "[file_system][caching]") {
 	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	DuckDB db = MakeCacheLocalFilesDB();
 	BoundFileSystem caching_wrapper_bound(*tracking_fs, CfsTestContext());
@@ -423,7 +499,7 @@ TEST_CASE("CachingFileSystemWrapper read elsewhere starts the read-ahead window 
 	handle->Read(CfsTestContext(), &buffer[0], STEP, 33 * BLOCK);
 	REQUIRE(buffer == string(STEP, 'x'));
 	REQUIRE(tracking_fs->TakeReads() ==
-	        vector<pair<idx_t, idx_t>> {{0, BLOCK}, {BLOCK, 2 * BLOCK}, {32 * BLOCK, BLOCK}, {33 * BLOCK, 2 * BLOCK}});
+	        vector<pair<idx_t, idx_t>> {{0, BLOCK}, {BLOCK, BLOCK}, {32 * BLOCK, BLOCK}, {33 * BLOCK, BLOCK}});
 }
 
 TEST_CASE("CachingFileSystemWrapper seek operations", "[file_system][caching]") {
@@ -656,6 +732,33 @@ TEST_CASE("Open file in opener filesystem cache modes", "[file_system][caching]"
 		// Check external cache file has nothing cached.
 		REQUIRE(external_file_cache.GetCachedFileInformation().empty());
 	}
+}
+
+TEST_CASE("The caching_mode option of a file decides over the mode of its reader", "[file_system][caching]") {
+	const string test_content = "File with a caching mode of its own";
+	TestFileGuard test_file("test_caching_mode_option.txt", test_content);
+
+	DuckDB db = MakeCacheLocalFilesDB();
+	auto &fs = db.instance->GetFileSystem();
+	const auto is_cached = [&](CachingMode reader_mode, const string &option) {
+		OpenFileInfo file(test_file.GetPath());
+		file.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
+		file.extended_info->options[ExtendedOpenFileInfo::CACHING_MODE_OPTION] = Value(option);
+		FileOpenFlags flags {FileFlags::FILE_FLAGS_READ};
+		flags.SetCachingMode(reader_mode);
+		auto handle = fs.OpenFile(file, flags);
+		string buffer(test_content.size(), '\0');
+		handle->Read(CfsTestContext(), &buffer[0], buffer.size(), 0);
+		REQUIRE(buffer == test_content);
+		return CachingFileSystemWrapper::CachingHandle(*handle) != nullptr;
+	};
+	REQUIRE_FALSE(is_cached(CachingMode::ALWAYS_CACHE, "NO_CACHING"));
+	REQUIRE_FALSE(is_cached(CachingMode::ALWAYS_CACHE, "no_caching"));
+	REQUIRE_FALSE(is_cached(CachingMode::CACHE_REMOTE_ONLY, "CACHE_REMOTE_ONLY"));
+	REQUIRE(db.instance->GetExternalFileCache().GetCachedFileInformation().empty());
+	REQUIRE(is_cached(CachingMode::CACHE_REMOTE_ONLY, "ALWAYS_CACHE"));
+	REQUIRE(db.instance->GetExternalFileCache().GetCachedFileInformation().size() == 1);
+	REQUIRE_THROWS_WITH(is_cached(CachingMode::ALWAYS_CACHE, "sometimes"), Catch::Contains("unrecognized value"));
 }
 
 // Testing scenario: a compressed file is cached as stored, and the decompression is applied on top of the cache.
@@ -1290,6 +1393,36 @@ TEST_CASE("Resident pins distinguish cached memory from spilled blocks", "[file_
 		cache.ForgetFile(file.GetPath());
 	}
 	REQUIRE(fs.GetReadCount(file.GetPath(), 0, content.size()) == 1);
+}
+
+TEST_CASE("Resident reads of a mapped file come from the page cache", "[file_system][caching]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &context = con.context->GetContext();
+	CachingFileSystem cfs(FileSystem::GetFileSystem(*con.context), *db.instance);
+	string content(idx_t(3) << 20, '\0');
+	for (idx_t i = 0; i < content.size(); i++) {
+		content[i] = static_cast<char>(i % 251);
+	}
+	TestFileGuard file("resident_mapped.bin", content);
+	auto handle = cfs.OpenFile(context, file.GetPath(), FileFlags::FILE_FLAGS_READ);
+	handle->MapLocalFile();
+	const auto offset = idx_t(1) << 20;
+	const auto size = content.size() - offset;
+	const auto holds_content = [&](const FileBufferHandleGroup &group) {
+		string result(size, '\0');
+		group.CopyTo(data_ptr_cast(&result[0]), result.size());
+		return result == content.substr(offset);
+	};
+	REQUIRE_FALSE(handle->TryReadResident(4096, 0));
+	auto group = handle->Read(size, offset);
+	REQUIRE(holds_content(group));
+	auto resident = handle->TryReadResident(size, offset);
+	if (resident) {
+		REQUIRE(resident->GetHandles()[0].Ptr() == group.GetHandles()[0].Ptr());
+		REQUIRE(holds_content(*resident));
+	}
+	REQUIRE(handle->TryReadResident(0, offset));
 }
 
 TEST_CASE("Caching modes return null for missing file with FILE_FLAGS_NULL_IF_NOT_EXISTS", "[file_system][caching]") {

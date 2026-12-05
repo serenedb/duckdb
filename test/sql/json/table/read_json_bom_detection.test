@@ -1,0 +1,32 @@
+# name: test/sql/json/table/read_json_bom_detection.test
+# description: a byte order mark at the start of a file doesn't change what is detected behind it
+# group: [table]
+
+require json
+
+query II
+SELECT len(users), users[1].name FROM read_json('{DATA_DIR}/json/sample_utf8_bom.json')
+----
+3	Alice
+
+foreach compression none gzip
+
+statement ok
+COPY (SELECT from_hex('EFBBBF') || encode('{"a":1}' || chr(10) || '{"a":2}' || chr(10))) TO '{TEMP_DIR}/bom_records.json' (FORMAT BLOB, COMPRESSION '{compression}');
+
+query I
+SELECT a FROM read_json('{TEMP_DIR}/bom_records.json', compression='{compression}')
+----
+1
+2
+
+statement ok
+COPY (SELECT from_hex('EFBBBF') || encode('[{"a":1},' || chr(10) || '{"a":2}]')) TO '{TEMP_DIR}/bom_array.json' (FORMAT BLOB, COMPRESSION '{compression}');
+
+query I
+SELECT a FROM read_json('{TEMP_DIR}/bom_array.json', compression='{compression}')
+----
+1
+2
+
+endloop

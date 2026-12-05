@@ -19,6 +19,7 @@
 #include "duckdb/common/table_column.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parallel/scan_read_ahead.hpp"
+#include "duckdb/storage/table/row_group_order_options.hpp"
 
 namespace duckdb {
 struct MultiFileReader;
@@ -93,6 +94,16 @@ struct MultiFileBindData : public TableFunctionData {
 	//! Bound file descriptions, retained independently of consumable readers.
 	//! Contains the first file or all files opened for schema discovery.
 	vector<shared_ptr<BaseUnionData>> union_readers;
+	//! (Optional) The order the partitions (row groups) of the files are read in - see set_scan_order
+	shared_ptr<const RowGroupOrderOptions> scan_order;
+	//! (Optional) The only partitions that are read, as indexes into what get_partition_stats lists - see
+	//! set_partitions_to_scan
+	shared_ptr<const vector<idx_t>> partitions_to_scan;
+
+	//! Whether the scan reads a planned set of partitions, or the partitions in a planned order - see PlanPartitions
+	bool PlansPartitions() const {
+		return scan_order || partitions_to_scan;
+	}
 
 	void Initialize(shared_ptr<BaseFileReader> reader) {
 		initial_reader = std::move(reader);
@@ -117,8 +128,6 @@ struct MultiFileBindData : public TableFunctionData {
 	//! Match a physical column to an output column without a generated override or conversion (including collations).
 	DUCKDB_API bool MatchesPhysicalColumn(idx_t column_idx, const Identifier &physical_name,
 	                                      const LogicalType &physical_type) const;
-	//! Whether all physical roots have the output names and types at the same positions, without generated roles.
-	DUCKDB_API bool HasIdentityMapping(const vector<MultiFileColumnDefinition> &physical_columns) const;
 };
 
 //! Per-file data for the multi file reader
@@ -160,6 +169,8 @@ struct MultiFileReaderData {
 	//! Extra columns required by FinalizeChunk for this file, appended after any global extra columns
 	//! Is only allowed to be populated when MultiFileReaderGlobalState::supports_local_extra_columns is set
 	vector<LogicalType> extra_columns;
+	vector<idx_t> planned_partitions;
+	optional<ScanSamplingInfo> planned_sampling;
 
 	vector<LogicalType> GetExtraColumns(const MultiFileReaderGlobalState &global_state) const {
 		auto result = global_state.extra_columns;
@@ -203,13 +214,28 @@ struct MultiFileGlobalState : public GlobalTableFunctionState {
 	//! The current set of readers
 	vector<unique_ptr<MultiFileReaderData>> readers;
 
+	//! Whether the scan reads planned partitions (MultiFileBindData::PlansPartitions) - every file is then opened
+	//! upfront, and claims follow planned_files
+	bool planned = false;
+	//! The file every claim of a planned scan reads from, in claim order - the reader of that file hands out its
+	//! partitions in the planned order itself
+	vector<idx_t> planned_files;
+	//! The next entry of planned_files to claim
+	idx_t planned_claim = 0;
+	//! The claims each file has left - a file is finished once it has none
+	vector<idx_t> planned_claims_left;
+
 	idx_t batch_index = 0;
+	bool claims_in_order = true;
+	idx_t first_unopened = 0;
 
 	idx_t max_threads = 1;
 	vector<idx_t> projection_ids;
 	vector<LogicalType> scanned_types;
 	vector<ColumnIndex> column_indexes;
 	optional_ptr<TableFilterSet> filters;
+	//! The TABLESAMPLE pushed into the scan - each reader applies it to its file
+	optional_ptr<SampleOptions> sample_options;
 
 	unique_ptr<GlobalTableFunctionState> global_state;
 
@@ -250,6 +276,8 @@ enum class MultiFileClaimResult : uint8_t {
 	EXHAUSTED, //! the scan is exhausted
 	WAIT_OPEN  //! the current file is still being opened
 };
+
+enum class FileClaim : uint8_t { CLAIMED, DONE, RETRY };
 
 //! A single, independently schedulable unit of scan work (e.g. one Parquet row group of one file)
 struct MultiFileScanJob : public ScanReadAheadJob {
@@ -292,6 +320,7 @@ public:
 	bool resuming_blocked_scan = false;
 	//! The file index that scan_chunk is initialized for.
 	idx_t scan_chunk_file_index = DConstants::INVALID_INDEX;
+	bool scans_into_output = false;
 	//! The executor to transform scan_chunk into the final result with FinalizeChunk
 	ExpressionExecutor executor;
 	//! Number of rows scanned by this thread (for profiling)
@@ -307,6 +336,7 @@ struct MultiFileLookupWorkspace {
 
 	DataChunk scan_chunk;
 	idx_t scan_chunk_file_index = DConstants::INVALID_INDEX;
+	bool scans_into_output = false;
 	ExpressionExecutor executor;
 	DataChunk file_output;
 	vector<idx_t> survivors;

@@ -35,6 +35,12 @@
         "name": "key_match",
         "type": "JSONKeyMatch",
         "default": "JSONKeyMatch::EXACT"
+      },
+      {
+        "id": 16489,
+        "name": "rendering",
+        "type": "ValueRendering",
+        "default": "ValueRendering::NATIVE"
       }
     ],
     "pointer_type": "none"

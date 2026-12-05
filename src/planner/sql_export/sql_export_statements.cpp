@@ -1,9 +1,12 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/filename_pattern.hpp"
 #include "duckdb/common/sql_identifier.hpp"
+#include "duckdb/main/query_result.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/parsed_data/copy_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/parser/query_node/copy_query_node.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/query_node/statement_node.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
@@ -11,6 +14,7 @@
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/planner/operator/logical_create_table.hpp"
 #include "duckdb/planner/sql_export/logical_plan_sql_exporter_internal.hpp"
+#include "duckdb/planner/sql_export_helpers.hpp"
 
 namespace duckdb {
 
@@ -54,6 +58,44 @@ static optional<string> FilenamePatternOption(const FilenamePattern &pattern) {
 	return result;
 }
 
+struct ExportedCopySource {
+	unique_ptr<QueryNode> query;
+	vector<Identifier> names;
+	vector<LogicalType> types;
+	bool holds_partition_columns = false;
+};
+
+static ExportedCopySource UnpackCopySource(const LogicalCopyToFile &op, LogicalPlanSQLExportedChild child) {
+	ExportedCopySource result;
+	auto select = make_uniq<SelectNode>();
+	auto add_column = [&](unique_ptr<ParsedExpression> column, const Identifier &name, const LogicalType &type) {
+		column->SetAlias(name);
+		select->select_list.push_back(std::move(column));
+		result.names.push_back(name);
+		result.types.push_back(type);
+	};
+	identifier_set_t packed_names;
+	for (auto &[name, type] : StructType::GetChildTypes(child.relation.fields[0].type)) {
+		vector<unique_ptr<ParsedExpression>> arguments;
+		arguments.push_back(LogicalPlanSQLExportHelpers::ChildColumn(child, 0));
+		arguments.push_back(ConstantExpression::String(name.GetIdentifierName()));
+		add_column(SQLExportHelpers::SystemFunction("struct_extract", std::move(arguments)), name, type);
+		packed_names.insert(name);
+	}
+	for (auto column_index : op.partition_columns) {
+		auto &name = op.names[column_index];
+		if (packed_names.contains(name)) {
+			result.holds_partition_columns = true;
+			continue;
+		}
+		add_column(LogicalPlanSQLExportHelpers::ChildColumn(child, column_index), name,
+		           child.relation.fields[column_index].type);
+	}
+	select->from_table = LogicalPlanSQLExportHelpers::CreateSubquery(std::move(child));
+	result.query = std::move(select);
+	return result;
+}
+
 LogicalPlanSQLExportResult SQLExportStatementHelpers::ExportCopyToNode(LogicalCopyToFile &op,
                                                                        LogicalPlanSQLExportContext &context,
                                                                        const LogicalPlanVerificationPath &path) {
@@ -88,9 +130,19 @@ LogicalPlanSQLExportResult SQLExportStatementHelpers::ExportCopyToNode(LogicalCo
 		return LogicalPlanSQLExportResult::Failure(
 		    {UnsupportedStatement(path, "copy_shape", "The COPY source does not cover the written columns")});
 	}
-	child = LogicalPlanSQLExportHelpers::ApplyOutputNames(std::move(child), op.names);
-	if (child.HasError()) {
-		return child;
+	ExportedCopySource source;
+	if (op.function.packs_columns_into_struct) {
+		source = UnpackCopySource(op, {std::move(child.GetValue()), context.NextRelationAlias()});
+	} else {
+		child = LogicalPlanSQLExportHelpers::ApplyOutputNames(std::move(child), op.names);
+		if (child.HasError()) {
+			return child;
+		}
+		source.names = op.names;
+		for (auto &field : child.GetValue().fields) {
+			source.types.push_back(field.type);
+		}
+		source.query = std::move(child.GetValue().query);
 	}
 	auto info = make_uniq<CopyInfo>();
 	info->is_from = false;
@@ -163,7 +215,7 @@ LogicalPlanSQLExportResult SQLExportStatementHelpers::ExportCopyToNode(LogicalCo
 			partition_names.emplace_back(op.names[column_index].GetIdentifierName());
 		}
 		info->options[Identifier("partition_by")] = std::move(partition_names);
-		if (op.write_partition_columns) {
+		if (op.write_partition_columns || source.holds_partition_columns) {
 			set_option("write_partition_columns", Value::BOOLEAN(true));
 		}
 		if (!op.hive_file_pattern) {
@@ -201,9 +253,13 @@ LogicalPlanSQLExportResult SQLExportStatementHelpers::ExportCopyToNode(LogicalCo
 		break;
 	}
 	if (CopyFunctionReturnsColumnTypes(op.return_type)) {
+		if (source.names != op.GetReturnedNames(context.GetClientContext()) || source.types != op.query_types) {
+			return LogicalPlanSQLExportResult::Failure({UnsupportedStatement(
+			    path, "copy_column_types", "The columns whose types COPY returns cannot be reconstructed")});
+		}
 		set_option("return_column_types", Value::BOOLEAN(true));
 	}
-	info->select_statement = std::move(child.GetValue().query);
+	info->select_statement = std::move(source.query);
 	auto node = make_uniq<CopyQueryNode>(std::move(info));
 	return LogicalPlanSQLExportResult::Success({std::move(node), std::move(fields.GetValue())});
 }

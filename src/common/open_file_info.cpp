@@ -1,5 +1,6 @@
 #include "duckdb/common/open_file_info.hpp"
 
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/exception/parser_exception.hpp"
 
@@ -72,6 +73,14 @@ Value OpenFileInfo::ToValue() const {
 		children.emplace_back(name, extended_info->options.at(name));
 	}
 	return Value::STRUCT(std::move(children));
+}
+
+CachingMode OpenFileInfo::GetCachingMode(CachingMode default_mode) const {
+	string name;
+	if (!extended_info || !extended_info->TryGetOption(ExtendedOpenFileInfo::CACHING_MODE_OPTION, name)) {
+		return default_mode;
+	}
+	return EnumUtil::FromString<CachingMode>(name);
 }
 
 template <>

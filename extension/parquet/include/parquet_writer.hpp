@@ -22,17 +22,19 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/atomic.hpp"
-#include "duckdb/common/serializer/async_file_writer.hpp"
+#include "duckdb/formats/copy_file_writer.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/function/copy_function.hpp"
 #include "parquet_statistics.hpp"
 #include "column_writer.hpp"
-#include "parquet_field_id.hpp"
+#include "duckdb/formats/field_ids.hpp"
 #include "parquet_shredding.hpp"
+#include "duckdb/formats/block_codecs.hpp"
+#include "duckdb/storage/arena_allocator.hpp"
 #include "parquet_types.h"
+#include "thrift_compact_writer.hpp"
 #include "parquet_geometry.hpp"
 #include "writer/parquet_write_stats.hpp"
-#include "thrift/protocol/TCompactProtocol.h"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/shared_ptr_ipp.hpp"
@@ -44,16 +46,6 @@
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/planner/expression.hpp"
-
-namespace duckdb_apache {
-namespace thrift {
-class TBase;
-
-namespace protocol {
-class TProtocol;
-} // namespace protocol
-} // namespace thrift
-} // namespace duckdb_apache
 
 namespace duckdb {
 class FileSystem;
@@ -71,20 +63,17 @@ class PhysicalOperator;
 enum class GeoParquetVersion : uint8_t;
 
 struct PreparedParquetLayout {
-	explicit PreparedParquetLayout(ArenaAllocator &arena) : schema(arena) {
-	}
-
-	duckdb_parquet::SchemaElementList schema;
+	vector<duckdb_parquet::SchemaElement> schema;
+	shared_ptr<ArenaAllocator> arena;
 	ShreddingType shredding_types;
 };
 
 struct PreparedRowGroup {
-	explicit PreparedRowGroup(Allocator &allocator)
-	    : arena(make_uniq<ArenaAllocator>(allocator)), row_group(*arena), layout(*arena) {
+	explicit PreparedRowGroup(Allocator &allocator) : arena(make_shared_ptr<ArenaAllocator>(allocator)) {
 	}
 
-	//! Backs the Thrift metadata of this row group - must outlive it
-	unique_ptr<ArenaAllocator> arena;
+	//! Backs the metadata of this row group - must outlive it
+	shared_ptr<ArenaAllocator> arena;
 	duckdb_parquet::RowGroup row_group;
 	vector<unique_ptr<ColumnWriterState>> states;
 	PreparedParquetLayout layout;
@@ -98,15 +87,20 @@ struct ParquetBloomFilterEntry {
 
 //! The page index of one column chunk, buffered until the footer is written
 struct ParquetPageIndexEntry {
-	explicit ParquetPageIndexEntry(ArenaAllocator &arena) : column_index(arena), offset_index(arena) {
-	}
-
 	idx_t row_group_idx = 0;
 	idx_t column_idx = 0;
 	//! The ColumnIndex is only written when every page has (or needs no) min/max statistics
 	bool has_column_index = false;
 	duckdb_parquet::ColumnIndex column_index;
 	duckdb_parquet::OffsetIndex offset_index;
+
+	void Reserve(ArenaAllocator &arena, idx_t page_count) {
+		offset_index.page_locations.Reserve(arena, page_count);
+		column_index.null_pages.Reserve(arena, page_count);
+		column_index.min_values.Reserve(arena, page_count);
+		column_index.max_values.Reserve(arena, page_count);
+		column_index.null_counts.Reserve(arena, page_count);
+	}
 };
 
 enum class ParquetVersion : uint8_t {
@@ -162,9 +156,11 @@ public:
 	unique_ptr<ParquetWriteTransformData> transform_data;
 };
 
-struct ParquetWriteGlobalState : public GlobalFunctionData {
+struct ParquetWriteGlobalState final : public CopyFileGlobalState {
 public:
 	ParquetWriteGlobalState();
+	CopyFileWriter &File() final;
+	void SetWrittenStatistics(CopyFunctionFileStatistics &statistics) final;
 
 public:
 	unique_ptr<ParquetWriter> writer;
@@ -178,8 +174,6 @@ public:
 struct ParquetWriterOptions {
 	//! The file path to use for the written parquet file
 	string file_name;
-	//! The flags to use when opening the written parquet file
-	FileOpenFlags open_flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW;
 	//! Types of the columns
 	vector<LogicalType> sql_types;
 	//! Names of the columns
@@ -235,30 +229,30 @@ public:
 
 	static duckdb_parquet::Type::type DuckDBTypeToParquetType(const LogicalType &duckdb_type,
 	                                                          bool write_timestamp_as_int96);
-	static void SetSchemaProperties(const LogicalType &duckdb_type, duckdb_parquet::SchemaElement &schema_ele,
-	                                bool allow_geometry, ClientContext &context, bool write_timestamp_as_int96,
-	                                TimeStampIsAdjustedToUTC timestamp_is_adjusted_to_utc);
+	void SetSchemaProperties(const LogicalType &duckdb_type, duckdb_parquet::SchemaElement &schema_ele,
+	                         bool allow_geometry, ClientContext &context, bool write_timestamp_as_int96,
+	                         TimeStampIsAdjustedToUTC timestamp_is_adjusted_to_utc);
 
 	ClientContext &GetContext() {
 		return context;
 	}
-	duckdb_apache::thrift::protocol::TProtocol *GetProtocol() {
-		return protocol.get();
+	std::string_view KeepString(std::string_view value) {
+		return ArenaString(*arena, value);
 	}
 	duckdb_parquet::CompressionCodec::type GetCodec() {
 		return options.codec;
 	}
 	duckdb_parquet::Type::type GetType(idx_t schema_idx) {
-		return file_meta_data.schema[schema_idx].type;
+		return schema[schema_idx].type;
 	}
 	LogicalType GetSQLType(idx_t schema_idx) const {
 		return options.sql_types[schema_idx];
 	}
-	AsyncFileWriter &GetWriter() {
-		return *writer;
+	idx_t GetTotalWritten() const {
+		return batch->GetTotalWritten();
 	}
-	idx_t FileSize() const {
-		return writer->GetTotalWritten();
+	CopyFileWriter &File() {
+		return *file;
 	}
 	optional_idx DictionarySizeLimit() const {
 		return options.dictionary_size_limit;
@@ -285,8 +279,11 @@ public:
 	int64_t CompressionLevel() const {
 		return options.compression_level;
 	}
+	BlockCompressorPool &Compressors() {
+		return *compressors;
+	}
 	idx_t NumberOfRowGroups() const {
-		return file_meta_data.row_groups.size();
+		return row_groups.size();
 	}
 	ParquetVersion GetParquetVersion() const {
 		return options.parquet_version;
@@ -305,9 +302,16 @@ public:
 	}
 	void AnalyzeSchema(ColumnDataCollection &buffer, vector<unique_ptr<ColumnWriter>> &column_writers);
 
-	uint32_t Write(const duckdb_apache::thrift::TBase &object);
+	template <class T>
+	uint32_t Write(const T &object) {
+		const auto bytes = ThriftSerialize(object);
+		return WriteData(const_data_ptr_cast(bytes.data()), NumericCast<uint32_t>(bytes.size()));
+	}
 	uint32_t WriteData(const const_data_ptr_t buffer, const uint32_t buffer_size);
-	unique_ptr<AsyncWriteBuffer> PrepareWrite(const duckdb_apache::thrift::TBase &object);
+	template <class T>
+	unique_ptr<AsyncWriteBuffer> PrepareWrite(const T &object) {
+		return PrepareWriteBytes(ThriftSerialize(object));
+	}
 	unique_ptr<AsyncWriteBuffer> PrepareWriteData(unique_ptr<AsyncWriteBuffer> buffer);
 	uint32_t WriteData(unique_ptr<AsyncWriteBuffer> buffer);
 
@@ -319,10 +323,6 @@ public:
 
 	void BufferBloomFilter(idx_t col_idx, unique_ptr<ParquetBloomFilter> bloom_filter);
 	void BufferPageIndex(idx_t col_idx, ParquetPageIndexEntry page_index);
-	//! The arena that backs the Thrift metadata of the file, including the page indexes
-	ArenaAllocator &GetMetadataArena() {
-		return metadata_arena;
-	}
 	void SetWrittenStatistics(CopyFunctionFileStatistics &written_stats);
 	void FlushColumnStats(idx_t col_idx, duckdb_parquet::ColumnChunk &chunk,
 	                      optional_ptr<ColumnWriterStatistics> writer_stats);
@@ -331,14 +331,34 @@ public:
 	void InitializeSchemaElements();
 
 private:
-	void GatherWrittenStatistics();
+	template <class WRITE>
+	void WriteBatch(WRITE &&write) {
+		batch = make_uniq<CopyFileWriter::Batch>(*file);
+		try {
+			write();
+			batch->Finish();
+		} catch (...) {
+			batch.reset();
+			throw;
+		}
+		batch.reset();
+	}
+	template <class T>
+	ArenaSpan<T> KeepList(const vector<T> &values) {
+		return ArenaSpan<T>::Copy(*arena, values);
+	}
+	unique_ptr<AsyncWriteBuffer> PrepareWriteBytes(string bytes);
+	unique_ptr<AsyncWriteBuffer> PrepareEncrypted(const_data_ptr_t data, idx_t size);
+	void GatherWrittenStatistics(CopyFunctionFileStatistics &written_stats);
 	void FlushBloomFilters();
+	void WritePageIndexes();
+	void WriteFooter();
 	void InitializeColumnOrders(idx_t unique_columns);
 	void InitializeStatsUnifiers();
 	void InitializeSchemaFromPreparedRowGroup(const PreparedRowGroup &prepared);
 	void InitializeColumnWriters();
 	idx_t InitializeColumnWriterSchemaIndices();
-	PreparedParquetLayout ExportPreparedLayout(ArenaAllocator &arena) const;
+	PreparedParquetLayout ExportPreparedLayout() const;
 
 	void VerifyPreparedRowGroup(const PreparedRowGroup &prepared) const;
 #ifdef DEBUG
@@ -350,12 +370,16 @@ private:
 	ParquetWriterOptions options;
 	shared_ptr<EncryptionUtil> encryption_util;
 
-	unique_ptr<AsyncFileWriter> writer;
-	std::shared_ptr<duckdb_apache::thrift::protocol::TProtocol> protocol;
-	//! Backs the Thrift metadata of the file - must outlive it
-	ArenaAllocator metadata_arena;
+	unique_ptr<CopyFileWriter> file;
+	unique_ptr<CopyFileWriter::Batch> batch;
+	shared_ptr<ArenaAllocator> arena;
+	vector<shared_ptr<ArenaAllocator>> flushed_arenas;
 	duckdb_parquet::FileMetaData file_meta_data;
+	vector<duckdb_parquet::SchemaElement> schema;
+	vector<duckdb_parquet::RowGroup> row_groups;
+	vector<duckdb_parquet::KeyValue> key_values;
 	mutex lock;
+	unique_ptr<BlockCompressorPool> compressors;
 
 	vector<unique_ptr<ColumnWriter>> column_writers;
 
@@ -364,7 +388,6 @@ private:
 	shared_ptr<ParquetBloomFilterMemory> bloom_filter_fallback_memory;
 	vector<ParquetPageIndexEntry> page_indexes;
 
-	optional_ptr<CopyFunctionFileStatistics> written_stats;
 	unique_ptr<ParquetStatsAccumulator> stats_accumulator;
 };
 

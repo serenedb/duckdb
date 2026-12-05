@@ -249,8 +249,8 @@ bool Time::TryConvertTime(const char *buf, idx_t len, idx_t &pos, dtime_t &resul
 			timestamp_t timestamp;
 			bool has_offset;
 			string_t zone(nullptr, 0);
-			if (Timestamp::TryConvertTimestampTZ(buf, len, timestamp, false, has_offset, zone, nanos, false, &result) ==
-			    TimestampCastResult::SUCCESS) {
+			if (Timestamp::TryConvertTimestampTZ(buf, len, timestamp, false, has_offset, zone, nanos, false, nullptr,
+			                                     &result) == TimestampCastResult::SUCCESS) {
 				const auto zone_check = TimeZoneNames::Check();
 				return timestamp.IsFinite() && (zone.GetSize() == 0 || !zone_check ||
 				                                zone_check(std::string_view(zone.GetData(), zone.GetSize())));
@@ -285,7 +285,7 @@ bool Time::TryConvertTimeTZ(const char *buf, idx_t len, idx_t &pos, dtime_tz_t &
 			timestamp_t instant;
 			string_t zone(nullptr, 0);
 			dtime_t time_of_day;
-			if (Timestamp::TryConvertTimestampTZ(buf, len, local, false, has_offset, zone, nanos, false,
+			if (Timestamp::TryConvertTimestampTZ(buf, len, local, false, has_offset, zone, nanos, false, nullptr,
 			                                     &time_of_day) == TimestampCastResult::SUCCESS &&
 			    Timestamp::TryConvertTimestamp(buf, len, instant, true, nanos) == TimestampCastResult::SUCCESS) {
 				if (!local.IsFinite()) {
@@ -351,10 +351,7 @@ string Time::ToString(dtime_t time) {
 	return string(buffer, TimeToStringCast::Write(time, buffer));
 }
 
-idx_t Time::WriteUTCOffset(int32_t offset_secs, bool seconds, char *data) {
-	if (!seconds) {
-		offset_secs -= offset_secs % Interval::SECS_PER_MINUTE;
-	}
+idx_t Time::WriteUTCOffset(int32_t offset_secs, char *data) {
 	const bool negative = offset_secs < 0;
 	const int32_t magnitude = negative ? -offset_secs : offset_secs;
 	const int32_t minutes = magnitude % Interval::SECS_PER_HOUR / Interval::SECS_PER_MINUTE;
@@ -380,7 +377,7 @@ string Time::ToUTCOffset(int hour_offset, int minute_offset, int second_offset) 
 	char buffer[UTC_OFFSET_MAX_LENGTH];
 	const auto offset_secs =
 	    (hour_offset * Interval::MINS_PER_HOUR + minute_offset) * Interval::SECS_PER_MINUTE + second_offset;
-	return string(buffer, WriteUTCOffset(offset_secs, true, buffer));
+	return string(buffer, WriteUTCOffset(offset_secs, buffer));
 }
 
 dtime_t Time::FromTime(int32_t hour, int32_t minute, int32_t second, int32_t microseconds) {
@@ -402,7 +399,7 @@ int64_t Time::ToNanoTime(int32_t hour, int32_t minute, int32_t second, int32_t n
 }
 
 void Time::ThrowOutsideDay(const char *source, int64_t value) {
-	throw InvalidInputException("%s time %lld is outside of a day", source, value);
+	throw InvalidInputException("Invalid TIME value %lld in %s - TIME values must be within a day", value, source);
 }
 
 bool Time::IsValidTime(int32_t hour, int32_t minute, int32_t second, int32_t microseconds) {

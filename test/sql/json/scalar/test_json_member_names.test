@@ -1,0 +1,28 @@
+# name: test/sql/json/scalar/test_json_member_names.test
+# description: Names after a dot and constant subscripts are the names of members, never paths
+# group: [scalar]
+
+require json
+
+statement ok
+CREATE TABLE docs AS SELECT '{"a": 1, "$x": 2, "/y": 3, "q\"b\\s": 4, "x": 5, "y": 6, "0": 7}'::JSON AS j;
+
+query IIIIII
+SELECT j.a, j."$x", j."/y", j."q""b\s", j."0", j."$.a" FROM docs;
+----
+1	2	3	4	7	NULL
+
+query IIIIII
+SELECT j['a'], j['$x'], j['/y'], j['q"b\s'], j['0'], j['$.a'] FROM docs;
+----
+1	2	3	4	7	NULL
+
+query IIIII
+SELECT j."1", j['1'], j[1], j[-1], j[1.4] FROM (SELECT '[7,8]'::JSON AS j);
+----
+NULL	8	8	8	8
+
+query II
+SELECT j[NULL::INTEGER], j[NULL::VARCHAR] FROM (SELECT '[7,8]'::JSON AS j);
+----
+NULL	NULL

@@ -216,6 +216,8 @@ public:
 		GetFileSystem().RegisterSubSystem(std::move(sub_fs));
 	}
 	void RegisterCompressionFilesystem(unique_ptr<CompressedFileSystem> fs);
+	DUCKDB_API optional_ptr<CompressedFileSystem> GetCompressedFileSystem(const FileCompressionType &compression,
+	                                                                      const string &path, bool for_writing);
 	void UnregisterSubSystem(const string &name) {
 		GetFileSystem().UnregisterSubSystem(name);
 	}

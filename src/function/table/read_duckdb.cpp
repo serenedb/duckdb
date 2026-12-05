@@ -108,7 +108,8 @@ public:
 	bool TryInitializeScan(ClientContext &context, GlobalTableFunctionState &gstate,
 	                       LocalTableFunctionState &lstate) override;
 	AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &global_state,
-	                 LocalTableFunctionState &local_state, DataChunk &chunk) override;
+	                 LocalTableFunctionState &local_state, DataChunk &chunk,
+	                 optional_ptr<const InterruptState> interrupt_state) override;
 	void Lookup(ClientContext &context, GlobalTableFunctionState &global_state, LocalTableFunctionState &local_state,
 	            std::span<const int64_t> rows, std::span<idx_t> survivors, DataChunk &chunk) override;
 	shared_ptr<BaseUnionData> GetUnionData(idx_t file_idx) override;
@@ -484,7 +485,8 @@ void DuckDBReader::ScanConvertedColumns(ClientContext &context, TableFunctionInp
 }
 
 AsyncResult DuckDBReader::Scan(ClientContext &context, GlobalTableFunctionState &gstate_p,
-                               LocalTableFunctionState &lstate_p, DataChunk &chunk) {
+                               LocalTableFunctionState &lstate_p, DataChunk &chunk,
+                               optional_ptr<const InterruptState>) {
 	auto &lstate = lstate_p.Cast<DuckDBReadLocalState>();
 	TableFunctionInput input(bind_data.get(), lstate.local_state, global_state);
 
@@ -521,7 +523,7 @@ void DuckDBReader::Lookup(ClientContext &context, GlobalTableFunctionState &, Lo
 		AssignSharedPointer(lstate.attached_database, db_wrapper);
 		lstate.lookup = make_uniq<DuckDBLookupCursor>(context, table_entry, column_indexes);
 	}
-	chunk.SetCardinality(lstate.lookup->Lookup(context, table_entry, filters.get(), rows, survivors, chunk));
+	chunk.SetChildCardinality(lstate.lookup->Lookup(context, table_entry, filters.get(), rows, survivors, chunk));
 }
 
 void DuckDBReader::FinishFile(ClientContext &context, GlobalTableFunctionState &gstate) {

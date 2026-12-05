@@ -1,0 +1,72 @@
+# name: test/sql/copy/parquet/page_index/page_index_write_wide_decimal.test
+# description: The page index and the column chunk statistics of decimals with more than 38 digits
+# group: [page_index]
+
+require parquet
+
+statement ok
+CREATE TABLE data AS
+	SELECT range AS id,
+	       ((range - 5000)::VARCHAR || repeat('0', 40))::DECIMAL(50,2) AS up,
+	       ((5000 - range)::VARCHAR || repeat('0', 40))::DECIMAL(50,2) AS down,
+	       (((range * 7919) % 10007 - 5000)::VARCHAR || repeat('0', 40))::DECIMAL(50,2) AS mixed,
+	       CASE WHEN range % 3 = 0 THEN NULL ELSE (range::VARCHAR || repeat('0', 40))::DECIMAL(50,2) END AS gaps
+	FROM range(10000);
+
+statement ok
+COPY data TO '{TEST_DIR}/wide_decimal_indexed.parquet' (ROW_GROUP_SIZE 10000, DATA_PAGE_SIZE_LIMIT 4096, WRITE_PAGE_INDEX true);
+
+statement ok
+COPY data TO '{TEST_DIR}/wide_decimal_plain.parquet' (ROW_GROUP_SIZE 10000, DATA_PAGE_SIZE_LIMIT 4096);
+
+query III
+SELECT path_in_schema, count(*) > 10, any_value(boundary_order)
+FROM parquet_page_index('{TEST_DIR}/wide_decimal_indexed.parquet')
+WHERE path_in_schema <> 'id'
+GROUP BY path_in_schema
+ORDER BY path_in_schema
+----
+down	true	DESCENDING
+gaps	true	ASCENDING
+mixed	true	UNORDERED
+up	true	ASCENDING
+
+foreach col up down mixed gaps
+
+query I
+SELECT count(*)
+FROM parquet_page_index('{TEST_DIR}/wide_decimal_indexed.parquet') p
+JOIN LATERAL (
+	SELECT min({col}) AS mn, max({col}) AS mx FROM data
+	WHERE id BETWEEN p.first_row_index AND p.first_row_index + p.num_rows - 1
+) r ON true
+WHERE p.path_in_schema = '{col}' AND (p.min_value IS DISTINCT FROM r.mn::VARCHAR OR p.max_value IS DISTINCT FROM r.mx::VARCHAR)
+----
+0
+
+query II
+SELECT stats_min_value = (SELECT min({col})::VARCHAR FROM data), stats_max_value = (SELECT max({col})::VARCHAR FROM data)
+FROM parquet_metadata('{TEST_DIR}/wide_decimal_indexed.parquet')
+WHERE path_in_schema = '{col}'
+----
+true	true
+
+query I
+SELECT count(*)
+FROM (SELECT id FROM '{TEST_DIR}/wide_decimal_indexed.parquet' WHERE {col} = (SELECT {col} FROM data WHERE id = 7777)) found
+----
+1
+
+endloop
+
+query I
+SELECT count(*)
+FROM (
+	SELECT path_in_schema, stats_min_value, stats_max_value, stats_null_count
+	FROM parquet_metadata('{TEST_DIR}/wide_decimal_plain.parquet')
+	EXCEPT ALL
+	SELECT path_in_schema, stats_min_value, stats_max_value, stats_null_count
+	FROM parquet_metadata('{TEST_DIR}/wide_decimal_indexed.parquet')
+)
+----
+0

@@ -1,286 +1,201 @@
-#include "duckdb/common/assert.hpp"
-#include "duckdb/common/enum_util.hpp"
-#include "duckdb/common/helper.hpp"
-#include "duckdb/common/optional.hpp"
-#include "duckdb/common/optional_ptr.hpp"
-#include "duckdb/common/types.hpp"
-#include "duckdb/common/unique_ptr.hpp"
-#include "duckdb/common/vector.hpp"
-#include "duckdb/function/function_set.hpp"
-#include "duckdb/function/scalar_function.hpp"
 #include "json_common.hpp"
-#include "json_executors.hpp"
 #include "json_functions.hpp"
-#include "yyjson.hpp"
+
+#include <absl/container/flat_hash_map.h>
 
 namespace duckdb {
 
 namespace {
 
-//===--------------------------------------------------------------------===//
-// Structure nodes
-//===--------------------------------------------------------------------===//
-//! A structure node represents a subtree of the output schema.
-struct StructureNode {
-	explicit StructureNode(yyjson_mut_val &value_p) : value(value_p) {
-	}
-
+class StructureTree {
 public:
-	bool MergeType(LogicalTypeId type_p, yyjson_mut_doc *doc);
-
-public:
-	//! The inferred schema for the subtree associated with this structure node.
-	reference<yyjson_mut_val> value;
-	//! Merged input type; INVALID before discovery, ignored once incompatible.
-	LogicalTypeId type = LogicalTypeId::INVALID;
-	//! Conflicting types at this schema position forced the output to "JSON".
-	bool incompatible = false;
-
-	//! Shared schema node for all array elements.
-	optional_ptr<StructureNode> array_child;
-	//! Schema nodes for object fields, indexed by key.
-	json_key_map_t<reference<StructureNode>> key_map;
+	void Extract(const JSONNode &document);
+	void Write(JSONStringWriter &writer) const;
 
 private:
-	void SetType(LogicalTypeId type_p);
-	void MarkIncompatible(yyjson_mut_doc *doc);
-};
+	static constexpr idx_t NONE = DConstants::INVALID_INDEX;
+	static constexpr idx_t MAX_COMPARED_FIELDS = 16;
 
-bool StructureNode::MergeType(LogicalTypeId type_p, yyjson_mut_doc *doc) {
-	D_ASSERT(type_p != LogicalTypeId::INVALID);
-	if (incompatible) {
-		return false;
-	}
-	if (type == LogicalTypeId::INVALID || type == LogicalTypeId::SQLNULL) {
-		SetType(type_p);
-		return true;
-	}
-	if (type_p == LogicalTypeId::SQLNULL || type == type_p) {
-		return true;
-	}
-	if (LogicalType::IsNumeric(type) && LogicalType::IsNumeric(type_p)) {
-		SetType(LogicalType::DefaultForceMaxLogicalType(LogicalType(type), LogicalType(type_p)).id());
-		return true;
-	}
-	MarkIncompatible(doc);
-	return false;
-}
-
-void StructureNode::SetType(LogicalTypeId type_p) {
-	D_ASSERT(!incompatible && type_p != LogicalTypeId::INVALID);
-	if (type == type_p) {
-		return;
-	}
-	type = type_p;
-	if (type == LogicalTypeId::LIST) {
-		yyjson_mut_set_arr(&value.get());
-	} else {
-		const auto type_name = type == LogicalTypeId::STRUCT ? LogicalType::JSON_TYPE_NAME : EnumUtil::ToChars(type);
-		yyjson_mut_set_str(&value.get(), type_name);
-	}
-}
-
-void StructureNode::MarkIncompatible(yyjson_mut_doc *doc) {
-	optional_ptr<yyjson_mut_val> fallback = yyjson_mut_str(doc, LogicalType::JSON_TYPE_NAME);
-	if (!fallback) {
-		throw OutOfMemoryException("Failed to allocate JSON structure value");
-	}
-	incompatible = true;
-	array_child = nullptr;
-	key_map.clear();
-	// Replace the payload while preserving the link to the next sibling.
-	value.get().tag = fallback->tag;
-	value.get().uni = fallback->uni;
-}
-
-//===--------------------------------------------------------------------===//
-// Node creation and lookup
-//===--------------------------------------------------------------------===//
-using NodeStorage = vector<unique_ptr<StructureNode>>;
-
-StructureNode &CreateStructureNode(NodeStorage &nodes, yyjson_mut_doc *doc) {
-	optional_ptr<yyjson_mut_val> value = yyjson_mut_str(doc, JSONCommon::TYPE_STRING_NULL);
-	if (!value) {
-		throw OutOfMemoryException("Failed to allocate JSON structure value");
-	}
-	nodes.push_back(make_uniq<StructureNode>(*value));
-	return *nodes.back();
-}
-
-StructureNode &GetOrCreateArrayChild(NodeStorage &nodes, StructureNode &node, yyjson_mut_doc *doc) {
-	D_ASSERT(node.type == LogicalTypeId::LIST && !node.incompatible);
-	// All array elements contribute to one shared schema node.
-	if (!node.array_child) {
-		node.array_child = CreateStructureNode(nodes, doc);
-		yyjson_mut_arr_append(&node.value.get(), &node.array_child->value.get());
-	}
-	return *node.array_child;
-}
-
-StructureNode &GetOrCreateObjectChild(NodeStorage &nodes, StructureNode &node, yyjson_val &key, yyjson_mut_doc *doc) {
-	D_ASSERT(node.type == LogicalTypeId::STRUCT && !node.incompatible);
-	const JSONKey lookup_key {unsafe_yyjson_get_str(&key), unsafe_yyjson_get_len(&key)};
-	const auto entry = node.key_map.find(lookup_key);
-	if (entry != node.key_map.end()) {
-		return entry->second.get();
-	}
-
-	optional_ptr<yyjson_mut_val> output_key = yyjson_mut_strncpy(doc, lookup_key.ptr, lookup_key.len);
-	if (!output_key) {
-		throw OutOfMemoryException("Failed to allocate JSON structure key");
-	}
-	auto &child = CreateStructureNode(nodes, doc);
-	// Empty objects keep the JSON fallback until their first field.
-	if (node.key_map.empty()) {
-		yyjson_mut_set_obj(&node.value.get());
-	}
-	yyjson_mut_obj_add(&node.value.get(), output_key.get(), &child.value.get());
-	const JSONKey persistent_key {yyjson_mut_get_str(output_key.get()), lookup_key.len};
-	node.key_map.emplace(persistent_key, child);
-	return child;
-}
-
-//===--------------------------------------------------------------------===//
-// Traversal
-//===--------------------------------------------------------------------===//
-//! Each frame tracks one input value; multiple frames can reuse the same structure node.
-struct Frame {
-	Frame(optional_ptr<yyjson_val> val_p, StructureNode &node_p) : val(val_p), node(node_p) {
-	}
-	//! The input JSON value being processed.
-	optional_ptr<yyjson_val> val;
-	//! The schema node to which this input value contributes.
-	reference<StructureNode> node;
-	//! Once initialized, the input value's container type determines the active iterator.
-	union {
-		yyjson_arr_iter arr_it;
-		yyjson_obj_iter obj_it;
+	struct Node {
+		std::string_view key;
+		idx_t parent = NONE;
+		LogicalTypeId type = LogicalTypeId::INVALID;
+		bool incompatible = false;
+		idx_t children = 0;
+		idx_t first_child = NONE;
+		idx_t last_child = NONE;
+		idx_t next = NONE;
 	};
-	bool initialized = false;
+
+	struct Frame {
+		const JSONNode *item;
+		uint32_t remaining;
+		idx_t node;
+		idx_t child;
+	};
+
+	void Merge(idx_t id, const JSONNode &value);
+	idx_t GetOrAddField(idx_t parent, std::string_view key, idx_t expected);
+	idx_t AddChild(idx_t parent, std::string_view key);
+	static const char *TypeName(const Node &node);
+
+	vector<Node> nodes;
+	vector<Frame> frames;
+	absl::flat_hash_map<std::pair<idx_t, std::string_view>, idx_t> wide_fields;
 };
 
-optional<Frame> HandleArrayFrame(NodeStorage &nodes, Frame &frame, yyjson_mut_doc *doc) {
-	D_ASSERT(yyjson_is_arr(frame.val.get()));
-	auto &node = frame.node.get();
-	if (node.incompatible) {
-		return nullopt;
-	}
-
-	if (!frame.initialized) {
-		if (!node.MergeType(LogicalTypeId::LIST, doc)) {
-			return nullopt;
-		}
-
-		frame.arr_it = yyjson_arr_iter_with(frame.val.get());
-		frame.initialized = true;
-	}
-	auto &child = GetOrCreateArrayChild(nodes, node, doc);
-	if (child.incompatible) {
-		return nullopt;
-	}
-
-	// Process scalar values without creating child frames.
-	while (optional_ptr<yyjson_val> next = yyjson_arr_iter_next(&frame.arr_it)) {
-		if (yyjson_is_ctn(next.get())) {
-			return Frame(next, child);
-		}
-		if (!child.MergeType(JSONCommon::ValTypeToLogicalTypeId(next.get()), doc)) {
-			return nullopt;
-		}
-	}
-	return nullopt;
-}
-
-optional<Frame> HandleObjectFrame(NodeStorage &nodes, Frame &frame, yyjson_mut_doc *doc) {
-	D_ASSERT(yyjson_is_obj(frame.val.get()));
-	auto &node = frame.node.get();
-	if (node.incompatible) {
-		return nullopt;
-	}
-
-	if (!frame.initialized) {
-		if (!node.MergeType(LogicalTypeId::STRUCT, doc)) {
-			return nullopt;
-		}
-
-		frame.obj_it = yyjson_obj_iter_with(frame.val.get());
-		frame.initialized = true;
-	}
-
-	// Process scalar values without creating child frames.
-	while (optional_ptr<yyjson_val> key = yyjson_obj_iter_next(&frame.obj_it)) {
-		auto &child = GetOrCreateObjectChild(nodes, node, *key, doc);
-		if (child.incompatible) {
+void StructureTree::Extract(const JSONNode &document) {
+	nodes.clear();
+	wide_fields.clear();
+	nodes.emplace_back();
+	Merge(0, document);
+	while (!frames.empty()) {
+		auto &frame = frames.back();
+		const bool object = nodes[frame.node].type == LogicalTypeId::STRUCT;
+		if (frame.remaining == 0 || (!object && nodes[frame.child].incompatible)) {
+			frames.pop_back();
 			continue;
 		}
-		const auto val = yyjson_obj_iter_get_val(key.get());
-		if (yyjson_is_ctn(val)) {
-			return Frame(val, child);
+		frame.remaining--;
+		auto value = frame.item;
+		if (object) {
+			const auto expected = frame.child == NONE ? nodes[frame.node].first_child : nodes[frame.child].next;
+			frame.child = GetOrAddField(frame.node, value->GetString(), expected);
+			value++;
 		}
-		child.MergeType(JSONCommon::ValTypeToLogicalTypeId(val), doc);
+		frame.item = value->Next();
+		Merge(frame.child, *value);
 	}
-	return nullopt;
 }
 
-void HandleValueFrame(Frame &frame, yyjson_mut_doc *doc) {
-	const auto val = frame.val.get();
-	D_ASSERT(!yyjson_is_arr(val) && !yyjson_is_obj(val));
-	frame.node.get().MergeType(JSONCommon::ValTypeToLogicalTypeId(val), doc);
+void StructureTree::Merge(idx_t id, const JSONNode &value) {
+	auto &node = nodes[id];
+	if (node.incompatible) {
+		return;
+	}
+	const auto type = JSONCommon::ValTypeToLogicalTypeId(value);
+	if (node.type == LogicalTypeId::INVALID || node.type == LogicalTypeId::SQLNULL) {
+		node.type = type;
+	} else if (type != LogicalTypeId::SQLNULL && type != node.type) {
+		if (!JSONCommon::IsNumeric(type) || !JSONCommon::IsNumeric(node.type)) {
+			node.incompatible = true;
+			return;
+		}
+		node.type = JSONCommon::MaxNumericType(type, node.type);
+	}
+	if (!value.IsContainer()) {
+		return;
+	}
+	const bool array = type == LogicalTypeId::LIST;
+	const auto element = !array ? NONE : node.first_child == NONE ? AddChild(id, std::string_view()) : node.first_child;
+	if (value.size != 0) {
+		frames.push_back(Frame {value.First(), value.size, id, element});
+	}
 }
 
-yyjson_mut_val *ExtractStructure(yyjson_val *val, yyjson_mut_doc *doc) {
-	NodeStorage nodes;
-	vector<Frame> stack;
-	stack.reserve(64);
+idx_t StructureTree::GetOrAddField(idx_t parent, std::string_view key, idx_t expected) {
+	if (expected != NONE && nodes[expected].key == key) {
+		return expected;
+	}
+	if (nodes[parent].children > MAX_COMPARED_FIELDS) {
+		const auto entry = wide_fields.find(std::make_pair(parent, key));
+		return entry == wide_fields.end() ? AddChild(parent, key) : entry->second;
+	}
+	for (auto child = nodes[parent].first_child; child != NONE; child = nodes[child].next) {
+		if (nodes[child].key == key) {
+			return child;
+		}
+	}
+	return AddChild(parent, key);
+}
 
-	auto &root = CreateStructureNode(nodes, doc);
-	stack.emplace_back(val, root);
+idx_t StructureTree::AddChild(idx_t parent, std::string_view key) {
+	const idx_t id = nodes.size();
+	nodes.emplace_back();
+	nodes[id].key = key;
+	nodes[id].parent = parent;
+	auto &node = nodes[parent];
+	if (node.first_child == NONE) {
+		node.first_child = id;
+	} else {
+		nodes[node.last_child].next = id;
+	}
+	node.last_child = id;
+	node.children++;
+	if (node.children > MAX_COMPARED_FIELDS) {
+		const bool all = node.children == MAX_COMPARED_FIELDS + 1;
+		for (auto child = all ? node.first_child : id; child != NONE; child = nodes[child].next) {
+			wide_fields.emplace(std::make_pair(parent, nodes[child].key), child);
+		}
+	}
+	return id;
+}
 
-	while (!stack.empty()) {
-		auto &frame = stack.back();
+const char *StructureTree::TypeName(const Node &node) {
+	if (node.incompatible) {
+		return LogicalType::JSON_TYPE_NAME;
+	}
+	switch (node.type) {
+	case LogicalTypeId::INVALID:
+	case LogicalTypeId::SQLNULL:
+		return JSONCommon::TYPE_STRING_NULL;
+	case LogicalTypeId::STRUCT:
+		return LogicalType::JSON_TYPE_NAME;
+	case LogicalTypeId::BOOLEAN:
+		return JSONCommon::TYPE_STRING_BOOLEAN;
+	case LogicalTypeId::BIGINT:
+		return JSONCommon::TYPE_STRING_BIGINT;
+	case LogicalTypeId::UBIGINT:
+		return JSONCommon::TYPE_STRING_UBIGINT;
+	case LogicalTypeId::HUGEINT:
+		return JSONCommon::TYPE_STRING_HUGEINT;
+	case LogicalTypeId::DOUBLE:
+		return JSONCommon::TYPE_STRING_DOUBLE;
+	case LogicalTypeId::VARCHAR:
+		return JSONCommon::TYPE_STRING_VARCHAR;
+	default:
+		throw InternalException("Unexpected type in json_structure");
+	}
+}
 
-		switch (yyjson_get_tag(frame.val.get())) {
-		case YYJSON_TYPE_ARR | YYJSON_SUBTYPE_NONE: {
-			auto child = HandleArrayFrame(nodes, frame, doc);
-			if (child) {
-				stack.push_back(*child);
+void StructureTree::Write(JSONStringWriter &writer) const {
+	idx_t id = 0;
+	while (true) {
+		const auto &node = nodes[id];
+		if (!node.incompatible && node.first_child != NONE) {
+			id = node.first_child;
+			if (node.type == LogicalTypeId::LIST) {
+				writer.StartArray();
 			} else {
-				stack.pop_back();
+				writer.StartObject();
+				writer.Key(nodes[id].key);
 			}
-			break;
+			continue;
 		}
-		case YYJSON_TYPE_OBJ | YYJSON_SUBTYPE_NONE: {
-			auto child = HandleObjectFrame(nodes, frame, doc);
-			if (child) {
-				stack.push_back(*child);
+		writer.String(TypeName(node));
+		while (nodes[id].next == NONE) {
+			id = nodes[id].parent;
+			if (id == NONE) {
+				return;
+			}
+			if (nodes[id].type == LogicalTypeId::LIST) {
+				writer.EndArray();
 			} else {
-				stack.pop_back();
+				writer.EndObject();
 			}
-			break;
 		}
-		default: {
-			HandleValueFrame(frame, doc);
-			stack.pop_back();
-			break;
-		}
-		}
+		id = nodes[id].next;
+		writer.Key(nodes[id].key);
 	}
-	return &root.value.get();
-}
-
-//===--------------------------------------------------------------------===//
-// SQL function
-//===--------------------------------------------------------------------===//
-optional<string_t> JSONStructureFunction(yyjson_val *val, yyjson_alc *alc, Vector &) {
-	optional_ptr<yyjson_mut_doc> doc = yyjson_mut_doc_new(alc);
-	if (!doc) {
-		throw OutOfMemoryException("Failed to allocate JSON structure document");
-	}
-	return JSONCommon::WriteVal<yyjson_mut_val>(ExtractStructure(val, doc.get()), alc);
 }
 
 void StructureFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::UnaryExecute<string_t>(args, state, result, JSONStructureFunction);
+	auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
+	StructureTree tree;
+	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](string_t input) {
+		tree.Extract(JSONCommon::ReadBorrowedDocument(lstate.parser, input));
+		return JSONCommon::WriteTo(result, 0, lstate.writer, [&]() { tree.Write(lstate.writer); });
+	});
 }
 
 ScalarFunction GetStructureFunctionInternal(const LogicalType &input_type) {

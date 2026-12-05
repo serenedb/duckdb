@@ -1,0 +1,80 @@
+# name: test/sql/formats/bytes_scanned.test
+# description: query.total_bytes_scanned counts what a scan of an Arrow, Avro or Markdown file reads for its rows
+# group: [formats]
+
+require arrow
+
+require avro
+
+require json
+
+require markdown
+
+statement ok
+COPY (SELECT i, i * 2 AS j, 'value ' || i AS s FROM range(100000) t(i)) TO '{TEST_DIR}/scanned.arrow' (FORMAT arrow, ROW_GROUP_SIZE 50000);
+
+statement ok
+COPY (SELECT i, i * 2 AS j, 'value ' || i AS s FROM range(100000) t(i)) TO '{TEST_DIR}/scanned.arrows' (FORMAT arrows, ROW_GROUP_SIZE 50000);
+
+statement ok
+COPY (SELECT i, i * 2 AS j, 'value ' || i AS s FROM range(100000) t(i)) TO '{TEST_DIR}/scanned.avro' (FORMAT avro);
+
+statement ok
+CREATE TABLE sizes AS SELECT parse_filename(filename) AS file, size FROM read_blob('{TEST_DIR}/scanned.*');
+
+statement ok
+SET tracked_metrics = ['query.total_bytes_scanned'];
+
+foreach file scanned.arrow scanned.arrows scanned.avro
+
+statement ok
+SET enable_profiling = 'json';
+
+statement ok
+SET profiling_output = '{TEST_DIR}/{file}.whole.json';
+
+statement ok
+SELECT sum(i), sum(j), max(s) FROM '{TEST_DIR}/{file}';
+
+statement ok
+SET profiling_output = '{TEST_DIR}/{file}.one.json';
+
+statement ok
+SELECT sum(i) FROM '{TEST_DIR}/{file}';
+
+statement ok
+PRAGMA disable_profiling;
+
+query II
+SELECT whole BETWEEN size * 0.9 AND size, CASE WHEN file = 'scanned.avro' THEN one = size ELSE one BETWEEN size * 0.2 AND size * 0.5 END
+FROM (SELECT query.total_bytes_scanned AS whole FROM '{TEST_DIR}/{file}.whole.json'),
+     (SELECT query.total_bytes_scanned AS one FROM '{TEST_DIR}/{file}.one.json'),
+     (SELECT file, size FROM sizes WHERE file = '{file}');
+----
+true	true
+
+endloop
+
+statement ok
+COPY (SELECT 1 AS level, 'Title ' || i AS title, repeat('text ', 20) AS content FROM range(10000) t(i)) TO '{TEST_DIR}/sections.md' (FORMAT markdown, markdown_mode 'document');
+
+foreach function read_markdown read_markdown_sections read_markdown_blocks
+
+statement ok
+SET enable_profiling = 'json';
+
+statement ok
+SET profiling_output = '{TEST_DIR}/{function}.json';
+
+statement ok
+SELECT count(*), max(content) FROM {function}('{TEST_DIR}/sections.md');
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT query.total_bytes_scanned = (SELECT size FROM read_blob('{TEST_DIR}/sections.md')) FROM '{TEST_DIR}/{function}.json';
+----
+true
+
+endloop

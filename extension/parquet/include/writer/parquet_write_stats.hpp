@@ -10,6 +10,7 @@
 
 #include "column_writer.hpp"
 #include "parquet_geometry.hpp"
+#include "utf8proc_wrapper.hpp"
 
 namespace duckdb {
 
@@ -30,7 +31,7 @@ public:
 
 	virtual bool HasGeoStats();
 	virtual optional_ptr<GeometryStatsData> GetGeoStats();
-	virtual void WriteGeoStats(duckdb_parquet::GeospatialStatistics &stats);
+	virtual void WriteGeoStats(ArenaAllocator &arena, duckdb_parquet::GeospatialStatistics &stats);
 
 	//! Folds the statistics of another accumulator of the same type into this one (page statistics -> column chunk)
 	virtual void Merge(const ColumnWriterStatistics &other);
@@ -178,10 +179,6 @@ public:
 		has_stats = true;
 	}
 
-	static inline bool IsCharacter(char c) {
-		return (c & 0xc0) != 0x80;
-	}
-
 	string TruncateMin(string_t str, idx_t max_size) {
 		// truncate a string for the min value
 		// since 'AAA' < 'AAAA', we can just truncate the string
@@ -194,7 +191,7 @@ public:
 		// for varchar we need to truncate to a valid UTF8 string - so we need to truncate to the last valid UTF8 byte
 		auto str_data = str.GetData();
 		for (; max_size > 0; max_size--) {
-			if (IsCharacter(str_data[max_size])) {
+			if (!Utf8Proc::IsContinuation(str_data[max_size])) {
 				break;
 			}
 		}
@@ -459,7 +456,7 @@ public:
 		geo_stats.Merge(other.geo_stats, geometry_model);
 		has_stats = true;
 	}
-	void WriteGeoStats(duckdb_parquet::GeospatialStatistics &stats) override {
+	void WriteGeoStats(ArenaAllocator &arena, duckdb_parquet::GeospatialStatistics &stats) override {
 		const auto &types = geo_stats.types;
 		const auto &bbox = geo_stats.extent;
 
@@ -484,9 +481,7 @@ public:
 			}
 		}
 
-		stats.__isset.geospatial_types = true;
-		auto wkb_types = types.ToWKBList();
-		stats.geospatial_types.assign(wkb_types.begin(), wkb_types.end());
+		stats.__set_geospatial_types(ArenaSpan<int32_t>::Copy(arena, types.ToWKBList()));
 	}
 };
 
