@@ -107,6 +107,30 @@ select count(*) from (values (1), (10), (100), (1000), (10000)) t(a), range(a);
 ----
 11111
 
+query IIIII
+SELECT s, i, d, h, j FROM (VALUES ('a string longer than twelve bytes', 2, 1.5, 10::HUGEINT), (NULL, 1, NULL, NULL), ('short', 3, 2.5, 30::HUGEINT), ('another string longer than twelve', 0, 3.5, 40::HUGEINT)) t(s, i, d, h), range(i + 0 * (coalesce(length(s), 0) + coalesce(d, 0)::INTEGER + coalesce(h, 0)::INTEGER)) t2(j) ORDER BY i, j
+----
+NULL	1	NULL	NULL	0
+a string longer than twelve bytes	2	1.5	10	0
+a string longer than twelve bytes	2	1.5	10	1
+short	3	2.5	30	0
+short	3	2.5	30	1
+short	3	2.5	30	2
+
+query II
+SELECT s, j FROM (SELECT 'a constant string longer than twelve' AS s, 2 AS i) t, range(t.i + 0 * length(t.s)) t2(j) ORDER BY j
+----
+a constant string longer than twelve	0
+a constant string longer than twelve	1
+
+statement ok
+CREATE TABLE lateral_strings AS SELECT 'string number ' || x || ' is longer than twelve' AS s, x % 3 AS i FROM range(3000) r(x)
+
+query IIII
+SELECT count(*), count(DISTINCT s), sum(length(s)), sum(j) FROM (SELECT * FROM lateral_strings WHERE i > 0) t, range(t.i + 0 * length(t.s)) t2(j)
+----
+3000	2000	118893	1000
+
 require icu
 
 statement ok

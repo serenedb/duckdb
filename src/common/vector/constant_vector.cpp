@@ -1,5 +1,6 @@
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
+#include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
@@ -181,13 +182,30 @@ void ConstantVector::Reference(Vector &vector, count_t count, const Vector &sour
 		FlatVector::SetSize(vector, count);
 		break;
 	}
-	default:
-		// default behavior: get a value from the vector and reference it
-		// this is not that expensive for scalar types
-		auto value = source.GetValue(position);
-		vector.Reference(value, count);
-		D_ASSERT(vector.GetVectorType() == VectorType::CONSTANT_VECTOR);
+	default: {
+		UnifiedVectorFormat vdata;
+		source.ToUnifiedFormat(vdata);
+		auto index = vdata.sel->get_index(position);
+		if (!vdata.validity.RowIsValid(index)) {
+			SetNull(vector, count);
+			break;
+		}
+		auto &owner = source.GetVectorType() == VectorType::DICTIONARY_VECTOR
+		                  ? DictionaryVector::Child(source).GetBufferRef()
+		                  : source.GetBufferRef();
+		auto type_size = GetTypeIdSize(source_type.InternalType());
+		auto row = owner->GetData() + index * type_size;
+		buffer_ptr<VectorBuffer> result;
+		if (source_type.InternalType() == PhysicalType::VARCHAR) {
+			result = make_buffer<VectorStringBuffer>(row, count);
+		} else {
+			result = make_buffer<StandardVectorBuffer>(row, count, type_size);
+		}
+		result->SetVectorType(VectorType::CONSTANT_VECTOR);
+		result->AddAuxiliaryData(make_uniq<VectorBufferHolder>(owner));
+		vector.SetBuffer(std::move(result));
 		break;
+	}
 	}
 }
 
