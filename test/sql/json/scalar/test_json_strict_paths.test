@@ -39,6 +39,26 @@ SELECT json_extract('[1, 2, 3', '$[1]')
 ----
 Malformed JSON at byte 8 of input: unexpected end of data
 
+statement error
+SELECT s->'$.user' FROM (SELECT '{"user":{"id":3,"tags":[4,[5,tru]]}}' AS s)
+----
+Malformed JSON at byte 29 of input: invalid literal, expected 'true'
+
+query I
+SELECT s->'$.user' FROM (SELECT '{"user":{"id":3,"tags":[4, 5,],}}' AS s)
+----
+{"id":3,"tags":[4,5]}
+
+query I
+SELECT s->'$' FROM (SELECT '[1, {"a": [2, 3]}]' AS s)
+----
+[1,{"a":[2,3]}]
+
+query I
+SELECT json_extract(s, '$.user.tags') FROM (SELECT '{"user":{"id":3,"tags":[4, {"x": [5, 6]}]}, "z": [1,,2]}' AS s)
+----
+[4,{"x":[5,6]}]
+
 # the functions that read the whole document still reject it
 query I
 SELECT json_valid(s) FROM t

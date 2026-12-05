@@ -232,12 +232,10 @@ struct JSONTreeParserState {
 	explicit JSONTreeParserState(Allocator &allocator)
 	    : buffers(allocator), nodes(JSONStateAllocator<JSONNode>(allocator)), strings(allocator) {
 		parser.set_allocator(&buffers.callbacks);
-		value_parser.set_allocator(&buffers.callbacks);
 	}
 
 	JSONParserBuffers buffers;
 	ondemand::parser parser;
-	ondemand::parser value_parser;
 	AllocatedData input;
 	std::string_view utf8_replacement = "\xEF\xBF\xBD";
 	string cleaned;
@@ -1893,23 +1891,12 @@ struct JSONPathCapture {
 		}
 		}
 	}
-	simdjson::error_code ValidatedContainer(std::string_view raw, ondemand::document &document) {
-		auto &parser = validate->value_parser;
-		auto code = ReserveJSONParser(parser, raw.size());
-		if (!code) {
-			code = parser.iterate(raw.data(), raw.size(), raw.size() + JSONTreeParser::PADDING).get(document);
-		}
+	template <class VALUE>
+	simdjson::error_code ValidateContainer(VALUE &value) {
+		JSONCheckVisitor checker;
+		const auto code = value.visit(checker);
 		validate->buffers.ThrowIfFailed(code);
-		if (code) {
-			return code;
-		}
-		code = document.validate();
-		validate->buffers.ThrowIfFailed(code);
-		if (code) {
-			return code;
-		}
-		document.rewind();
-		return simdjson::SUCCESS;
+		return code;
 	}
 
 	ArenaAllocator &arena;
@@ -2040,15 +2027,14 @@ private:
 		if (!capture.validate) {
 			return CaptureContainer(value, type, result, valid);
 		}
-		std::string_view raw;
-		if (auto error = value.raw_json().get(raw)) {
+		if (auto error = capture.ValidateContainer(value)) {
 			return error;
 		}
-		ondemand::document checked;
-		if (auto error = capture.ValidatedContainer(raw, checked)) {
-			return error;
-		}
-		return CaptureContainer(checked, type, result, valid);
+		const auto trailing = capture.trailing;
+		capture.trailing = nullptr;
+		const auto error = CaptureContainer(value, type, result, valid);
+		capture.trailing = trailing;
+		return error;
 	}
 
 	template <class VALUE>
