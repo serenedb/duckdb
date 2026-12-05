@@ -126,6 +126,7 @@ static bool GetExpressionWidth(const Expression &expression,
                                const column_binding_map_t<unique_ptr<BaseStatistics>> &statistics_map,
                                idx_t &input_width, vector<ExpressionBindingWidth> &binding_widths) {
 	vector<pair<ColumnBinding, LogicalType>> bindings;
+	column_binding_set_t seen;
 	bool valid = true;
 	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
 	    expression, [&](const BoundColumnRefExpression &colref) {
@@ -133,12 +134,9 @@ static bool GetExpressionWidth(const Expression &expression,
 			    valid = false;
 			    return;
 		    }
-		    for (auto &entry : bindings) {
-			    if (entry.first == colref.Binding()) {
-				    return;
-			    }
+		    if (seen.insert(colref.Binding()).second) {
+			    bindings.emplace_back(colref.Binding(), colref.GetReturnType());
 		    }
-		    bindings.emplace_back(colref.Binding(), colref.GetReturnType());
 	    });
 	if (!valid || bindings.empty()) {
 		return false;
