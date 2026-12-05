@@ -243,44 +243,41 @@ string Bignum::EncodeBignum(const string_t &value, idx_t start_pos, idx_t end_po
 	auto int_value_char = value.GetData();
 	idx_t actual_size = end_pos - start_pos;
 
-	// we initialize result with space for our header
 	string result(BIGNUM_HEADER_SIZE, '0');
-	unsafe_vector<uint64_t> digits;
-
-	// The max number a uint64_t can represent is 18.446.744.073.709.551.615
-	// That has 20 digits
-	// In the worst case a remainder of a division will be 255, which is 3 digits
-	// Since the max value is 184, we need to take one more digit out
-	// Hence we end up with a max of 16 digits supported.
-	constexpr uint8_t max_digits = 16;
-	const idx_t number_of_digits = static_cast<idx_t>(std::ceil(static_cast<double>(actual_size) / max_digits));
-
-	// lets convert the string to a uint64_t vector
-	idx_t cur_end = end_pos;
-	for (idx_t i = 0; i < number_of_digits; i++) {
-		idx_t cur_start = static_cast<int64_t>(start_pos) > static_cast<int64_t>(cur_end - max_digits)
-		                      ? start_pos
-		                      : cur_end - max_digits;
-		std::string current_number(int_value_char + cur_start, cur_end - cur_start);
-		digits.push_back(std::stoull(current_number));
-		// move cur_end to more digits down the road
-		cur_end = cur_end - max_digits;
+	result.reserve(BIGNUM_HEADER_SIZE + actual_size / 2 + 1);
+	constexpr idx_t max_digits = 16;
+	constexpr uint64_t chunk_base = 10000000000000000ULL;
+	constexpr idx_t inline_chunks = 8;
+	const idx_t chunk_count = (actual_size + max_digits - 1) / max_digits;
+	uint64_t local[inline_chunks];
+	unsafe_vector<uint64_t> heap;
+	uint64_t *digits = local;
+	if (chunk_count > inline_chunks) {
+		heap.resize(chunk_count);
+		digits = heap.data();
 	}
 
-	// Now that we have our uint64_t vector, lets start our division process to figure out the new number and remainder
-	while (!digits.empty()) {
-		idx_t digit_idx = digits.size() - 1;
-		uint8_t remainder = 0;
-		idx_t digits_size = digits.size();
-		for (idx_t i = 0; i < digits_size; i++) {
-			digits[digit_idx] += static_cast<uint64_t>(remainder * pow(10, max_digits));
-			remainder = static_cast<uint8_t>(digits[digit_idx] % 256);
-			digits[digit_idx] /= 256;
-			if (digits[digit_idx] == 0 && digit_idx == digits.size() - 1) {
-				// we can cap this
-				digits.pop_back();
-			}
-			digit_idx--;
+	idx_t cur_end = end_pos;
+	for (idx_t i = 0; i < chunk_count; i++) {
+		const idx_t cur_start = cur_end - start_pos > max_digits ? cur_end - max_digits : start_pos;
+		uint64_t chunk = 0;
+		for (idx_t pos = cur_start; pos < cur_end; pos++) {
+			chunk = chunk * 10 + static_cast<uint64_t>(int_value_char[pos] - '0');
+		}
+		digits[i] = chunk;
+		cur_end = cur_start;
+	}
+
+	idx_t size = chunk_count;
+	while (size != 0) {
+		uint64_t remainder = 0;
+		for (idx_t digit_idx = size; digit_idx-- > 0;) {
+			const uint64_t current = digits[digit_idx] + remainder * chunk_base;
+			remainder = current % 256;
+			digits[digit_idx] = current / 256;
+		}
+		while (size != 0 && digits[size - 1] == 0) {
+			size--;
 		}
 		if (is_negative) {
 			result.push_back(static_cast<char>(~remainder));
@@ -386,13 +383,31 @@ string Bignum::BignumToVarchar(const bignum_t &blob) {
 	return decimal_string;
 }
 
-string Bignum::VarcharToBignum(const string_t &value) {
+bool Bignum::TryVarcharToBignum(const string_t &value, string &result) {
 	idx_t start_pos, end_pos;
 	bool is_negative, is_zero, should_round_up;
 	if (!VarcharFormatting(value, start_pos, end_pos, is_negative, is_zero, should_round_up)) {
+		return false;
+	}
+	result = EncodeVarcharBignum(value, start_pos, end_pos, is_negative, is_zero, should_round_up);
+	return true;
+}
+
+bool Bignum::TryVarcharToBignum(const string_t &value, Vector &result, string_t &out) {
+	string encoded;
+	if (!TryVarcharToBignum(value, encoded)) {
+		return false;
+	}
+	out = StringVector::AddStringOrBlob(result, encoded.data(), encoded.size());
+	return true;
+}
+
+string Bignum::VarcharToBignum(const string_t &value) {
+	string result;
+	if (!TryVarcharToBignum(value, result)) {
 		throw ConversionException("Could not convert string \'%s\' to Bignum", value.GetString());
 	}
-	return EncodeVarcharBignum(value, start_pos, end_pos, is_negative, is_zero, should_round_up);
+	return result;
 }
 
 bool Bignum::BignumToDouble(const bignum_t &blob, double &result, bool &strict) {

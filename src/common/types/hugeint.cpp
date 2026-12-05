@@ -4,6 +4,7 @@
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/hugeint.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/number_text.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/windows_undefs.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -59,27 +60,8 @@ const hugeint_t Hugeint::POWERS_OF_TEN[] {
     hugeint_t(1000000000000000000) * hugeint_t(1000000000000000000) * hugeint_t(100)};
 
 string Hugeint::ToString(hugeint_t input) {
-	uint64_t remainder;
-	string result;
-	if (input == NumericLimits<hugeint_t>::Minimum()) {
-		return string(Hugeint::HUGEINT_MINIMUM_STRING);
-	}
-	bool negative = input.upper < 0;
-	if (negative) {
-		NegateInPlace(input);
-	}
-	while (true) {
-		if (!input.lower && !input.upper) {
-			break;
-		}
-		input = Hugeint::DivModPositive(input, 10, remainder);
-		result = string(1, UnsafeNumericCast<char>('0' + remainder)) + result; // NOLINT
-	}
-	if (result.empty()) {
-		// value is zero
-		return "0";
-	}
-	return negative ? "-" + result : result;
+	char buffer[NumberText::SLACK];
+	return string(buffer, NumberText::WriteSigned(input, buffer));
 }
 
 //===--------------------------------------------------------------------===//

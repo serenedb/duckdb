@@ -17,12 +17,17 @@
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/common/open_file_info.hpp"
+#include "duckdb/function/partition_stats.hpp"
+#include "duckdb/parser/parsed_data/sample_options.hpp"
+#include "duckdb/common/optional.hpp"
+#include "duckdb/storage/table/scan_state.hpp"
 
 namespace duckdb {
 
 class BaseStatistics;
 class BaseUnionData;
 class AsyncResult;
+class InterruptState;
 class DataChunk;
 struct GlobalTableFunctionState;
 struct LocalTableFunctionState;
@@ -69,6 +74,8 @@ public:
 	unique_ptr<DeleteFilter> deletion_filter;
 	//! Global identifiers (which column position of the projected output this filter operates) for the filters
 	vector<MultiFileGlobalIndex> filter_global_indices;
+	//! (Optionally) The TABLESAMPLE pushed into the scan, which the reader applies to the rows of the file
+	optional_ptr<SampleOptions> sample_options;
 
 public:
 	const vector<MultiFileColumnDefinition> &GetColumns() const {
@@ -98,6 +105,14 @@ public:
 	//! Called after opening when the scan is driven by read-ahead, lets the reader pre-open scan resources
 	DUCKDB_API virtual void PrepareReadAhead(ClientContext &context, GlobalTableFunctionState &);
 
+	virtual bool NeedsLocalState(const LocalTableFunctionState &lstate) const {
+		return false;
+	}
+	virtual bool CanScanIntoOutput() const {
+		return false;
+	}
+	virtual void PrepareLocalState(ClientContext &context, LocalTableFunctionState &lstate) {
+	}
 	//! Try to initialize a scan over the reader - this is done while the global lock is held
 	virtual bool TryInitializeScan(ClientContext &context, GlobalTableFunctionState &gstate,
 	                               LocalTableFunctionState &lstate) = 0;
@@ -108,7 +123,8 @@ public:
 	                                          LocalTableFunctionState &lstate);
 	//! Scan a chunk
 	virtual AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &global_state,
-	                         LocalTableFunctionState &local_state, DataChunk &chunk) = 0;
+	                         LocalTableFunctionState &local_state, DataChunk &chunk,
+	                         optional_ptr<const InterruptState> interrupt_state) = 0;
 	DUCKDB_API virtual void Lookup(ClientContext &context, GlobalTableFunctionState &global_state,
 	                               LocalTableFunctionState &local_state, std::span<const int64_t> rows,
 	                               std::span<idx_t> survivors, DataChunk &chunk);
@@ -118,6 +134,12 @@ public:
 	DUCKDB_API virtual double GetProgressInFile(ClientContext &context);
 	//! Get reader metadata, if available
 	DUCKDB_API virtual InsertionOrderPreservingMap<Value> GetMetadata() const;
+	//! The partitions of the file (e.g. its row groups) with the statistics of their columns, as get_partition_stats
+	//! lists them - returns false when the reader cannot list them, or cannot read a given set of them
+	DUCKDB_API virtual bool ListPartitions(ClientContext &context, vector<PartitionStatistics> &result);
+	//! Read only these partitions of the file (indexes into ListPartitions), in this order - called before the
+	//! reader is prepared, and only on readers whose GetPartitionStats lists the partitions
+	DUCKDB_API virtual void SetPartitionsToScan(vector<idx_t> partitions, optional<ScanSamplingInfo> sampling);
 
 	virtual string GetReaderType() const = 0;
 

@@ -1,0 +1,69 @@
+# name: test/sql/copy/file_size_bytes_below_header.test
+# description: FILE_SIZE_BYTES below the size of a file's header rotates after every batch, never before the first one
+# group: [copy]
+
+require parquet
+
+require arrow
+
+statement ok
+SET threads=1
+
+statement ok
+CREATE TABLE file_stats AS WITH s AS (COPY (SELECT i AS a, i AS b FROM range(10000) t(i)) TO '{TEST_DIR}/below_header_csv' (FORMAT CSV, HEADER, FILE_SIZE_BYTES 1, RETURN_STATS)) SELECT * FROM s
+
+query II
+SELECT count(*) > 1, sum(count) FROM file_stats
+----
+true	10000
+
+query II
+SELECT count(*) = (SELECT count(*) FROM file_stats), count(*) FILTER (f.count = 0 OR f.file_size_bytes <> b.size) FROM file_stats f JOIN read_blob('{TEST_DIR}/below_header_csv/*.csv') b ON b.filename = f.filename
+----
+true	0
+
+query II
+SELECT count(*), count(DISTINCT filename) = (SELECT count(*) FROM glob('{TEST_DIR}/below_header_csv/*.csv')) FROM read_csv('{TEST_DIR}/below_header_csv/*.csv', filename = true)
+----
+10000	true
+
+statement ok
+CREATE OR REPLACE TABLE file_stats AS WITH s AS (COPY (SELECT i AS a FROM range(10000) t(i)) TO '{TEST_DIR}/below_header_parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 2048, FILE_SIZE_BYTES 1, RETURN_STATS)) SELECT * FROM s
+
+query III
+SELECT count(*) > 1, sum(count), bool_and(extra_info['row_group_count']::UBIGINT = 1) FROM file_stats
+----
+true	10000	true
+
+query II
+SELECT count(*) = (SELECT count(*) FROM file_stats), count(*) FILTER (f.count = 0 OR f.file_size_bytes <> b.size) FROM file_stats f JOIN read_blob('{TEST_DIR}/below_header_parquet/*.parquet') b ON b.filename = f.filename
+----
+true	0
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/below_header_parquet/*.parquet')
+----
+10000
+
+statement ok
+CREATE OR REPLACE TABLE file_stats AS WITH s AS (COPY (SELECT i AS a FROM range(10000) t(i)) TO '{TEST_DIR}/below_header_arrow' (FORMAT ARROW, CHUNK_SIZE 2048, FILE_SIZE_BYTES 1, RETURN_STATS)) SELECT * FROM s
+
+query III
+SELECT count(*) > 1, sum(count), bool_and(extra_info['record_batch_count']::UBIGINT = 1) FROM file_stats
+----
+true	10000	true
+
+query II
+SELECT count(*) = (SELECT count(*) FROM file_stats), count(*) FILTER (f.count = 0 OR f.file_size_bytes <> b.size) FROM file_stats f JOIN read_blob('{TEST_DIR}/below_header_arrow/*.arrow') b ON b.filename = f.filename
+----
+true	0
+
+query I
+SELECT count(*) FROM read_arrow('{TEST_DIR}/below_header_arrow/*.arrow')
+----
+10000
+
+statement error
+COPY (SELECT i AS a FROM range(10000) t(i)) TO '{TEST_DIR}/zero_row_groups_per_file' (FORMAT PARQUET, ROW_GROUP_SIZE 2048, ROW_GROUPS_PER_FILE 0)
+----
+ROW_GROUPS_PER_FILE must be greater than 0

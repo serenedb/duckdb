@@ -10,180 +10,82 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/formats/block_codecs.hpp"
 #include "duckdb/common/shared_ptr_ipp.hpp"
 #include "duckdb/common/string.hpp"
-#include "duckdb/logging/logger.hpp"
 
 namespace duckdb {
 
 namespace {
 
-struct ZstdStreamWrapper : public StreamWrapper {
-	~ZstdStreamWrapper() override;
-
-	CompressedFile *file = nullptr;
-	duckdb_zstd::ZSTD_DStream *zstd_stream_ptr = nullptr;
-	duckdb_zstd::ZSTD_CStream *zstd_compress_ptr = nullptr;
-	bool writing = false;
-
+class ZstdPiecedFile : public PiecedFile {
 public:
-	void Initialize(QueryContext context, CompressedFile &file, bool write) override;
-	bool Read(StreamData &stream_data) override;
-	void Write(CompressedFile &file, StreamData &stream_data, data_ptr_t buffer, int64_t nr_bytes) override;
+	explicit ZstdPiecedFile(int level) : level(level) {
+	}
 
-	void Close() override;
-	void AbortWrite() override;
+	unique_ptr<PieceCompressor> CreateCompressor() const override {
+		return CreateCodecPieceCompressor(BlockCodec::ZSTD, level, true, false);
+	}
 
-	void FlushStream();
+private:
+	const int level;
 };
 
-ZstdStreamWrapper::~ZstdStreamWrapper() {
-	if (Exception::UncaughtException()) {
-		return;
+class ZstdPieceDecompressor : public PieceDecompressor {
+public:
+	ZstdPieceDecompressor() : scratch(make_unsafe_uniq_array_uninitialized<data_t>(ZstdStreamOutSize())) {
 	}
-	try {
-		Close();
-	} catch (std::exception &ex) {
-		if (file && file->child_handle) {
-			// FIXME: Make any log context available here.
-			ErrorData data(ex);
-			try {
-				const auto logger = file->child_handle->logger;
-				if (logger) {
-					DUCKDB_LOG_ERROR(logger, "ZstdStreamWrapper::~ZstdStreamWrapper()\t\t" + data.Message());
+
+	void DecompressAll(const_data_ptr_t piece, const PieceSpan &span, data_ptr_t out) override {
+		string error;
+		if (!decompressor.TryDecompress(BlockCodec::ZSTD, piece, span.size, out, span.output_size, error)) {
+			throw IOException(error);
+		}
+	}
+	void Begin(const_data_ptr_t piece, const PieceSpan &span) override {
+		if (!decoder) {
+			decoder = make_uniq<BlockStreamDecoder>(BlockCodec::ZSTD);
+		} else {
+			decoder->Reset();
+		}
+		input = piece;
+		input_size = span.size;
+	}
+	void Continue(data_ptr_t out, idx_t count) override {
+		while (count > 0) {
+			const auto step = out ? count : MinValue<idx_t>(count, ZstdStreamOutSize());
+			data_ptr_t target = out ? out : scratch.get();
+			idx_t room = step;
+			while (room > 0) {
+				const auto before = room;
+				const auto consumed = input_size;
+				string error;
+				if (!decoder->Decode(input, input_size, target, room, error)) {
+					throw IOException(error);
 				}
-			} catch (...) { // NOLINT
+				if (room == before && input_size == consumed) {
+					throw IOException("A ZSTD frame ends before its content size");
+				}
+			}
+			count -= step;
+			if (out) {
+				out += step;
 			}
 		}
-	} catch (...) { // NOLINT
-	}
-}
-
-void ZstdStreamWrapper::Initialize(QueryContext context, CompressedFile &file, bool write) {
-	D_ASSERT(!zstd_stream_ptr && !zstd_compress_ptr);
-	this->file = &file;
-	this->writing = write;
-	if (write) {
-		zstd_compress_ptr = duckdb_zstd::ZSTD_createCStream();
-	} else {
-		zstd_stream_ptr = duckdb_zstd::ZSTD_createDStream();
-	}
-}
-
-bool ZstdStreamWrapper::Read(StreamData &sd) {
-	D_ASSERT(!writing);
-
-	duckdb_zstd::ZSTD_inBuffer in_buffer;
-	duckdb_zstd::ZSTD_outBuffer out_buffer;
-
-	in_buffer.src = sd.in_buff_start;
-	in_buffer.size = sd.in_buff_end - sd.in_buff_start;
-	in_buffer.pos = 0;
-
-	out_buffer.dst = sd.out_buff_start;
-	out_buffer.size = sd.out_buf_size;
-	out_buffer.pos = 0;
-
-	auto res = duckdb_zstd::ZSTD_decompressStream(zstd_stream_ptr, &out_buffer, &in_buffer);
-	if (duckdb_zstd::ZSTD_isError(res)) {
-		throw IOException(duckdb_zstd::ZSTD_getErrorName(res));
 	}
 
-	sd.in_buff_start = (data_ptr_t)in_buffer.src + in_buffer.pos;  // NOLINT
-	sd.in_buff_end = (data_ptr_t)in_buffer.src + in_buffer.size;   // NOLINT
-	sd.out_buff_end = (data_ptr_t)out_buffer.dst + out_buffer.pos; // NOLINT
-	return false;
-}
+private:
+	unique_ptr<BlockStreamDecoder> decoder;
+	unsafe_unique_array<data_t> scratch;
+	const_data_ptr_t input = nullptr;
+	idx_t input_size = 0;
+	BlockDecompressor decompressor;
+};
 
-void ZstdStreamWrapper::Write(CompressedFile &file, StreamData &sd, data_ptr_t uncompressed_data,
-                              int64_t uncompressed_size) {
-	D_ASSERT(writing);
-
-	auto remaining = uncompressed_size;
-	while (remaining > 0) {
-		D_ASSERT(sd.out_buff.get() + sd.out_buf_size > sd.out_buff_start);
-		idx_t output_remaining = (sd.out_buff.get() + sd.out_buf_size) - sd.out_buff_start;
-
-		duckdb_zstd::ZSTD_inBuffer in_buffer;
-		duckdb_zstd::ZSTD_outBuffer out_buffer;
-
-		in_buffer.src = uncompressed_data;
-		in_buffer.size = remaining;
-		in_buffer.pos = 0;
-
-		out_buffer.dst = sd.out_buff_start;
-		out_buffer.size = output_remaining;
-		out_buffer.pos = 0;
-		auto res =
-		    duckdb_zstd::ZSTD_compressStream2(zstd_compress_ptr, &out_buffer, &in_buffer, duckdb_zstd::ZSTD_e_continue);
-		if (duckdb_zstd::ZSTD_isError(res)) {
-			throw IOException(duckdb_zstd::ZSTD_getErrorName(res));
-		}
-		idx_t input_consumed = in_buffer.pos;
-		idx_t written_to_output = out_buffer.pos;
-		sd.out_buff_start += written_to_output;
-		if (sd.out_buff_start == sd.out_buff.get() + sd.out_buf_size) {
-			// no more output buffer available: flush
-			file.child_handle->Write(file.context, sd.out_buff.get(), sd.out_buff_start - sd.out_buff.get());
-			sd.out_buff_start = sd.out_buff.get();
-		}
-		uncompressed_data += input_consumed;
-		remaining -= UnsafeNumericCast<int64_t>(input_consumed);
-	}
-}
-
-void ZstdStreamWrapper::FlushStream() {
-	auto &sd = file->stream_data;
-	duckdb_zstd::ZSTD_inBuffer in_buffer;
-	duckdb_zstd::ZSTD_outBuffer out_buffer;
-
-	in_buffer.src = nullptr;
-	in_buffer.size = 0;
-	in_buffer.pos = 0;
-	while (true) {
-		idx_t output_remaining = (sd.out_buff.get() + sd.out_buf_size) - sd.out_buff_start;
-
-		out_buffer.dst = sd.out_buff_start;
-		out_buffer.size = output_remaining;
-		out_buffer.pos = 0;
-
-		auto res =
-		    duckdb_zstd::ZSTD_compressStream2(zstd_compress_ptr, &out_buffer, &in_buffer, duckdb_zstd::ZSTD_e_end);
-		if (duckdb_zstd::ZSTD_isError(res)) {
-			throw IOException(duckdb_zstd::ZSTD_getErrorName(res));
-		}
-		idx_t written_to_output = out_buffer.pos;
-		sd.out_buff_start += written_to_output;
-		if (sd.out_buff_start > sd.out_buff.get()) {
-			file->child_handle->Write(file->context, sd.out_buff.get(), sd.out_buff_start - sd.out_buff.get());
-			sd.out_buff_start = sd.out_buff.get();
-		}
-		if (res == 0) {
-			break;
-		}
-	}
-}
-
-void ZstdStreamWrapper::Close() {
-	if (!zstd_stream_ptr && !zstd_compress_ptr) {
-		return;
-	}
-	if (writing) {
-		FlushStream();
-	}
-	AbortWrite();
-}
-
-void ZstdStreamWrapper::AbortWrite() {
-	if (zstd_stream_ptr) {
-		duckdb_zstd::ZSTD_freeDStream(zstd_stream_ptr);
-	}
-	if (zstd_compress_ptr) {
-		duckdb_zstd::ZSTD_freeCStream(zstd_compress_ptr);
-	}
-	zstd_stream_ptr = nullptr;
-	zstd_compress_ptr = nullptr;
-}
+constexpr uint32_t ZSTD_SKIPPABLE_MAGIC = 0x184D2A50;
+constexpr uint32_t ZSTD_SKIPPABLE_MASK = 0xFFFFFFF0;
+constexpr idx_t ZSTD_SKIPPABLE_HEADER = 8;
+constexpr idx_t ZSTD_PIECE_LIMIT = idx_t(1) << 26;
 
 struct ZStdFileSystemHolder {
 	ZStdFileSystem zstd_fs;
@@ -221,23 +123,53 @@ unique_ptr<FileHandle> ZStdFileSystem::OpenCompressedFile(QueryContext context, 
 }
 
 unique_ptr<StreamWrapper> ZStdFileSystem::CreateStream() {
-	return make_uniq<ZstdStreamWrapper>();
+	return CreateCodecStream(BlockCodec::ZSTD, "ZSTD", false);
+}
+
+unique_ptr<PiecedFile> ZStdFileSystem::CreatePieces(optional<int64_t> level) {
+	return make_uniq<ZstdPiecedFile>(BlockCompressor::CheckLevel(BlockCodec::ZSTD, level));
+}
+
+bool ZStdFileSystem::FindPieces(const_data_ptr_t data, idx_t size, vector<PieceSpan> &pieces) {
+	pieces.clear();
+	idx_t offset = 0;
+	idx_t output = 0;
+	while (offset < size) {
+		const auto remaining = size - offset;
+		if (remaining >= ZSTD_SKIPPABLE_HEADER &&
+		    (Load<uint32_t>(data + offset) & ZSTD_SKIPPABLE_MASK) == ZSTD_SKIPPABLE_MAGIC) {
+			const auto skipped = ZSTD_SKIPPABLE_HEADER + Load<uint32_t>(data + offset + 4);
+			if (skipped > remaining) {
+				return false;
+			}
+			offset += skipped;
+			continue;
+		}
+		ZstdFrame frame;
+		if (!TryGetZstdFrame(data + offset, remaining, frame) || frame.content > ZSTD_PIECE_LIMIT) {
+			return false;
+		}
+		pieces.push_back(PieceSpan {offset, frame.compressed, output, frame.content});
+		output += frame.content;
+		offset += frame.compressed;
+	}
+	return true;
+}
+
+unique_ptr<PieceDecompressor> ZStdFileSystem::CreateDecompressor() {
+	return make_uniq<ZstdPieceDecompressor>();
 }
 
 idx_t ZStdFileSystem::InBufferSize() {
-	return duckdb_zstd::ZSTD_DStreamInSize();
+	return ZstdStreamInSize();
 }
 
 idx_t ZStdFileSystem::OutBufferSize() {
-	return duckdb_zstd::ZSTD_DStreamOutSize();
+	return ZstdStreamOutSize();
 }
 
 int64_t ZStdFileSystem::DefaultCompressionLevel() {
 	return duckdb_zstd::ZSTD_defaultCLevel();
-}
-
-int64_t ZStdFileSystem::MinimumCompressionLevel() {
-	return duckdb_zstd::ZSTD_minCLevel();
 }
 
 int64_t ZStdFileSystem::MaximumCompressionLevel() {

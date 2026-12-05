@@ -65,8 +65,5 @@ private:
 	CSVEncoderBuffer remaining_bytes_buffer;
 	//! Actual Encoding Function
 	optional_ptr<EncodingFunction> encoding_function;
-	//! Pass-on Byte, used to check if we are done with the file, but must be appended to next buffer
-	char pass_on_byte;
-	bool has_pass_on_byte = false;
 };
 } // namespace duckdb

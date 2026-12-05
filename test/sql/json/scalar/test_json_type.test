@@ -24,7 +24,7 @@ VARCHAR
 query T
 select json_type('42')
 ----
-UBIGINT
+BIGINT
 
 query T
 select json_type('NaN')
@@ -46,7 +46,7 @@ NULL
 query T
 select json_type('{"str": 42}', 'str')
 ----
-UBIGINT
+BIGINT
 
 query T
 select json_type('{"str": "quack"}', 'str')
@@ -109,7 +109,7 @@ NULL
 query T
 select json_type(json, 'int') from test
 ----
-UBIGINT
+BIGINT
 BIGINT
 NULL
 
@@ -139,30 +139,30 @@ query T
 select json_type(json, '/arr/0') from test
 ----
 NULL
-UBIGINT
+BIGINT
 NULL
 
 query T
 select json_type(json, '/nested/val') from test
 ----
-UBIGINT
-UBIGINT
+BIGINT
+BIGINT
 NULL
 
 # query multiple paths
 query T
 select json_type(json, ['str', '/nested/val']) from test
 ----
-[VARCHAR, UBIGINT]
-[VARCHAR, UBIGINT]
+[VARCHAR, BIGINT]
+[VARCHAR, BIGINT]
 ['NULL', NULL]
 
 # test with columnref input and columnref query
 query T
 select json_type(json, query) from test
 ----
-UBIGINT
-UBIGINT
+BIGINT
+BIGINT
 NULL
 
 # some SQLite json_type tests
@@ -184,7 +184,7 @@ ARRAY
 query T
 SELECT json_type('{"a":[2,3.5,true,false,null,"x"]}','$.a[0]');
 ----
-UBIGINT
+BIGINT
 
 query T
 SELECT json_type('{"a":[2,3.5,true,false,null,"x"]}','$.a[1]');

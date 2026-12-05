@@ -24,16 +24,6 @@
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 
-namespace duckdb_apache {
-namespace thrift {
-class TBase;
-
-namespace protocol {
-class TProtocol;
-} // namespace protocol
-} // namespace thrift
-} // namespace duckdb_apache
-
 namespace duckdb {
 class ParquetAdditionalAuthenticatedData;
 class ClientContext;
@@ -42,9 +32,8 @@ class EncryptionUtil;
 class Serializer;
 struct FunctionParameters;
 
-using duckdb_apache::thrift::TBase;
-using duckdb_apache::thrift::protocol::TProtocol;
-using duckdb_parquet::ColumnChunk;
+class ThriftFileTransport;
+class WriteStream;
 using duckdb_parquet::PageType;
 class Allocator;
 class BufferedFileWriter;
@@ -71,7 +60,7 @@ private:
 
 struct CryptoMetaData {
 	CryptoMetaData(Allocator &allocator);
-	void Initialize(const std::string &unique_file_identifier_p, int16_t row_group_ordinal = -1,
+	void Initialize(std::string_view unique_file_identifier_p, int16_t row_group_ordinal = -1,
 	                int16_t column_ordinal = -1, int8_t module = -1, int16_t page_ordinal = -1);
 	void ClearAdditionalAuthenticatedData();
 	void SetModule(int8_t module_p);
@@ -156,27 +145,27 @@ public:
 	static constexpr int32_t AAD_MAX_SUFFIX_BYTES = 7;
 
 public:
-	//! Decrypt and read a Thrift object from the transport protocol
-	static uint32_t Read(TBase &object, TProtocol &iprot, const string &key, const EncryptionUtil &encryption_util_p,
-	                     const CryptoMetaData &crypto_meta_data);
-	//! Encrypt and write a Thrift object to the transport protocol
-	static uint32_t Write(const TBase &object, TProtocol &oprot, const string &key,
-	                      const EncryptionUtil &encryption_util_p);
-	//! Decrypt and read a buffer
-	static uint32_t ReadData(TProtocol &iprot, const data_ptr_t buffer, const uint32_t buffer_size, const string &key,
-	                         const EncryptionUtil &encryption_util_p, const CryptoMetaData &crypto_meta_data);
-	//! Encrypt and write a buffer to a file
-	static uint32_t WriteData(TProtocol &oprot, const const_data_ptr_t buffer, const uint32_t buffer_size,
+	//! Decrypts the module at the transport's location
+	static AllocatedData ReadPlain(ThriftFileTransport &transport, const string &key,
+	                               const EncryptionUtil &encryption_util_p, const CryptoMetaData &crypto_meta_data);
+	//! Decrypts the module at the transport's location into [buffer_size] bytes
+	static uint32_t ReadData(ThriftFileTransport &transport, const data_ptr_t buffer, const uint32_t buffer_size,
+	                         const string &key, const EncryptionUtil &encryption_util_p,
+	                         const CryptoMetaData &crypto_meta_data);
+	//! Encrypts [buffer_size] bytes into a module written to [out]
+	static uint32_t WriteData(WriteStream &out, const const_data_ptr_t buffer, const uint32_t buffer_size,
 	                          const string &key, const EncryptionUtil &encryption_util_p);
+	//! The unique file identifier of the algorithm a file is encrypted with
+	static std::string_view UniqueFileIdentifier(const duckdb_parquet::EncryptionAlgorithm &encryption_algorithm);
 
 public:
 	static void AddKey(ClientContext &context, const FunctionParameters &parameters);
 	static bool ValidKey(const std::string &key);
 
 public:
-	static int8_t GetModuleHeader(const ColumnChunk &chunk, uint16_t page_ordinal);
-	static int8_t GetModule(const ColumnChunk &chunk, PageType::type page_type, uint16_t page_ordinal);
-	static int16_t GetFinalPageOrdinal(const ColumnChunk &chunk, uint8_t module, uint16_t page_ordinal);
+	static int8_t GetModuleHeader(const duckdb_parquet::ColumnChunk &chunk, uint16_t page_ordinal);
+	static int8_t GetModule(const duckdb_parquet::ColumnChunk &chunk, PageType::type page_type, uint16_t page_ordinal);
+	static int16_t GetFinalPageOrdinal(const duckdb_parquet::ColumnChunk &chunk, uint8_t module, uint16_t page_ordinal);
 	static void GenerateAdditionalAuthenticatedData(Allocator &allocator, CryptoMetaData &aad_crypto_metadata);
 	static unique_ptr<ParquetAdditionalAuthenticatedData> GenerateFooterAAD(Allocator &allocator,
 	                                                                        const std::string &unique_file_identifier);

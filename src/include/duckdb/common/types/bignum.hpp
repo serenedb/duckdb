@@ -76,6 +76,8 @@ public:
 	DUCKDB_API static string BignumToVarchar(const bignum_t &blob);
 	//! Function to convert Varchar to BIGNUM blob
 	DUCKDB_API static string VarcharToBignum(const string_t &value);
+	DUCKDB_API static bool TryVarcharToBignum(const string_t &value, string &result);
+	DUCKDB_API static bool TryVarcharToBignum(const string_t &value, Vector &result, string_t &out);
 	//! ----------------------------------- Double Cast ----------------------------------- //
 	DUCKDB_API static bool BignumToDouble(const bignum_t &blob, double &result, bool &strict);
 	template <class T>

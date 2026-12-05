@@ -1,0 +1,31 @@
+# name: test/sql/markdown/read_markdown_s3_globs.test
+# description: A glob over S3 lists its files without their type, and read_markdown checks each one before reading it
+# group: [markdown]
+
+require markdown
+
+require httpfs
+
+require-env S3_TEST_SERVER_AVAILABLE 1
+
+require-env AWS_DEFAULT_REGION
+
+require-env AWS_ACCESS_KEY_ID
+
+require-env AWS_SECRET_ACCESS_KEY
+
+require-env DUCKDB_S3_ENDPOINT
+
+require-env DUCKDB_S3_USE_SSL
+
+statement ok
+COPY (SELECT E'# One\n\nfirst\n' AS md) TO 's3://test-bucket/markdown_globs/one.md' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement ok
+COPY (SELECT E'# Two\n\nsecond\n' AS md) TO 's3://test-bucket/markdown_globs/two.md' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT parse_filename(filename), title FROM read_markdown_sections('s3://test-bucket/markdown_globs/*.md', filename := true) ORDER BY ALL;
+----
+one.md	One
+two.md	Two

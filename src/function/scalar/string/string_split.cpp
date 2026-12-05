@@ -104,7 +104,7 @@ struct StringSplitter {
 				// special case: 0 length match at the start
 				// move to the next character
 				for (pos++; pos < input_size; pos++) {
-					if (IsCharacter(input_data[pos])) {
+					if (!Utf8Proc::IsContinuation(input_data[pos])) {
 						break;
 					}
 				}
@@ -144,7 +144,7 @@ struct StringSplitter {
 			if (match_size == 0) {
 				do {
 					search++;
-				} while (search < input_size && !IsCharacter(input_data[search]));
+				} while (search < input_size && Utf8Proc::IsContinuation(input_data[search]));
 			}
 		}
 		emit(input_data + start, input_size - start);

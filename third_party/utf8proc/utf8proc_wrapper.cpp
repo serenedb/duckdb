@@ -47,7 +47,7 @@ static inline UnicodeType UTF8ExtraByteLoop(const int first_pos_seq, int utf8cha
 	for (size_t j = 0; j < nextra_bytes; j++) {
 		int c = (int)s[++i];
 		/* now validate the extra bytes */
-		if ((c & 0xC0) != 0x80) {
+		if (!Utf8Proc::IsContinuation(static_cast<uint8_t>(c))) {
 			/* extra byte is not in the format 10xxxxxx */
 			AssignInvalidUTF8Reason(invalid_reason, invalid_pos, i, UnicodeInvalidReason::BYTE_MISMATCH);
 			return UnicodeType::INVALID;
@@ -73,21 +73,11 @@ static inline UnicodeType UTF8ExtraByteLoop(const int first_pos_seq, int utf8cha
 	return UnicodeType::UTF8;
 }
 
-static UnicodeType AnalyzeScalar(const char *s, size_t len, UnicodeInvalidReason *invalid_reason, size_t *invalid_pos) {
+static UnicodeType AnalyzeScalar(const char *s, size_t len, size_t i, UnicodeInvalidReason *invalid_reason,
+                                 size_t *invalid_pos) {
 	UnicodeType type = UnicodeType::ASCII;
 
 	static constexpr uint64_t MASK = 0x8080808080808080U;
-	size_t i = 0;
-	if (len >= 64) {
-		// long input: check 32 bytes at a time with a single branch while everything is ASCII
-		for (; i + 4 * sizeof(uint64_t) <= len; i += 4 * sizeof(uint64_t)) {
-			auto acc = Load<uint64_t>(const_data_ptr_cast(s + i)) | Load<uint64_t>(const_data_ptr_cast(s + i + 8)) |
-			           Load<uint64_t>(const_data_ptr_cast(s + i + 16)) | Load<uint64_t>(const_data_ptr_cast(s + i + 24));
-			if (acc & MASK) {
-				break;
-			}
-		}
-	}
 	for (; i < len;) {
 		// Check 8 bytes at a time until we hit non-ASCII
 		for (; i + sizeof(uint64_t) <= len; i += sizeof(uint64_t)) {
@@ -104,20 +94,18 @@ static UnicodeType AnalyzeScalar(const char *s, size_t len, UnicodeInvalidReason
 			}
 			int first_pos_seq = i;
 
-			if ((c & 0xE0) == 0xC0) {
-				/* 2 byte sequence */
-				int utf8char = c & 0x1F;
-				type = UTF8ExtraByteLoop<1, 0x000780>(first_pos_seq, utf8char, i, s, len, invalid_reason, invalid_pos);
-			} else if ((c & 0xF0) == 0xE0) {
-				/* 3 byte sequence */
-				int utf8char = c & 0x0F;
-				type = UTF8ExtraByteLoop<2, 0x00F800>(first_pos_seq, utf8char, i, s, len, invalid_reason, invalid_pos);
-			} else if ((c & 0xF8) == 0xF0) {
-				/* 4 byte sequence */
-				int utf8char = c & 0x07;
-				type = UTF8ExtraByteLoop<3, 0x1F0000>(first_pos_seq, utf8char, i, s, len, invalid_reason, invalid_pos);
-			} else {
-				/* invalid UTF-8 start byte */
+			const auto lead = static_cast<uint8_t>(c);
+			switch (Utf8Proc::IsLead(lead) ? Utf8Proc::ClassifyLead(lead).claimed : 0) {
+			case 2:
+				type = UTF8ExtraByteLoop<1, 0x000780>(first_pos_seq, c & 0x1F, i, s, len, invalid_reason, invalid_pos);
+				break;
+			case 3:
+				type = UTF8ExtraByteLoop<2, 0x00F800>(first_pos_seq, c & 0x0F, i, s, len, invalid_reason, invalid_pos);
+				break;
+			case 4:
+				type = UTF8ExtraByteLoop<3, 0x1F0000>(first_pos_seq, c & 0x07, i, s, len, invalid_reason, invalid_pos);
+				break;
+			default:
 				AssignInvalidUTF8Reason(invalid_reason, invalid_pos, i, UnicodeInvalidReason::BYTE_MISMATCH);
 				return UnicodeType::INVALID;
 			}
@@ -130,73 +118,26 @@ static UnicodeType AnalyzeScalar(const char *s, size_t len, UnicodeInvalidReason
 }
 
 UnicodeType Utf8Proc::Analyze(const char *s, size_t len, UnicodeInvalidReason *invalid_reason, size_t *invalid_pos) {
-	static constexpr size_t SIMD_ASCII_THRESHOLD = 256;
-	static constexpr uint64_t MASK = 0x8080808080808080U;
-	size_t i = 0;
-	if (len < SIMD_ASCII_THRESHOLD) {
-		for (; i + 4 * sizeof(uint64_t) <= len; i += 4 * sizeof(uint64_t)) {
-			auto acc = Load<uint64_t>(const_data_ptr_cast(s + i)) | Load<uint64_t>(const_data_ptr_cast(s + i + 8)) |
-			           Load<uint64_t>(const_data_ptr_cast(s + i + 16)) | Load<uint64_t>(const_data_ptr_cast(s + i + 24));
-			if (acc & MASK) {
-				break;
-			}
-		}
-		for (; i + sizeof(uint64_t) <= len; i += sizeof(uint64_t)) {
-			if (Load<uint64_t>(const_data_ptr_cast(s + i)) & MASK) {
-				break;
-			}
-		}
-		for (; i < len && (s[i] & 0x80) == 0; i++) {
-		}
-		if (i == len) {
-			return UnicodeType::ASCII;
-		}
-	} else {
-		auto ascii = simdutf::validate_ascii_with_errors(s, len);
-		if (ascii.error == simdutf::error_code::SUCCESS) {
-			return UnicodeType::ASCII;
-		}
-		i = ascii.count;
+	const size_t i = AsciiPrefix(s, len);
+	if (i == len) {
+		return UnicodeType::ASCII;
 	}
 	if (simdutf::validate_utf8(s + i, len - i)) {
 		return UnicodeType::UTF8;
 	}
-	return AnalyzeScalar(s, len, invalid_reason, invalid_pos);
+	return AnalyzeScalar(s, len, i, invalid_reason, invalid_pos);
 }
 
-void Utf8Proc::MakeValid(char *s, size_t len, char special_flag) {
-	D_ASSERT(special_flag <= 127);
-	UnicodeType type = UnicodeType::ASCII;
-	for (size_t i = 0; i < len; i++) {
-		int c = (int)s[i];
-		if ((c & 0x80) == 0) {
-			continue;
-		}
-		int first_pos_seq = i;
-		if ((c & 0xE0) == 0xC0) {
-			/* 2 byte sequence */
-			int utf8char = c & 0x1F;
-			type = UTF8ExtraByteLoop<1, 0x000780>(first_pos_seq, utf8char, i, s, len, nullptr, nullptr);
-		} else if ((c & 0xF0) == 0xE0) {
-			/* 3 byte sequence */
-			int utf8char = c & 0x0F;
-			type = UTF8ExtraByteLoop<2, 0x00F800>(first_pos_seq, utf8char, i, s, len, nullptr, nullptr);
-		} else if ((c & 0xF8) == 0xF0) {
-			/* 4 byte sequence */
-			int utf8char = c & 0x07;
-			type = UTF8ExtraByteLoop<3, 0x1F0000>(first_pos_seq, utf8char, i, s, len, nullptr, nullptr);
-		} else {
-			/* invalid UTF-8 start byte */
-			s[i] = special_flag; // Rewrite invalid byte
-		}
-		if (type == UnicodeType::INVALID) {
-			for (size_t j = first_pos_seq; j <= i; j++) {
-				s[j] = special_flag; // Rewrite each byte of the invalid sequence
-			}
-			type = UnicodeType::ASCII;
-		}
-	}
-	D_ASSERT(Utf8Proc::IsValid(s, len));
+size_t Utf8Proc::MakeValid(char *s, size_t len, char special_flag) {
+	size_t out = 0;
+	ForEachValidRun(
+	    s, len,
+	    [&](const char *run, size_t length) {
+		    memmove(s + out, run, length);
+		    out += length;
+	    },
+	    [&]() { s[out++] = special_flag; });
+	return out;
 }
 
 char *Utf8Proc::Normalize(const char *s, size_t len) {
@@ -207,55 +148,9 @@ char *Utf8Proc::Normalize(const char *s, size_t len) {
 
 std::string Utf8Proc::RemoveInvalid(const char *s, size_t len) {
 	std::string result;
-	result.reserve(len); // Reserve the maximum possible size
-
-	for (size_t i = 0; i < len; i++) {
-		int c = (int)s[i];
-		if ((c & 0x80) == 0) {
-			// ASCII character - always valid
-			result.push_back(s[i]);
-			continue;
-		}
-
-		int first_pos_seq = i;
-		UnicodeType type = UnicodeType::ASCII;
-		UnicodeInvalidReason invalid_reason = UnicodeInvalidReason::BYTE_MISMATCH;
-		size_t invalid_pos = first_pos_seq;
-
-		if ((c & 0xE0) == 0xC0) {
-			/* 2 byte sequence */
-			int utf8char = c & 0x1F;
-			type = UTF8ExtraByteLoop<1, 0x000780>(first_pos_seq, utf8char, i, s, len, &invalid_reason, &invalid_pos);
-		} else if ((c & 0xF0) == 0xE0) {
-			/* 3 byte sequence */
-			int utf8char = c & 0x0F;
-			type = UTF8ExtraByteLoop<2, 0x00F800>(first_pos_seq, utf8char, i, s, len, &invalid_reason, &invalid_pos);
-		} else if ((c & 0xF8) == 0xF0) {
-			/* 4 byte sequence */
-			int utf8char = c & 0x07;
-			type = UTF8ExtraByteLoop<3, 0x1F0000>(first_pos_seq, utf8char, i, s, len, &invalid_reason, &invalid_pos);
-		} else {
-			// invalid, do not write to output
-			continue;
-		}
-
-		if (type == UnicodeType::INVALID) {
-			// A bad continuation byte (not a truncated tail, not a bad codepoint after a fully well-formed sequence) 
-			// means the byte at invalid_pos was never actually consumed as part of this sequence 
-			// rewind so it gets reprocessed on its own next iteration
-			if (invalid_reason == UnicodeInvalidReason::BYTE_MISMATCH && i > first_pos_seq) {
-				i = invalid_pos - 1;
-			}
-			continue;
-		}
-
-		// If we get here, the sequence is valid, so add all bytes of the sequence to result
-		for (size_t j = first_pos_seq; j <= i; j++) {
-			result.push_back(s[j]);
-		}
-	}
-
-	D_ASSERT(Utf8Proc::IsValid(result.c_str(), result.size()));
+	result.reserve(len);
+	ForEachValidRun(
+	    s, len, [&](const char *run, size_t length) { result.append(run, length); }, []() {});
 	return result;
 }
 
@@ -488,25 +383,16 @@ bool Utf8Proc::ValidUpperBound(std::string_view str, string &result) {
 
 	// Find the start of the rightmost (possibly incomplete) sequence.
 	idx_t start = pos - 1;
-	while (start > 0 && (data[start] & 0xC0) == 0x80) {
+	while (start > 0 && IsContinuation(data[start])) {
 		start--;
 	}
 
-	uint8_t lead = data[start];
-	int total_len;
-	if ((lead & 0x80) == 0) {
-		total_len = 1;
-	} else if ((lead & 0xE0) == 0xC0) {
-		total_len = 2;
-	} else if ((lead & 0xF0) == 0xE0) {
-		total_len = 3;
-	} else if ((lead & 0xF8) == 0xF0) {
-		total_len = 4;
-	} else {
-		// Invalid leading byte; strip it and let FindNextLegalUTF8 backtrack.
+	const uint8_t lead = data[start];
+	if (!IsLead(lead)) {
 		result = string(str.data(), start);
 		return FindNextLegalUTF8(result);
 	}
+	const int total_len = ClassifyLead(lead).claimed;
 
 	// Fill any missing continuation bytes with 0xBF so the sequence is complete,
 	// then delegate the increment (and any backtracking) to FindNextLegalUTF8.
@@ -536,7 +422,7 @@ bool Utf8Proc::FindNextLegalUTF8(string &str) {
 		// Find the start of the last codepoint.
 		idx_t last_codepoint_start;
 		for (last_codepoint_start = str.size(); last_codepoint_start > 0; last_codepoint_start--) {
-			if (IsCharacter(str[last_codepoint_start - 1])) {
+			if (!IsContinuation(str[last_codepoint_start - 1])) {
 				break;
 			}
 		}

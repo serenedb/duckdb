@@ -1,0 +1,22 @@
+# name: test/sql/markdown/read_markdown_remote_globs.test
+# description: A glob over HTTP lists its path as it is, without a file type: a file it names that does not exist is refused, or skipped with a warning under ignore_errors
+# group: [markdown]
+
+require markdown
+
+require httpfs
+
+require-env PYTHON_HTTP_SERVER_URL
+
+statement ok
+SET allow_asterisks_in_http_paths = true;
+
+statement error
+SELECT count(*) FROM read_markdown('{PYTHON_HTTP_SERVER_URL}/missing_*.md');
+----
+File does not exist
+
+query I
+SELECT count(*) FROM read_markdown('{PYTHON_HTTP_SERVER_URL}/missing_*.md', ignore_errors = true);
+----
+0

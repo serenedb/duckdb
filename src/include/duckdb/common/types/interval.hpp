@@ -13,6 +13,8 @@
 #include "duckdb/common/types/timestamp_base.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 
+#include <limits>
+
 namespace duckdb {
 
 struct date_t; // NOLINT: literal casing
@@ -135,6 +137,21 @@ public:
 	static bool FromCString(const char *str, idx_t len, interval_t &result, string *error_message, bool strict);
 	//! Convert an interval object to a string
 	static string ToString(const interval_t &val);
+
+	static interval_t FromMonthDayMillis(const_data_ptr_t input) {
+		constexpr auto limit = static_cast<uint32_t>(std::numeric_limits<int32_t>::max());
+		const auto months = LoadLE<uint32_t>(input);
+		const auto days = LoadLE<uint32_t>(input + sizeof(uint32_t));
+		if (months > limit || days > limit) {
+			ThrowMonthDayMillisRange();
+		}
+		interval_t result;
+		result.months = static_cast<int32_t>(months);
+		result.days = static_cast<int32_t>(days);
+		result.micros = static_cast<int64_t>(LoadLE<uint32_t>(input + 2 * sizeof(uint32_t))) * MICROS_PER_MSEC;
+		return result;
+	}
+	[[noreturn]] DUCKDB_API static void ThrowMonthDayMillisRange();
 
 	//! Convert milliseconds to a normalised interval
 	DUCKDB_API static interval_t FromMicro(int64_t micros);

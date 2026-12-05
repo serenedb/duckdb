@@ -123,20 +123,7 @@ idx_t AdvanceOneUTF8Basic(const duckdb_re2::StringPiece &input, idx_t base) {
 	if (base >= input.length()) {
 		return 1; // Out of bounds, just advance one byte
 	}
-	unsigned char first = static_cast<unsigned char>(input[base]);
-	idx_t char_len = 1;
-	if ((first & 0x80) == 0) {
-		char_len = 1; // ASCII
-	} else if ((first & 0xE0) == 0xC0) {
-		char_len = 2;
-	} else if ((first & 0xF0) == 0xE0) {
-		char_len = 3;
-	} else if ((first & 0xF8) == 0xF0) {
-		char_len = 4;
-	} else {
-		// \C can leave us in the middle of a character
-		return 1;
-	}
+	const idx_t char_len = Utf8Proc::ClassifyLead(static_cast<uint8_t>(input[base])).claimed;
 	if (base + char_len > input.length()) {
 		return 1;
 	}

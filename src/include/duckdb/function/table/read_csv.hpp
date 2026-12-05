@@ -16,11 +16,8 @@
 #include "duckdb/function/scalar/strftime_format.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_file_scanner.hpp"
-#include "duckdb/common/csv_writer.hpp"
 
 namespace duckdb {
-class BaseScanner;
-class StringValueScanner;
 
 class ReadCSV {
 public:
@@ -35,20 +32,10 @@ struct BaseCSVData : public TableFunctionData {
 	idx_t filename_col_idx {};
 	idx_t hive_partition_col_idx {};
 
-	void Finalize();
-};
-
-struct WriteCSVData : public BaseCSVData {
-	explicit WriteCSVData(const vector<Identifier> &names) {
-		options.name_list = names;
-		if (options.dialect_options.state_machine_options.escape == '\0') {
-			options.dialect_options.state_machine_options.escape = options.dialect_options.state_machine_options.quote;
-		}
+	void Finalize() {
+		Validate(options);
 	}
-	//! The size of the CSV file (in bytes) that we buffer before we flush it to disk
-	idx_t flush_size = 4096ULL * 8ULL;
-	//! Expressions used to convert the input into strings
-	vector<unique_ptr<Expression>> cast_expressions;
+	static void Validate(CSVReaderOptions &options);
 };
 
 struct ColumnInfo {

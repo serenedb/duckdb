@@ -2,36 +2,20 @@
 
 namespace duckdb {
 
-static inline optional<string_t> ExtractFromVal(yyjson_val *val, yyjson_alc *alc, Vector &) {
-	return JSONCommon::WriteVal<yyjson_val>(val, alc);
-}
-
-static inline optional<string_t> ExtractStringFromVal(yyjson_val *val, yyjson_alc *alc, Vector &) {
-	switch (yyjson_get_tag(val)) {
-	case YYJSON_TYPE_NULL | YYJSON_SUBTYPE_NONE:
-		return {};
-	case YYJSON_TYPE_STR | YYJSON_SUBTYPE_NOESC:
-	case YYJSON_TYPE_STR | YYJSON_SUBTYPE_NONE:
-		return string_t(unsafe_yyjson_get_str(val), unsafe_yyjson_get_len(val));
-	default:
-		return JSONCommon::WriteVal<yyjson_val>(val, alc);
-	}
-}
-
 static void ExtractFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::BinaryExecute<string_t>(args, state, result, ExtractFromVal);
+	JSONExecutors::ExecutePath<JSONPathOutput::JSON>(args, state, result);
 }
 
 static void ExtractManyFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::ExecuteMany<string_t>(args, state, result, ExtractFromVal);
+	JSONExecutors::ExecutePaths<JSONPathOutput::JSON>(args, state, result);
 }
 
 static void ExtractStringFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::BinaryExecute<string_t>(args, state, result, ExtractStringFromVal);
+	JSONExecutors::ExecutePath<JSONPathOutput::TEXT>(args, state, result);
 }
 
 static void ExtractStringManyFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::ExecuteMany<string_t>(args, state, result, ExtractStringFromVal);
+	JSONExecutors::ExecutePaths<JSONPathOutput::TEXT>(args, state, result);
 }
 
 static void GetExtractFunctionsInternal(ScalarFunctionSet &set, const LogicalType &input_type) {

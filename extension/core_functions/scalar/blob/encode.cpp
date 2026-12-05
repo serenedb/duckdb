@@ -2,6 +2,7 @@
 #include "utf8proc_wrapper.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
+#include "duckdb/formats/utf8_validation.hpp"
 
 namespace duckdb {
 
@@ -69,23 +70,11 @@ void BinaryDecodeFunction(DataChunk &args, ExpressionState &state, Vector &resul
 		    auto const error_behavior = GetDecodeErrorBehavior(error_option);
 
 		    switch (error_behavior) {
-		    case DecodeErrorBehavior::REPLACE: {
-			    auto target = StringVector::EmptyString(result, input_length);
-			    auto output = target.GetDataWriteable();
-			    memcpy(output, input_data, input_length);
-			    Utf8Proc::MakeValid(output, input_length);
-			    target.Finalize();
-			    return target;
-		    }
+		    case DecodeErrorBehavior::REPLACE:
+			    return RepairUtf8(Utf8Validation::REPLACE_UTF8, result, input_data, input_length);
 
-		    case DecodeErrorBehavior::IGNORE: {
-			    auto new_str = Utf8Proc::RemoveInvalid(input_data, input_length);
-			    auto target = StringVector::EmptyString(result, new_str.size());
-			    auto output = target.GetDataWriteable();
-			    memcpy(output, new_str.data(), new_str.size()); // NOLINT(bugprone-not-null-terminated-result)
-			    target.Finalize();
-			    return target;
-		    }
+		    case DecodeErrorBehavior::IGNORE:
+			    return RepairUtf8(Utf8Validation::IGNORE_UTF8, result, input_data, input_length);
 
 		    case DecodeErrorBehavior::STRICT:
 			    throw ConversionException(
