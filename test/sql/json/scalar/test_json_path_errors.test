@@ -66,3 +66,74 @@ statement error
 SELECT json_extract('{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": 1, "b": [1,}', '$.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
 ----
 Malformed JSON at byte 56 of input: unexpected character.
+
+statement ok
+SET json_strict_paths = false
+
+# the value a path reaches is checked whole, whatever the function returns from it
+statement error
+SELECT json_extract('{"a": 1.2.3}', '$.a')
+----
+Malformed JSON
+
+statement error
+SELECT json_extract('{"a": "c\q"}', '$.a')
+----
+Malformed JSON
+
+statement error
+SELECT json_extract('{"a": nul}', '$.a')
+----
+Malformed JSON
+
+statement error
+SELECT json_extract_string('{"a": nul}', '$.a')
+----
+Malformed JSON
+
+statement error
+SELECT json_extract('{"a": {"b": tru}}', '$.a')
+----
+Malformed JSON
+
+statement error
+SELECT json_exists('{"a": fals}', '$.a')
+----
+Malformed JSON
+
+statement error
+SELECT json_type('{"a": fals}', '$.a')
+----
+Malformed JSON
+
+statement error
+SELECT json_type('{"a": 1.}', '$.a')
+----
+Malformed JSON
+
+statement error
+SELECT json_type('{"a": nul}', '$.a')
+----
+Malformed JSON
+
+statement error
+SELECT json_array_length('{"a": [1, tru]}', '$.a')
+----
+Malformed JSON
+
+statement error
+SELECT json_keys('{"a": {"b": "c\q"}}', '$.a')
+----
+Malformed JSON
+
+# an integer that does not fit in 64 bits is valid JSON
+query III
+SELECT json_extract('{"a": 123456789012345678901234567890}', '$.a'), json_type('{"a": 123456789012345678901234567890}', '$.a'), json_extract('{"a": [123456789012345678901234567890]}', '$.a')
+----
+123456789012345678901234567890	DOUBLE	[123456789012345678901234567890]
+
+# what the path does not reach is not read
+query I
+SELECT json_extract('{"a": 1, "b": tru}', '$.a')
+----
+1
