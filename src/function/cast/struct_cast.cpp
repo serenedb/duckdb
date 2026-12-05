@@ -159,13 +159,13 @@ static bool StructToVarcharCast(Vector &source, Vector &result, idx_t count, Cas
 	Vector varchar_struct(cast_data.target, count);
 	FlatVector::SetSize(varchar_struct, count);
 	StructBoundCastData::StructToStructCast(source, varchar_struct, count, parameters);
-	auto &base_children = StructVector::GetEntries(source);
 
 	// now construct the actual varchar vector
 	auto &child_types = StructType::GetChildTypes(source.GetType());
 	auto &children = StructVector::GetEntries(varchar_struct);
 	auto source_validity = varchar_struct.Validity();
 	vector<VectorIterator<string_t>> child_iterators;
+	child_iterators.reserve(children.size());
 	for (auto &child : children) {
 		child_iterators.emplace_back(child.Values<string_t>());
 	}
@@ -174,6 +174,12 @@ static bool StructToVarcharCast(Vector &source, Vector &result, idx_t count, Cas
 	static constexpr idx_t NULL_LENGTH = 4;
 	auto key_needs_quotes = make_unsafe_uniq_array_uninitialized<bool>(children.size());
 	auto value_needs_quotes = make_unsafe_uniq_array_uninitialized<bool>(children.size());
+	auto &child_texts = cast_data.child_texts;
+	idx_t keys_length = 0;
+	for (idx_t c = 0; c < children.size(); c++) {
+		keys_length += VectorCastHelpers::CalculateEscapedStringLength<true>(child_types[c].first.GetIdentifierName(),
+		                                                                     key_needs_quotes[c]);
+	}
 
 	auto result_data = FlatVector::Writer<string_t>(result, count);
 	for (idx_t r = 0; r < count; r++) {
@@ -183,24 +189,17 @@ static bool StructToVarcharCast(Vector &source, Vector &result, idx_t count, Cas
 		}
 
 		//! Calculate the total length of the row
-		idx_t string_length = 2; // {}
+		idx_t string_length = 2 + keys_length; // {}
 		for (idx_t c = 0; c < children.size(); c++) {
 			if (c > 0) {
 				string_length += SEP_LENGTH;
 			}
-			auto string_length_func =
-			    VectorCastHelpers::ChildText(base_children[c].GetType(),
-			                                 c < cast_data.own_text.size() && cast_data.own_text[c])
-			        .length;
 			auto &child_data = child_iterators[c];
-			auto &name = child_types[c].first;
-			string_length +=
-			    VectorCastHelpers::CalculateEscapedStringLength<true>(name.GetIdentifierName(), key_needs_quotes[c]);
 			string_length += NAME_SEP_LENGTH; // ": "
 			auto child_entry = child_data[r];
 			if (child_entry.IsValid()) {
 				//! Skip the `\`, not a special character outside quotes
-				string_length += string_length_func(child_entry.GetValue(), value_needs_quotes[c]);
+				string_length += child_texts[c].length(child_entry.GetValue(), value_needs_quotes[c]);
 			} else {
 				string_length += NULL_LENGTH;
 			}
@@ -217,10 +216,7 @@ static bool StructToVarcharCast(Vector &source, Vector &result, idx_t count, Cas
 				memcpy(dataptr + offset, ", ", SEP_LENGTH);
 				offset += SEP_LENGTH;
 			}
-			auto write_string_func =
-			    VectorCastHelpers::ChildText(base_children[c].GetType(),
-			                                 c < cast_data.own_text.size() && cast_data.own_text[c])
-			        .write;
+			auto write_string_func = child_texts[c].write;
 
 			auto &name = child_types[c].first;
 			// "{<name>: <value>}"
@@ -386,18 +382,17 @@ BoundCastInfo DefaultCasts::StructCastSwitch(BindCastInput &input, const Logical
 		// bind a cast in which we convert all child entries to VARCHAR entries
 		auto &struct_children = StructType::GetChildTypes(source);
 		child_list_t<LogicalType> varchar_children;
+		varchar_children.reserve(struct_children.size());
 		for (auto &child_entry : struct_children) {
-			varchar_children.push_back(make_pair(child_entry.first, LogicalType::VARCHAR));
+			varchar_children.emplace_back(child_entry.first, LogicalType::VARCHAR);
 		}
-		auto varchar_type = LogicalType::STRUCT(varchar_children);
+		auto varchar_type = LogicalType::STRUCT(std::move(varchar_children));
 		auto cast_data = StructBoundCastData::BindStructToStructCast(input, source, varchar_type);
 		auto &struct_cast_data = cast_data->Cast<StructBoundCastData>();
-		for (auto &child_entry : struct_children) {
-			struct_cast_data.own_text.push_back(VectorCastHelpers::WritesOwnText(input, child_entry.second));
-		}
-		for (idx_t i = 0; i < struct_cast_data.child_cast_info.size(); i++) {
-			NestedToVarcharCast::WrapChildCast(input, struct_cast_data.child_cast_info[i],
-			                                   struct_children[struct_cast_data.source_indexes[i]].second);
+		struct_cast_data.child_texts.reserve(struct_children.size());
+		for (idx_t i = 0; i < struct_children.size(); i++) {
+			struct_cast_data.child_texts.push_back(NestedToVarcharCast::BindChildText(
+			    input, struct_children[i].second, struct_cast_data.child_cast_info[i]));
 		}
 		return BoundCastInfo(StructToVarcharCast, std::move(cast_data), StructBoundCastData::InitStructCastLocalState);
 	}

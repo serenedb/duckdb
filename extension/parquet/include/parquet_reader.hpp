@@ -41,6 +41,8 @@
 #include "resizable_buffer.hpp"
 #include "duckdb/execution/adaptive_filter.hpp"
 #include "duckdb/common/column_index.hpp"
+#include "duckdb/common/random_engine.hpp"
+#include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/common/optional_idx.hpp"
@@ -57,24 +59,12 @@
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "parquet_column_schema.hpp"
-#include "thrift/protocol/TProtocol.h"
 #include "reader/string_column_reader.hpp"
 
-namespace duckdb_apache {
-namespace thrift {
-class TBase;
-} // namespace thrift
-} // namespace duckdb_apache
-
 namespace duckdb_parquet {
-class EncryptionAlgorithm;
-class FileMetaData;
-class RowGroup;
-class SchemaElement;
-
-namespace format {
-class FileMetaData;
-}
+struct FileMetaData;
+struct RowGroup;
+struct SchemaElement;
 } // namespace duckdb_parquet
 
 namespace duckdb {
@@ -147,13 +137,6 @@ const char *EnumUtil::ToChars<ParquetInt96AsOption>(ParquetInt96AsOption value);
 template <>
 ParquetInt96AsOption EnumUtil::FromString<ParquetInt96AsOption>(std::string_view value);
 
-template <>
-const char *EnumUtil::ToChars<StringColumnReader::Utf8ValidationOption>(StringColumnReader::Utf8ValidationOption value);
-
-template <>
-StringColumnReader::Utf8ValidationOption
-EnumUtil::FromString<StringColumnReader::Utf8ValidationOption>(std::string_view value);
-
 struct ParquetScanFilter {
 	ParquetScanFilter(ProjectionIndex filter_idx, TableFilter &filter);
 	~ParquetScanFilter();
@@ -195,7 +178,7 @@ struct ParquetLoggerPrefetchMetrics {
 
 	//! Build a prefetch group
 	void GeneratePrefetchGroup(ThriftFileTransport &trans, vector<ParquetPrefetchColumn> &requested_columns,
-	                           const duckdb_parquet::ColumnChunkList &all_chunks);
+	                           const ArenaSpan<duckdb_parquet::ColumnChunk> &all_chunks);
 };
 
 struct ParquetPrefetchMetrics {
@@ -234,13 +217,18 @@ public:
 	idx_t group_offset;
 	shared_ptr<CachingFileHandle> file_handle;
 	vector<unique_ptr<ColumnReader>> column_readers;
-	duckdb_base_std::unique_ptr<duckdb_apache::thrift::protocol::TProtocol> thrift_file_proto;
+	unique_ptr<ThriftFileTransport> transport;
 
 	//! Set while resuming payload-column decode after the filter-column I/O blocked (vs a fresh row-group pass)
 	bool resuming_payload = false;
 	SelectionVector sel;
 	std::span<const sel_t> lookup_rows;
 	vector<ParquetPageRowRange> lookup_ranges;
+	//! The random numbers of a percentage-based sample pushed into the scan, and the rows a row-count based one
+	//! keeps of the current chunk
+	RandomEngine sample_random {-1};
+	SelectionVector sample_sel;
+	bool sample_random_seeded = false;
 
 	ResizeableBuffer define_buf;
 	ResizeableBuffer repeat_buf;
@@ -255,6 +243,11 @@ public:
 
 	//! Per-thread adaptive filter cache
 	MultiFileAdaptiveFilterCache adaptive_filter_cache;
+	optional_ptr<AdaptiveFilter> filter_order;
+
+	AdaptiveFilter &FilterOrder() {
+		return filter_order ? *filter_order : adaptive_filter_cache.GetAdaptiveFilter();
+	}
 	//! Table filter list
 	vector<ParquetScanFilter> scan_filters;
 	//! true once the filter at this index has driven the surviving row count to zero
@@ -272,15 +265,12 @@ public:
 	//! (optional) pointer to the PhysicalOperator for logging
 	optional_ptr<const PhysicalOperator> op;
 
-	//! Per-thread counters for row groups whose data was read / skipped, incremented as row groups are processed.
-	//! Read in ParquetScanGetMetrics and surfaced as the standard row_groups_scanned / total_row_groups_to_scan
-	//! profiling metrics (the profiler sums them across threads).
+	//! Per-thread counter of the row groups whose scan started, surfaced as the row_groups_scanned profiling metric
 	idx_t row_groups_read = 0;
-	idx_t row_groups_skipped = 0;
 	//! Compressed size of the column chunks of the row groups read, surfaced as bytes_scanned the same way
 	idx_t bytes_scanned = 0;
-	//! Compressed size of the column chunks of the registered row group, counted once its scan starts
-	idx_t pending_bytes_scanned = 0;
+	//! Compressed size of the column chunks of the registered row group, until its scan starts and both are counted
+	optional_idx pending_bytes_scanned;
 
 	//! Prefetch cost model
 	PrefetchCostModelState cost_model_state;
@@ -322,14 +312,13 @@ struct ParquetOptions {
 	idx_t explicit_cardinality = 0;
 	bool can_have_nan = false; // if floats or doubles can contain NaN values (ignored if nan_count is present)
 	ParquetPrefetchStrategyOption prefetch_strategy = ParquetPrefetchStrategyOption::AUTO;
-	StringColumnReader::Utf8ValidationOption utf8_validation_option =
-	    StringColumnReader::Utf8ValidationOption::STRICT_UTF8;
+	Utf8Validation utf8_validation_option = Utf8Validation::STRICT_UTF8;
 	ParquetInt96AsOption int96_as = ParquetInt96AsOption::TIMESTAMP;
 
 	//! Whether invalid UTF-8 in a VARCHAR column (not JSON) is changed as it is read, so that the values no longer lie
 	//! within the statistics and bloom filters of the stored bytes
 	bool RepairsInvalidUTF8() const {
-		return utf8_validation_option != StringColumnReader::Utf8ValidationOption::STRICT_UTF8;
+		return utf8_validation_option != Utf8Validation::STRICT_UTF8;
 	}
 };
 
@@ -407,6 +396,9 @@ public:
 	ParquetIntervalBloomFilterVersion interval_bloom_filter_version {};
 	//! Storage indices of columns where expressions like strlen/octet_length are pushed down
 	unordered_map<idx_t, ParquetReaderProjectionExpression> projection_expressions;
+	//! The TABLESAMPLE pushed into the scan, and the seed of its percentage-based random numbers
+	ScanSamplingInfo sampling;
+	optional_idx sample_seed;
 
 public:
 	string GetReaderType() const override {
@@ -426,7 +418,8 @@ public:
 	AsyncResult ScheduleIO(ClientContext &context, GlobalTableFunctionState &gstate,
 	                       LocalTableFunctionState &lstate) override;
 	AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &global_state,
-	                 LocalTableFunctionState &local_state, DataChunk &chunk) override;
+	                 LocalTableFunctionState &local_state, DataChunk &chunk,
+	                 optional_ptr<const InterruptState> interrupt_state) override;
 	void FinishFile(ClientContext &context, GlobalTableFunctionState &gstate_p) override;
 	//! Skip `num_rows` forward in the currently-open row group WITHOUT decoding them -- each column reader
 	//! skips whole pages (ColumnReader::Skip) instead of decompressing -- and advance offset_in_group. Lets
@@ -451,25 +444,19 @@ public:
 	ParquetIntervalBloomFilterVersion GetIntervalBloomFilterVersion() const {
 		return interval_bloom_filter_version;
 	}
-	string static GetUniqueFileIdentifier(const duckdb_parquet::EncryptionAlgorithm &encryption_algorithm);
 
-	uint32_t Read(duckdb_apache::thrift::TBase &object, TProtocol &iprot) const;
-	uint32_t ReadEncrypted(duckdb_apache::thrift::TBase &object, TProtocol &iprot,
-	                       CryptoMetaData &aad_crypto_metadata) const;
-	uint32_t ReadData(duckdb_apache::thrift::protocol::TProtocol &iprot, const data_ptr_t buffer,
-	                  const uint32_t buffer_size) const;
-	uint32_t ReadDataEncrypted(duckdb_apache::thrift::protocol::TProtocol &iprot, const data_ptr_t buffer,
-	                           const uint32_t buffer_size, CryptoMetaData &aad_crypto_metadata) const;
+	AllocatedData ReadEncrypted(ThriftFileTransport &transport, CryptoMetaData &aad_crypto_metadata) const;
+	uint32_t ReadData(ThriftFileTransport &transport, const data_ptr_t buffer, const uint32_t buffer_size) const;
+	uint32_t ReadDataEncrypted(ThriftFileTransport &transport, const data_ptr_t buffer, const uint32_t buffer_size,
+	                           CryptoMetaData &aad_crypto_metadata) const;
 
 	unique_ptr<BaseStatistics> ReadStatistics(const Identifier &name);
+	unique_ptr<BaseStatistics> ReadStatistics(idx_t file_col_idx);
 
 	CachingFileHandle &GetHandle() {
 		return *file_handle;
 	}
 
-	static unique_ptr<BaseStatistics> ReadStatistics(ClientContext &context, ParquetOptions parquet_options,
-	                                                 shared_ptr<ParquetFileMetadataCache> metadata,
-	                                                 const Identifier &name);
 	static unique_ptr<BaseStatistics> ReadStatistics(ClientContext &context, const ParquetUnionData &union_data,
 	                                                 const Identifier &name);
 	//! The statistics of a virtual column of a file, read from its metadata

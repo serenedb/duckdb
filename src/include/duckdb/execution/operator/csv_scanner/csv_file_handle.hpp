@@ -29,7 +29,6 @@ public:
 	mutex main_mutex;
 
 	bool CanSeek() const;
-	void Seek(idx_t position) const;
 	bool OnDiskFile() const;
 	bool IsPipe() const;
 
@@ -47,18 +46,20 @@ public:
 
 	//! Random-access read that bypasses the handle's seek state, only valid for files with known buffer ranges
 	void ReadAt(void *buffer, idx_t nr_bytes, idx_t position);
+	FileHandle &Handle() const {
+		return *file_handle;
+	}
 
 	string ReadLine();
 
 	string GetFilePath();
 
 	static unique_ptr<FileHandle> OpenFileHandle(FileSystem &fs, Allocator &allocator, const OpenFileInfo &file,
-	                                             FileCompressionType compression);
+	                                             FileCompressionType compression, CachingMode caching_mode);
 	static unique_ptr<CSVFileHandle> OpenFile(ClientContext &context, const OpenFileInfo &file,
-	                                          const CSVReaderOptions &options);
+	                                          const CSVReaderOptions &options, CachingMode caching_mode);
 	FileCompressionType compression_type;
 
-	double GetProgress() const;
 	//! The number of (decompressed) bytes that have been read from the file
 	idx_t UncompressedBytesRead() const {
 		return uncompressed_bytes_read.load(std::memory_order_relaxed);
@@ -68,22 +69,25 @@ public:
 	idx_t TakeStoredBytesRead() {
 		return stored_bytes_untaken.exchange(0);
 	}
-	void AddStoredBytesRead(idx_t bytes) {
-		stored_bytes_untaken += bytes;
+	idx_t StoredPosition() const {
+		return stored_bytes_counted.load(std::memory_order_relaxed);
 	}
+
+	void IgnoreChecksums();
 
 private:
 	Context &context;
 	unique_ptr<FileHandle> file_handle;
 	CSVEncoder encoder;
 	const OpenFileInfo file;
+	const bool postgres_errors;
 	bool can_seek = false;
 	bool on_disk_file = false;
 	bool is_pipe = false;
 	atomic<idx_t> uncompressed_bytes_read {0};
 	atomic<idx_t> stored_bytes_untaken {0};
 	//! How far into the stored file sequential reads have counted, so a read again after a seek is not counted twice
-	idx_t stored_bytes_counted = 0;
+	atomic<idx_t> stored_bytes_counted {0};
 
 	idx_t file_size = 0;
 

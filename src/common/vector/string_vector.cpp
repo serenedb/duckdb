@@ -252,4 +252,17 @@ void StringVector::AddHeapReference(Vector &vector, const Vector &other) {
 	vector.AddHeapReference(other);
 }
 
+ResultArena::ResultArena(Allocator &allocator) : allocator(allocator) {
+}
+
+ArenaAllocator &ResultArena::Next(Vector &result) {
+	if (arena && arena.use_count() == 1) {
+		arena->Reset();
+	} else {
+		arena = make_shared_ptr<ArenaAllocator>(allocator);
+	}
+	StringVector::AddAuxiliaryData(result, make_uniq<SharedDataHolder<ArenaAllocator>>(arena));
+	return *arena;
+}
+
 } // namespace duckdb

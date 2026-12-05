@@ -1,0 +1,22 @@
+# name: test/sql/copy/csv/rejects/csv_rejects_empty_first_row.test
+# description: An empty first line that fails its cast is rejected at the file start with an empty line text
+# group: [rejects]
+
+statement ok
+COPY (SELECT chr(10) || '1' || chr(10) || '2' AS line) TO '{TEMP_DIR}/empty_first.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query I
+SELECT a FROM read_csv('{TEMP_DIR}/empty_first.csv', columns = {'a': 'INTEGER'}, header = false, auto_detect = false, force_not_null = ['a'], store_rejects = true, rejects_table = 'empty_rejects', rejects_scan = 'empty_scans') ORDER BY a
+----
+1
+2
+
+query IIIIII
+SELECT line, line_byte_position, byte_position, error_type, column_name, csv_line FROM empty_rejects
+----
+1	1	1	CAST	a	(empty)
+
+statement error
+SELECT a FROM read_csv('{TEMP_DIR}/empty_first.csv', columns = {'a': 'INTEGER'}, header = false, auto_detect = false, force_not_null = ['a'])
+----
+CSV Error on Line: 1

@@ -13,6 +13,8 @@
 #include "duckdb/common/enums/file_compression_type.hpp"
 #include "json_enums.hpp"
 #include "duckdb/common/types/type_map.hpp"
+#include "duckdb/formats/utf8_validation.hpp"
+#include "duckdb/formats/value_codecs.hpp"
 #include "duckdb/function/scalar/strftime_format.hpp"
 
 namespace duckdb {
@@ -101,6 +103,9 @@ struct JSONReaderOptions {
 	FileCompressionType compression = FileCompressionType::AUTO_DETECT;
 	//! Whether or not we should ignore malformed JSON (default to NULL)
 	bool ignore_errors = false;
+	bool strict = false;
+	Utf8Validation utf8_validation = Utf8Validation::STRICT_UTF8;
+	ValueRendering rendering = ValueRendering::NATIVE;
 	//! Maximum JSON object size (defaults to 16MB minimum)
 	idx_t maximum_object_size = 16777216;
 	//! Whether we auto-detect a schema
@@ -111,8 +116,8 @@ struct JSONReaderOptions {
 	bool auto_detect_specified = false;
 	//! Sample size for detecting schema
 	idx_t sample_size = idx_t(STANDARD_VECTOR_SIZE) * 10;
-	//! Max depth we go to detect nested JSON schema (defaults to unlimited)
-	idx_t max_depth = NumericLimits<idx_t>::Maximum();
+	//! Max depth we go to detect nested JSON schema, deeper values are JSON
+	idx_t max_depth = JSONCommon::MAX_RECURSION_DEPTH;
 	//! We divide the number of appearances of each JSON field by the auto-detection sample size
 	//! If the average over the fields of an object is less than this threshold,
 	//! we default to the MAP type with value type of merged field types

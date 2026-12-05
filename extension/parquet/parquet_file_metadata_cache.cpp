@@ -18,12 +18,11 @@
 
 namespace duckdb {
 
-ParquetFileMetadataCache::ParquetFileMetadataCache(unique_ptr<ParquetMetadata> metadata_p, CachingFileHandle &handle,
-                                                   unique_ptr<GeoParquetFileMetadata> geo_metadata,
-                                                   unique_ptr<FileCryptoMetaData> crypto_metadata,
+ParquetFileMetadataCache::ParquetFileMetadataCache(unique_ptr<ParquetFooterView> footer_p, CachingFileHandle &handle,
+                                                   unique_ptr<GeoParquetFileMetadata> geo_metadata, bool encrypted,
                                                    string encryption_key_hash_p, idx_t footer_size)
-    : metadata(std::move(metadata_p)), geo_metadata(std::move(geo_metadata)),
-      crypto_metadata(std::move(crypto_metadata)), encryption_key_hash(std::move(encryption_key_hash_p)),
+    : footer(std::move(footer_p)), metadata(&footer->root), geo_metadata(std::move(geo_metadata)),
+      crypto_metadata(encrypted ? &footer->crypto : nullptr), encryption_key_hash(std::move(encryption_key_hash_p)),
       footer_size(footer_size), last_modified(handle.GetLastModifiedTime()), version_tag(handle.GetVersionTag()) {
 }
 
@@ -39,18 +38,12 @@ optional_idx ParquetFileMetadataCache::GetEstimatedCacheMemory() const {
 	// Base memory consumption
 	idx_t memory = sizeof(*this);
 
-	if (metadata) {
-		memory += sizeof(duckdb_parquet::FileMetaData) + metadata->arena.AllocationSize();
-	}
+	memory += sizeof(ParquetFooterView) + footer->size + footer->arena.AllocationSize();
+	memory += footer->crypto_bytes.GetLength();
 	if (geo_metadata) {
 		memory +=
 		    sizeof(GeoParquetFileMetadata) + geo_metadata->GetColumnMeta().size() * sizeof(GeoParquetColumnMetadata);
 	}
-	if (crypto_metadata) {
-		memory += sizeof(FileCryptoMetaData);
-	}
-
-	memory += footer_size;
 	memory += encryption_key_hash.size();
 	memory += version_tag.size();
 

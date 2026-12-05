@@ -25,8 +25,9 @@ data_ptr_t ReallocateSmallVariantBuffer(PrivateAllocatorData *data, data_ptr_t p
 
 struct VariantSizeData {
 	VariantSizeData()
-	    : output(LogicalType::VARIANT(), 1), keys_arena(Allocator::DefaultAllocator()), variant_data(output),
-	      result(variant_data, offsets, dictionary, keys_arena, keys_selvec, Allocator::DefaultAllocator()) {
+	    : output(LogicalType::VARIANT(), 1), keys_arena(Allocator::DefaultAllocator()),
+	      json_inputs(JSON_TYPE_READ_FLAGS, Allocator::DefaultAllocator()), variant_data(output),
+	      result(variant_data, offsets, dictionary, keys_arena, keys_selvec, json_inputs) {
 		offsets.Initialize(Allocator::DefaultAllocator(),
 		                   {LogicalType::UINTEGER, LogicalType::UINTEGER, LogicalType::UINTEGER, LogicalType::UINTEGER},
 		                   1);
@@ -38,6 +39,7 @@ struct VariantSizeData {
 
 	void Reset() {
 		duckdb::variant::InitializeOffsets(offsets, 1);
+		json_inputs.Start();
 	}
 
 	uint32_t &BlobOffset() {
@@ -49,6 +51,7 @@ struct VariantSizeData {
 	SelectionVector keys_selvec;
 	OrderedOwningStringMap<uint32_t> dictionary;
 	ArenaAllocator keys_arena;
+	duckdb::variant::JSONVariantInputs json_inputs;
 	VariantVectorData variant_data;
 	duckdb::variant::ToVariantGlobalResultData result;
 };
@@ -153,16 +156,18 @@ TEST_CASE("VARIANT JSON size pass rejects overflowing blob offsets", "[variant][
 TEST_CASE("VARIANT JSON string sizes include the length prefix without wrapping", "[variant][variant_size]") {
 	VariantSizeData data;
 	const auto maximum = NumericLimits<uint32_t>::Maximum();
-	duckdb_yyjson::yyjson_val value {};
+	JSONNode value {};
+	value.type = JSONValueType::STRING;
+	value.str = "";
 	// The size pass only reads this descriptor's length.
-	REQUIRE(duckdb_yyjson::yyjson_set_strn(&value, "", maximum - 5));
-	REQUIRE(duckdb::variant::ConvertJSONPrimitive<false>(&value, data.result, 0, true));
+	value.size = maximum - 5;
+	duckdb::variant::ConvertJSONPrimitive<false>(value, data.result, 0);
 	REQUIRE(data.BlobOffset() == maximum);
 
 	for (auto length : {maximum - 4, maximum}) {
 		data.Reset();
-		REQUIRE(duckdb_yyjson::yyjson_set_strn(&value, "", length));
-		REQUIRE_THROWS_WITH(duckdb::variant::ConvertJSONPrimitive<false>(&value, data.result, 0, true),
+		value.size = length;
+		REQUIRE_THROWS_WITH(duckdb::variant::ConvertJSONPrimitive<false>(value, data.result, 0),
 		                    Catch::Matchers::Contains("encoded row size exceeds the maximum"));
 	}
 }

@@ -252,8 +252,9 @@ private:
 template <class SRC, class TGT, class OP>
 class StandardColumnWriterState : public PrimitiveColumnWriterState {
 public:
-	StandardColumnWriterState(ParquetWriter &writer, duckdb_parquet::RowGroup &row_group, idx_t col_idx)
-	    : PrimitiveColumnWriterState(writer, row_group, col_idx),
+	StandardColumnWriterState(ParquetWriter &writer, duckdb_parquet::RowGroup &row_group, ArenaAllocator &arena,
+	                          idx_t col_idx)
+	    : PrimitiveColumnWriterState(writer, row_group, arena, col_idx),
 	      dictionary(BufferAllocator::Get(writer.GetContext()),
 	                 writer.DictionarySizeLimit().IsValid() ? writer.DictionarySizeLimit().GetIndex()
 	                                                        : NumericCast<idx_t>(row_group.num_rows) / 5,
@@ -266,10 +267,11 @@ public:
 	idx_t dictionary_values = 0;
 
 	PrimitiveDictionary<SRC, TGT, OP> dictionary;
+	vector<uint32_t> dictionary_indices;
 	duckdb_parquet::Encoding::type encoding;
 	SortednessTracker<SRC> sortedness;
 	//! Scratch for the analyze entry shortcut, reused across the row group's vectors
-	vector<bool> inserted_entries;
+	vector<uint32_t> entry_indexes;
 };
 
 template <class SRC, class TGT, class OP>
@@ -277,10 +279,12 @@ class StandardWriterPageState : public ColumnWriterPageState {
 public:
 	explicit StandardWriterPageState(const idx_t total_value_count, const idx_t estimated_page_size,
 	                                 duckdb_parquet::Encoding::type encoding_p,
-	                                 const PrimitiveDictionary<SRC, TGT, OP> &dictionary_p)
+	                                 const PrimitiveDictionary<SRC, TGT, OP> &dictionary_p,
+	                                 const uint32_t *dictionary_indices_p)
 	    : encoding(encoding_p), dbp_initialized(false), dbp_encoder(total_value_count), dlba_initialized(false),
 	      dlba_encoder(total_value_count, estimated_page_size), bss_initialized(false),
-	      bss_encoder(total_value_count, sizeof(TGT)), dictionary(dictionary_p), dict_written_value(false),
+	      bss_encoder(total_value_count, sizeof(TGT)), dictionary(dictionary_p),
+	      dictionary_indices(dictionary_indices_p), dict_written_value(false),
 	      dict_bit_width(RleBpDecoder::ComputeBitWidthFromValueCount(dictionary.GetSize())),
 	      dict_encoder(dict_bit_width) {
 	}
@@ -296,6 +300,7 @@ public:
 	BssEncoder bss_encoder;
 
 	const PrimitiveDictionary<SRC, TGT, OP> &dictionary;
+	const uint32_t *dictionary_indices;
 	bool dict_written_value;
 	uint32_t dict_bit_width;
 	RleBpEncoder dict_encoder;
@@ -318,13 +323,16 @@ public:
 	static constexpr idx_t MIN_PREFIX_VALUES = 1024;
 	//! Fallback filters are skipped unless the column chunk is estimated to be this many times larger
 	static constexpr idx_t MIN_COLUMN_TO_FILTER_RATIO = 4;
+	static constexpr uint32_t UNRESOLVED = NumericLimits<uint32_t>::Maximum();
 
 public:
-	unique_ptr<ColumnWriterState> InitializeWriteState(duckdb_parquet::RowGroup &row_group) override {
-		auto result = make_uniq<StandardColumnWriterState<SRC, TGT, OP>>(writer, row_group, row_group.columns.size());
+	unique_ptr<ColumnWriterState> InitializeWriteState(duckdb_parquet::RowGroup &row_group,
+	                                                   ArenaAllocator &arena) override {
+		auto result =
+		    make_uniq<StandardColumnWriterState<SRC, TGT, OP>>(writer, row_group, arena, row_group.columns.size());
 		result->encoding = writer.GetParquetVersion() == ParquetVersion::V1 ? duckdb_parquet::Encoding::PLAIN_DICTIONARY
 		                                                                    : duckdb_parquet::Encoding::RLE_DICTIONARY;
-		RegisterToRowGroup(row_group);
+		RegisterToRowGroup(row_group, arena);
 		return std::move(result);
 	}
 
@@ -332,10 +340,20 @@ public:
 	                                                      idx_t page_idx) override {
 		auto &state = state_p.Cast<StandardColumnWriterState<SRC, TGT, OP>>();
 		const auto &page_info = state_p.page_info[page_idx];
+		const uint32_t *dictionary_indices = nullptr;
+		if (!state.dictionary_indices.empty()) {
+			idx_t first_value = 0;
+			for (idx_t i = 0; i < page_idx; i++) {
+				const auto &previous = state_p.page_info[i];
+				first_value += previous.row_count - (previous.empty_count + previous.null_count);
+			}
+			D_ASSERT(first_value <= state.dictionary_indices.size());
+			dictionary_indices = state.dictionary_indices.data() + first_value;
+		}
 		// The prepared page size bounds the string payload for DELTA_LENGTH_BYTE_ARRAY.
 		auto result = make_uniq<StandardWriterPageState<SRC, TGT, OP>>(
 		    page_info.row_count - (page_info.empty_count + page_info.null_count), page_info.estimated_page_size,
-		    state.encoding, state.dictionary);
+		    state.encoding, state.dictionary, dictionary_indices);
 		return std::move(result);
 	}
 
@@ -395,6 +413,9 @@ public:
 
 	void Analyze(ColumnWriterState &state_p, ColumnWriterState *parent, Vector &vector, idx_t count) override {
 		auto &state = state_p.Cast<StandardColumnWriterState<SRC, TGT, OP>>();
+		if (state.dictionary.IsFull() && !state.bloom_filter) {
+			return;
+		}
 		switch (vector.GetVectorType()) {
 		case VectorType::FLAT_VECTOR:
 			AnalyzeInput(state, parent, FlatColumnInput<SRC>(vector), count);
@@ -422,6 +443,7 @@ public:
 		auto &state = state_p.Cast<StandardColumnWriterState<SRC, TGT, OP>>();
 		if (state.dictionary.GetSize() == 0 || state.dictionary.IsFull()) {
 			state.dictionary.Reset();
+			state.dictionary_indices = vector<uint32_t>();
 			if (writer.GetParquetVersion() == ParquetVersion::V1) {
 				// Can't do the cool stuff for V1
 				state.encoding = duckdb_parquet::Encoding::PLAIN;
@@ -460,7 +482,7 @@ public:
 	}
 
 	bool SupportsBloomFilterFallback() const override {
-		return !std::is_same<TGT, Int96>::value && !std::is_same<OP, ParquetGeometryOperator>::value &&
+		return !std::is_same<TGT, Int96>::value && !std::is_base_of<ParquetBaseGeoOperator, OP>::value &&
 		       OP::template WritesBloomFilter<SRC, TGT>();
 	}
 
@@ -529,6 +551,8 @@ public:
 		// flush the dictionary page and add it to the to-be-written pages
 		auto dictionary_size = state.dictionary.GetSize();
 		WriteDictionary(state, state.dictionary.TakeTargetData(), dictionary_size);
+		state.dictionary.Reset();
+		state.dictionary_indices = vector<uint32_t>();
 		// bloom filter will be queued for writing in ParquetWriter::BufferBloomFilter one level up
 	}
 
@@ -564,22 +588,23 @@ private:
 		}
 	}
 
-	void InsertAnalyzedValue(StandardColumnWriterState<SRC, TGT, OP> &state, const SRC &src_value) {
+	uint32_t InsertAnalyzedValue(StandardColumnWriterState<SRC, TGT, OP> &state, const SRC &src_value) {
 		if (!state.dictionary.IsFull()) {
-			state.dictionary.template Insert<true>(src_value);
+			const auto index = state.dictionary.template Insert<true>(src_value);
 			if (!state.dictionary.IsFull()) {
-				return;
+				return index;
 			}
 			StartBloomFilterFallback(state);
 		}
 		if (state.bloom_filter) {
 			InsertBloomFilterValue(*state.bloom_filter, src_value, OP::template Operation<SRC, TGT>(src_value));
 		}
+		return 0;
 	}
 
-	void AnalyzeValue(StandardColumnWriterState<SRC, TGT, OP> &state, const SRC &src_value) {
+	uint32_t AnalyzeValue(StandardColumnWriterState<SRC, TGT, OP> &state, const SRC &src_value) {
 		CountAnalyzedValue(state);
-		InsertAnalyzedValue(state, src_value);
+		return InsertAnalyzedValue(state, src_value);
 	}
 
 	//! Extrapolates the distinct count, assuming the values seen so far are drawn uniformly from a fixed set
@@ -666,6 +691,24 @@ private:
 	template <class INPUT>
 	void AnalyzeInput(StandardColumnWriterState<SRC, TGT, OP> &state, ColumnWriterState *parent, INPUT input,
 	                  idx_t count) {
+		if (parent || state.dictionary.IsFull()) {
+			AnalyzeRows(state, parent, input, count, [](uint32_t) {});
+			return;
+		}
+		auto &indices = state.dictionary_indices;
+		if (indices.empty()) {
+			indices.reserve(NumericCast<idx_t>(state.row_group.num_rows));
+		}
+		const auto first_index = indices.size();
+		indices.resize(first_index + count);
+		auto next_index = indices.data() + first_index;
+		AnalyzeRows(state, parent, input, count, [&](uint32_t index) { *next_index++ = index; });
+		indices.resize(NumericCast<idx_t>(next_index - indices.data()));
+	}
+
+	template <class INPUT, class KEEP>
+	void AnalyzeRows(StandardColumnWriterState<SRC, TGT, OP> &state, ColumnWriterState *parent, INPUT input,
+	                 idx_t count, KEEP keep_index) {
 		idx_t vector_index = 0;
 
 		const bool check_parent_empty = parent && !parent->is_empty.empty();
@@ -678,7 +721,7 @@ private:
 		// Sortedness tracking needs the values in row order, so it keeps the per-row path
 		const bool track_sortedness = TracksSortedness(state);
 
-		if (!check_parent_empty && !track_sortedness && InsertReferencedEntries(state, input, vcount)) {
+		if (!check_parent_empty && !track_sortedness && InsertReferencedEntries(state, input, vcount, keep_index)) {
 			return;
 		}
 		if (!check_parent_empty && input.CannotHaveNull()) {
@@ -687,7 +730,7 @@ private:
 				state.sortedness.Update(input.Value(i));
 			}
 			for (; vector_index < vcount; vector_index++) {
-				AnalyzeValue(state, input.Value(vector_index));
+				keep_index(AnalyzeValue(state, input.Value(vector_index)));
 			}
 		} else {
 			for (idx_t i = 0; i < vcount; i++) {
@@ -698,7 +741,7 @@ private:
 					if (track_sortedness) {
 						state.sortedness.Update(input.Value(vector_index));
 					}
-					AnalyzeValue(state, input.Value(vector_index));
+					keep_index(AnalyzeValue(state, input.Value(vector_index)));
 				}
 				vector_index++;
 			}
@@ -708,33 +751,34 @@ private:
 		}
 	}
 
-	template <class INPUT, typename std::enable_if<!INPUT::HAS_ENTRIES, int>::type = 0>
-	bool InsertReferencedEntries(StandardColumnWriterState<SRC, TGT, OP> &state, INPUT input, idx_t count) {
+	template <class INPUT, class KEEP, typename std::enable_if<!INPUT::HAS_ENTRIES, int>::type = 0>
+	bool InsertReferencedEntries(StandardColumnWriterState<SRC, TGT, OP> &state, INPUT input, idx_t count,
+	                             KEEP &keep_index) {
 		return false;
 	}
 
 	//! Insert each referenced entry once, at the row that first references it. Inserting an entry again is a no-op,
 	//! so this builds the dictionary that inserting every row builds
-	template <class INPUT, typename std::enable_if<INPUT::HAS_ENTRIES, int>::type = 0>
-	bool InsertReferencedEntries(StandardColumnWriterState<SRC, TGT, OP> &state, INPUT input, idx_t count) {
+	template <class INPUT, class KEEP, typename std::enable_if<INPUT::HAS_ENTRIES, int>::type = 0>
+	bool InsertReferencedEntries(StandardColumnWriterState<SRC, TGT, OP> &state, INPUT input, idx_t count,
+	                             KEEP &keep_index) {
 		const auto entry_count = input.EntryCount();
 		if (entry_count > count) {
 			// a dictionary larger than the rows costs more to resolve per entry than per row
 			return false;
 		}
-		auto &inserted = state.inserted_entries;
-		inserted.assign(entry_count, false);
+		auto &entry_indexes = state.entry_indexes;
+		entry_indexes.assign(entry_count, UNRESOLVED);
 		for (idx_t row = 0; row < count; row++) {
 			if (!input.RowIsValid(row)) {
 				continue;
 			}
 			CountAnalyzedValue(state);
-			const auto entry = input.Entry(row);
-			if (inserted[entry]) {
-				continue;
+			auto &entry_index = entry_indexes[input.Entry(row)];
+			if (entry_index == UNRESOLVED) {
+				entry_index = InsertAnalyzedValue(state, input.Value(row));
 			}
-			inserted[entry] = true;
-			InsertAnalyzedValue(state, input.Value(row));
+			keep_index(entry_index);
 		}
 		return true;
 	}
@@ -768,6 +812,17 @@ private:
 		}
 	}
 
+	template <bool ALL_VALID, class INPUT>
+	void WriteKeptIndexes(WriteStream &temp_writer, ColumnWriterStatistics *stats,
+	                      StandardWriterPageState<SRC, TGT, OP> &page_state, INPUT input, idx_t r, idx_t chunk_end) {
+		WriteDictionaryRows<ALL_VALID>(temp_writer, stats, page_state, input, r, chunk_end,
+		                               [&](idx_t, const SRC &src_value) {
+			                               const auto index = *page_state.dictionary_indices++;
+			                               D_ASSERT(index == page_state.dictionary.GetIndex(src_value));
+			                               return index;
+		                               });
+	}
+
 	template <bool ALL_VALID, class INPUT, typename std::enable_if<!INPUT::HAS_ENTRIES, int>::type = 0>
 	void WriteDictionaryIndexes(WriteStream &temp_writer, ColumnWriterStatistics *stats,
 	                            StandardWriterPageState<SRC, TGT, OP> &page_state, INPUT input, idx_t r,
@@ -790,7 +845,6 @@ private:
 			    [&](idx_t, const SRC &src_value) { return page_state.dictionary.GetIndex(src_value); });
 			return;
 		}
-		static constexpr uint32_t UNRESOLVED = NumericLimits<uint32_t>::Maximum();
 		auto &entry_indexes = page_state.entry_indexes;
 		entry_indexes.assign(entry_count, UNRESOLVED);
 		WriteDictionaryRows<ALL_VALID>(temp_writer, stats, page_state, input, r, chunk_end,
@@ -827,7 +881,11 @@ private:
 				}
 			}
 
-			WriteDictionaryIndexes<ALL_VALID>(temp_writer, stats, page_state, input, r, chunk_end);
+			if (page_state.dictionary_indices) {
+				WriteKeptIndexes<ALL_VALID>(temp_writer, stats, page_state, input, r, chunk_end);
+			} else {
+				WriteDictionaryIndexes<ALL_VALID>(temp_writer, stats, page_state, input, r, chunk_end);
+			}
 			break;
 		}
 		case duckdb_parquet::Encoding::DELTA_BINARY_PACKED: {

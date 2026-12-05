@@ -53,15 +53,12 @@ static bool MapToVarcharCast(Vector &source, Vector &result, idx_t count, CastPa
 	static constexpr const idx_t NULL_LENGTH = 4;
 	static constexpr const idx_t INVALID_LENGTH = 7;
 
-	auto &key_vec = MapVector::GetKeys(source);
-	auto &value_vec = MapVector::GetValues(source);
-
-	const auto &own_text = parameters.cast_data->Cast<ListBoundCastData>().own_text;
-	const auto key_text = VectorCastHelpers::ChildText(key_vec.GetType(), own_text.size() == 2 && own_text[0]);
+	const auto &child_texts = parameters.cast_data->Cast<ListBoundCastData>().child_texts;
+	const auto &key_text = child_texts[0];
 	auto key_strlen_func = key_text.length;
 	auto key_write_func = key_text.write;
 
-	const auto value_text = VectorCastHelpers::ChildText(value_vec.GetType(), own_text.size() == 2 && own_text[1]);
+	const auto &value_text = child_texts[1];
 	auto value_strlen_func = value_text.length;
 	auto value_write_func = value_text.write;
 
@@ -206,18 +203,16 @@ BoundCastInfo DefaultCasts::MapCastSwitch(BindCastInput &input, const LogicalTyp
 		auto varchar_type = LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR);
 		auto cast_data = ListBoundCastData::BindListToListCast(input, source, varchar_type);
 		auto &list_cast_data = cast_data->Cast<ListBoundCastData>();
-		list_cast_data.own_text = {VectorCastHelpers::WritesOwnText(input, MapType::KeyType(source)),
-		                           VectorCastHelpers::WritesOwnText(input, MapType::ValueType(source))};
 		// the entries are cast as STRUCT(key, value)
 		auto entry_cast_data = list_cast_data.child_cast_info.GetCastData();
-		if (entry_cast_data) {
-			auto &struct_cast_data = entry_cast_data->Cast<StructBoundCastData>();
-			D_ASSERT(struct_cast_data.child_cast_info.size() == 2);
-			auto &entry_children = StructType::GetChildTypes(ListType::GetChildType(source));
-			for (idx_t i = 0; i < struct_cast_data.child_cast_info.size(); i++) {
-				NestedToVarcharCast::WrapChildCast(input, struct_cast_data.child_cast_info[i],
-				                                   entry_children[struct_cast_data.source_indexes[i]].second);
+		auto &entry_children = StructType::GetChildTypes(ListType::GetChildType(source));
+		for (idx_t i = 0; i < entry_children.size(); i++) {
+			optional_ptr<BoundCastInfo> child_cast;
+			if (entry_cast_data) {
+				child_cast = entry_cast_data->Cast<StructBoundCastData>().child_cast_info[i];
 			}
+			list_cast_data.child_texts.push_back(
+			    NestedToVarcharCast::BindChildText(input, entry_children[i].second, child_cast));
 		}
 		return BoundCastInfo(MapToVarcharCast, std::move(cast_data), ListBoundCastData::InitListLocalState);
 	}

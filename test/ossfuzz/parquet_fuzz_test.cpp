@@ -7,11 +7,11 @@
 // NEVER reaches the Parquet stack, because that requires reading an actual
 // Parquet file from disk via read_parquet(). As a result the entire Parquet
 // binary-deserialization surface is at ~0% coverage in production:
-//   * third_party/parquet/parquet_types.cpp  (Thrift-generated metadata structs)
-//   * third_party/thrift                       (compact-protocol footer decode)
+//   * third_party/parquet                      (metadata structs, compact-protocol
+//                                               footer decode)
 //   * extension/parquet/*                      (column readers, page/dictionary/
 //                                               RLE/bit-packing decoders)
-//   * third_party/{zstd,brotli} and common/gzip decompress (column-chunk decompression)
+//   * third_party/{zstd,brotli,zlib}           (column-chunk decompression)
 //
 // Parquet is a complex binary columnar format routinely read from untrusted
 // sources, and the metadata footer is Thrift-deserialized before any sanity

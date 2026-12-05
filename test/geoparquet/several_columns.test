@@ -1,0 +1,24 @@
+# name: test/geoparquet/several_columns.test
+# description: The GeoParquet metadata lists the geometry columns in the order of the file
+# group: [geoparquet]
+
+require parquet
+
+require json
+
+loop i 0 5
+
+statement ok
+COPY (
+	SELECT 'POINT(1 2)'::GEOMETRY AS b, 42 AS i, 'POINT(3 4)'::GEOMETRY AS a, 'POINT(5 6)'::GEOMETRY AS d,
+	       'POINT M(7 8 9)'::GEOMETRY AS e, 'POINT(7 8)'::GEOMETRY AS c
+) TO '{TEST_DIR}/several_columns.parquet';
+
+query II
+SELECT decode(value)->>'$.primary_column', json_keys(decode(value), '$.columns')
+FROM parquet_kv_metadata('{TEST_DIR}/several_columns.parquet')
+WHERE decode(key) = 'geo';
+----
+b	[b, a, d, c]
+
+endloop

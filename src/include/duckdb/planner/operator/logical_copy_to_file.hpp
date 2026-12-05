@@ -63,7 +63,7 @@ public:
 
 	vector<Identifier> names;
 	vector<LogicalType> expected_types;
-	//! The names and types of the copied query before the copy function changes them, for RETURN_COLUMN_TYPES
+	//! The names and types of the copied query before the copy function changes them
 	vector<Identifier> query_names;
 	vector<LogicalType> query_types;
 

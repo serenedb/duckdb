@@ -63,8 +63,49 @@ void MapVector::CreateKeySortKeys(const Vector &keys, Vector &result) {
 	CreateSortKeyHelpers::CreateSortKey(normalized, modifiers, result);
 }
 
-MapValidityChecker::MapValidityChecker(const Vector &lists, const Vector &keys)
-    : entries(lists.Values<list_entry_t>()), keys(keys), key_validity(keys.Validity()) {
+MapValidityChecker::MapValidityChecker(const Vector &lists, const Vector &keys, idx_t first_key)
+    : entries(lists.Values<list_entry_t>()), keys(keys), key_validity(keys.Validity()), first_key(first_key) {
+}
+
+void MapValidityChecker::LoadComparableKeys() {
+	if (keys.GetType().InternalType() == PhysicalType::VARCHAR) {
+		comparable_keys = make_uniq<VectorIterator<string_t>>(keys);
+		return;
+	}
+	sort_keys = make_uniq<Vector>(LogicalType::BLOB, keys.size() - first_key);
+	if (first_key == 0) {
+		MapVector::CreateKeySortKeys(keys, *sort_keys);
+	} else {
+		MapVector::CreateKeySortKeys(Vector(keys, first_key, keys.size()), *sort_keys);
+	}
+	first_comparable = first_key;
+	comparable_keys = make_uniq<VectorIterator<string_t>>(*sort_keys);
+}
+
+bool MapValidityChecker::RepeatsValidMap(const list_entry_t &list) const {
+	if (list.length != valid_map.length) {
+		return false;
+	}
+	for (idx_t i = 0; i < list.length; i++) {
+		const auto key = list.offset + i;
+		if (!key_validity.IsValid(key) || ComparableKey(key) != ComparableKey(valid_map.offset + i)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool MapValidityChecker::SeenBefore(const list_entry_t &list, idx_t key) {
+	const auto &value = ComparableKey(key);
+	if (list.length > PAIRWISE_KEYS) {
+		return !seen.insert(value).second;
+	}
+	for (idx_t other = list.offset; other < key; other++) {
+		if (ComparableKey(other) == value) {
+			return true;
+		}
+	}
+	return false;
 }
 
 MapInvalidReason MapValidityChecker::CheckRow(idx_t row) {
@@ -75,21 +116,27 @@ MapInvalidReason MapValidityChecker::CheckRow(idx_t row) {
 	auto &list = entry.GetValue();
 	const bool check_duplicates = list.length > 1;
 	if (check_duplicates) {
-		if (!sort_keys) {
-			sort_key_data = make_uniq<Vector>(LogicalType::BLOB, keys.size());
-			MapVector::CreateKeySortKeys(keys, *sort_key_data);
-			sort_keys = make_uniq<VectorIterator<string_t>>(*sort_key_data);
+		if (!comparable_keys) {
+			LoadComparableKeys();
 		}
-		seen.clear();
+		if (RepeatsValidMap(list)) {
+			return MapInvalidReason::VALID;
+		}
+		if (list.length > PAIRWISE_KEYS) {
+			seen.clear();
+		}
 	}
 	for (idx_t i = 0; i < list.length; i++) {
 		const auto key = list.offset + i;
 		if (!key_validity.IsValid(key)) {
 			return MapInvalidReason::NULL_KEY;
 		}
-		if (check_duplicates && !seen.insert((*sort_keys)[key].GetValue()).second) {
+		if (check_duplicates && SeenBefore(list, key)) {
 			return MapInvalidReason::DUPLICATE_KEY;
 		}
+	}
+	if (check_duplicates) {
+		valid_map = list;
 	}
 	return MapInvalidReason::VALID;
 }

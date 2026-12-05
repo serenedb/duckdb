@@ -1,0 +1,23 @@
+# name: test/sql/avro/copy/empty_struct.test
+# group: [copy]
+
+require avro
+
+statement ok
+COPY (
+	select {
+		'__duckdb_empty_struct_marker': NULL
+	} empty_partition
+) TO '{TEST_DIR}/empty_struct.avro' (
+	FIELD_IDS {
+		'empty_partition': {
+			'__duckdb_field_id': 102
+		}
+	},
+	ROOT_NAME 'test'
+);
+
+query I
+from read_avro('{TEST_DIR}/empty_struct.avro')
+----
+NULL

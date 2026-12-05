@@ -205,7 +205,8 @@ void CSVLogSink::ResetCastChunk() {
 
 void CSVLogSink::SetWriterConfigs(CSVWriter &writer, vector<Identifier> column_names) {
 	writer.options = *reader_options;
-	writer.writer_options = *writer_options;
+	writer.writer_options = CSVWriterOptions(*reader_options);
+	writer.writer_options.newline_writing_mode = writer_options->newline_writing_mode;
 
 	// Update the config with the column names since that is different per schema
 	writer.options.name_list = std::move(column_names);
@@ -269,7 +270,7 @@ StdOutLogSink::StdOutLogSink(DatabaseInstance &db) : CSVLogSink(db, false, 1) {
 	GetCSVReaderOptions().dialect_options.state_machine_options.delimiter = CSVOption<string>("\t");
 
 	// Create and configure writer
-	auto writer = make_uniq<CSVWriter>(stdout_stream, GetColumnNames(target_table), false);
+	auto writer = make_uniq<CSVWriter>(stdout_stream, GetColumnNames(target_table));
 	SetWriterConfigs(*writer, GetColumnNames(target_table));
 
 	RegisterWriter(target_table, std::move(writer));
@@ -305,7 +306,7 @@ void FileLogSink::InitializeFile(DatabaseInstance &db, LoggingTargetTable table)
 	auto column_names = GetColumnNames(table);
 
 	// Configure writer
-	auto csv_writer = make_uniq<CSVWriter>(*file_writer, column_names, false);
+	auto csv_writer = make_uniq<CSVWriter>(*file_writer, column_names);
 	SetWriterConfigs(*csv_writer, column_names);
 	bool should_write_header = file_writer->handle->GetFileSize() == 0;
 
@@ -361,9 +362,9 @@ void FileLogSink::Truncate() {
 		file_writer->Truncate(0);
 		auto &writer = GetWriter(it.first);
 		// Reset writer and header option, then re-initialize
-		writer.Reset(nullptr);
+		writer.Reset();
 		writer.options.dialect_options.header = CSVOption<bool>(true);
-		writer.Initialize(true);
+		writer.Initialize();
 	}
 }
 

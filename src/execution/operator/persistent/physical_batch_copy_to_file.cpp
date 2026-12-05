@@ -7,6 +7,7 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/operator/persistent/batch_memory_manager.hpp"
 #include "duckdb/execution/operator/persistent/copy_batch_slicer.hpp"
+#include "duckdb/execution/operator/persistent/copy_output_gate.hpp"
 #include "duckdb/execution/operator/persistent/copy_output_lifecycle.hpp"
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
 #include "duckdb/parallel/task_executor.hpp"
@@ -72,10 +73,6 @@ struct FixedPreparedBatchData {
 
 class FixedBatchCopyGlobalState : public GlobalSinkState {
 public:
-	// heuristic - we need at least 4MB of cache space per column per thread we launch
-	static constexpr const idx_t MINIMUM_MEMORY_PER_COLUMN_PER_THREAD = 4ULL * 1024ULL * 1024ULL;
-
-public:
 	explicit FixedBatchCopyGlobalState(ClientContext &context_p, idx_t minimum_memory_per_thread)
 	    : output_lifecycle(context_p), memory_manager(context_p, minimum_memory_per_thread), rows_copied(0),
 	      scheduled_batch_index(0), flushed_batch_index(0), any_flushing(false),
@@ -116,6 +113,7 @@ public:
 	atomic<idx_t> flushed_batch_index;
 	//! Whether or not any thread is flushing
 	atomic<bool> any_flushing;
+	optional_ptr<CopyOutputGate> output_gate;
 	//! Minimum memory per thread
 	idx_t minimum_memory_per_thread;
 	//! Written file info (for RETURN_STATS)
@@ -180,10 +178,7 @@ public:
 	}
 
 	idx_t MaxThreads(idx_t source_max_threads) override {
-		// try to request 4MB per column per thread
-		memory_manager.SetMemorySize(source_max_threads * minimum_memory_per_thread);
-		// cap the concurrent threads working on this task based on the amount of available memory
-		return MinValue<idx_t>(source_max_threads, memory_manager.AvailableMemory() / minimum_memory_per_thread + 1);
+		return memory_manager.MaxThreads(source_max_threads, minimum_memory_per_thread);
 	}
 };
 
@@ -223,6 +218,10 @@ SinkResultType PhysicalBatchCopyToFile::Sink(ExecutionContext &context, DataChun
 	auto &gstate = input.global_state.Cast<FixedBatchCopyGlobalState>();
 	auto &memory_manager = gstate.memory_manager;
 	auto batch_index = state.partition_info.batch_index.GetIndex();
+	if (gstate.output_gate && input.interrupt_state.CanCallback() &&
+	    gstate.output_gate->BlockSink(input.interrupt_state)) {
+		return SinkResultType::BLOCKED;
+	}
 	memory_manager.UpdateMinBatchIndex(state.partition_info.min_batch_index.GetIndex());
 	if (memory_manager.IsMinimumBatchIndex(batch_index) &&
 	    memory_manager.GetUnflushedMemory() >= memory_manager.AvailableMemory()) {
@@ -615,11 +614,13 @@ unique_ptr<LocalSinkState> PhysicalBatchCopyToFile::GetLocalSinkState(ExecutionC
 unique_ptr<GlobalSinkState> PhysicalBatchCopyToFile::GetGlobalSinkState(ClientContext &context) const {
 	// request memory based on the minimum amount of memory per column
 	auto minimum_memory_per_thread =
-	    FixedBatchCopyGlobalState::MINIMUM_MEMORY_PER_COLUMN_PER_THREAD * children[0].get().GetTypes().size();
+	    BatchMemoryManager::MINIMUM_MEMORY_PER_COLUMN_PER_THREAD * children[0].get().GetTypes().size();
 	auto result = make_uniq<FixedBatchCopyGlobalState>(context, minimum_memory_per_thread);
 	if (Rotate()) {
 		D_ASSERT(!use_tmp_file);
 		PhysicalCopyToFile::PrepareOutputDirectory(context, file_path, overwrite_mode, result->output_lifecycle);
+	} else {
+		result->output_gate = context.GetCopyOutputGate(file_path);
 	}
 	if (write_empty_file) {
 		// if we are writing the file also if it is empty - initialize now

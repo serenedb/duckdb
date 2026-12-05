@@ -27,14 +27,14 @@
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
-#include "parquet_arena.h"
 
 namespace duckdb_parquet {
-class RowGroup;
-class SchemaElement;
+struct RowGroup;
+struct SchemaElement;
 } // namespace duckdb_parquet
 
 namespace duckdb {
+class ArenaAllocator;
 class MemoryStream;
 class ParquetWriter;
 class ColumnWriterPageState;
@@ -181,7 +181,7 @@ public:
 		return false;
 	}
 
-	virtual idx_t FinalizeSchema(duckdb_parquet::SchemaElementList &schemas) = 0;
+	virtual idx_t FinalizeSchema(vector<duckdb_parquet::SchemaElement> &schemas) = 0;
 
 	//! Create the column writer for a specific type recursively
 	static unique_ptr<ColumnWriter> CreateWriterRecursive(ClientContext &context, ParquetWriter &writer,
@@ -192,7 +192,8 @@ public:
 	                                                      idx_t max_repeat = 0, idx_t max_define = 1,
 	                                                      bool can_have_nulls = true);
 
-	virtual unique_ptr<ColumnWriterState> InitializeWriteState(duckdb_parquet::RowGroup &row_group) = 0;
+	virtual unique_ptr<ColumnWriterState> InitializeWriteState(duckdb_parquet::RowGroup &row_group,
+	                                                           ArenaAllocator &arena) = 0;
 
 	//! indicates whether the write need to analyse the data before preparing it
 	virtual bool HasAnalyze() {

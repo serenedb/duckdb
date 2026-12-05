@@ -29,9 +29,10 @@ using namespace duckdb_parquet; // NOLINT
 using duckdb_parquet::ConvertedType;
 using duckdb_parquet::FieldRepetitionType;
 
-unique_ptr<ColumnWriterState> ListColumnWriter::InitializeWriteState(duckdb_parquet::RowGroup &row_group) {
+unique_ptr<ColumnWriterState> ListColumnWriter::InitializeWriteState(duckdb_parquet::RowGroup &row_group,
+                                                                     ArenaAllocator &arena) {
 	auto result = make_uniq<ListColumnWriterState>(row_group, row_group.columns.size());
-	result->child_state = GetChildWriter().InitializeWriteState(row_group);
+	result->child_state = GetChildWriter().InitializeWriteState(row_group, arena);
 	return std::move(result);
 }
 
@@ -127,7 +128,8 @@ void ListColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterState *pa
 			}
 		} else {
 			if (!can_have_nulls) {
-				throw IOException("Parquet writer: map key column is not allowed to contain NULL values");
+				throw IOException("Parquet writer: a REQUIRED column (a map key, or a field FIELD_IDS marks as not "
+				                  "nullable) is not allowed to contain NULL values");
 			}
 			state.own_null_count++;
 			state.num_values++;
@@ -182,7 +184,7 @@ const ColumnWriter &ListColumnWriter::GetChildWriter() const {
 	return *child_writers[0];
 }
 
-idx_t ListColumnWriter::FinalizeSchema(duckdb_parquet::SchemaElementList &schemas) {
+idx_t ListColumnWriter::FinalizeSchema(vector<duckdb_parquet::SchemaElement> &schemas) {
 	idx_t schema_idx = schemas.size();
 
 	auto &schema = column_schema;
@@ -205,7 +207,7 @@ idx_t ListColumnWriter::FinalizeSchema(duckdb_parquet::SchemaElementList &schema
 	optional_element.__isset.type = false;
 	optional_element.__isset.repetition_type = true;
 	optional_element.__isset.converted_type = true;
-	optional_element.name = name;
+	optional_element.name = writer.KeepString(name);
 	if (field_id.IsValid()) {
 		optional_element.__isset.field_id = true;
 		optional_element.field_id = NumericCast<int32_t>(field_id.GetIndex());

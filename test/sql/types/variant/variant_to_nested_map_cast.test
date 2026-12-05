@@ -1,0 +1,20 @@
+# name: test/sql/types/variant/variant_to_nested_map_cast.test
+# description: Maps inside lists cast from VARIANT check their keys, whatever row and list they stand in
+# group: [variant]
+
+query II
+SELECT id, TRY_CAST(v AS MAP(INTEGER, INTEGER)[]) FROM (VALUES (1, [MAP {1: 1, 2: 2}, MAP {1: 3}]::VARIANT), (2, [[{'key': 1, 'value': 1}, {'key': 1, 'value': 2}]]::VARIANT), (3, [MAP {1: 4}]::VARIANT)) t(id, v) ORDER BY id;
+----
+1	[{1=1, 2=2}, {1=3}]
+2	NULL
+3	[{1=4}]
+
+statement error
+SELECT CAST([[{'key': 1, 'value': 1}], [{'key': 2, 'value': 1}, {'key': 2, 'value': 2}]]::VARIANT AS MAP(INTEGER, INTEGER)[]);
+----
+Map keys must be unique
+
+query II
+SELECT sum(len(m)), sum(map_extract_value(m[100], 101)) FROM (SELECT CAST([MAP {j: i, j + 2: i} FOR j IN range(100)]::VARIANT AS MAP(INTEGER, INTEGER)[]) AS m FROM range(3000) t(i));
+----
+300000	4498500

@@ -4,6 +4,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/formats/row_remote.hpp"
 #include "duckdb/main/client_context.hpp"
 
 namespace duckdb {
@@ -28,9 +29,9 @@ bool CachingFileHandleWrapper::CanSeek() {
 }
 
 void CachingFileHandleWrapper::Close() {
-	if (caching_handle) {
-		caching_handle.reset();
-	}
+	ahead.reset();
+	ahead_source.reset();
+	caching_handle.reset();
 }
 
 //===----------------------------------------------------------------------===//
@@ -61,6 +62,14 @@ CachingFileHandle *CachingFileSystemWrapper::GetCachingHandleIfPossible(FileHand
 }
 
 CachingFileSystemWrapper::~CachingFileSystemWrapper() {
+}
+
+optional_ptr<CachingFileHandle> CachingFileSystemWrapper::CachingHandle(FileHandle &handle) {
+	auto wrapper = dynamic_cast<CachingFileHandleWrapper *>(&handle);
+	if (!wrapper) {
+		return nullptr;
+	}
+	return wrapper->caching_handle.get();
 }
 
 std::string CachingFileSystemWrapper::GetName() const {
@@ -153,7 +162,7 @@ void CachingFileSystemWrapper::Read(FileHandle &handle, void *buffer, int64_t nr
 		return underlying_file_system.Read(handle, buffer, nr_bytes, location);
 	}
 
-	auto group = caching_handle->ReadInOrder(NumericCast<idx_t>(nr_bytes), location);
+	auto group = caching_handle->Read(NumericCast<idx_t>(nr_bytes), location);
 	group.CopyTo(static_cast<data_ptr_t>(buffer), NumericCast<idx_t>(nr_bytes));
 }
 
@@ -165,8 +174,30 @@ int64_t CachingFileSystemWrapper::Read(FileHandle &handle, void *buffer, int64_t
 	const idx_t current_position = SeekPosition(handle);
 	const idx_t max_read = NumericCast<idx_t>(GetFileSize(handle)) - current_position;
 	nr_bytes = MinValue<int64_t>(NumericCast<int64_t>(max_read), nr_bytes);
-	Read(handle, buffer, nr_bytes, current_position);
-	Seek(handle, current_position + NumericCast<idx_t>(nr_bytes));
+	const idx_t next_position = current_position + NumericCast<idx_t>(nr_bytes);
+	auto *caching_handle = GetCachingHandleIfPossible(handle);
+	if (!caching_handle) {
+		Read(handle, buffer, nr_bytes, current_position);
+		Seek(handle, next_position);
+		return nr_bytes;
+	}
+	auto &wrapper = handle.Cast<CachingFileHandleWrapper>();
+	const bool in_order = current_position == 0 || current_position == wrapper.ahead_next;
+	if (nr_bytes <= 0 || !in_order || !caching_handle->CacheAllowed()) {
+		Read(handle, buffer, nr_bytes, current_position);
+	} else {
+		const idx_t file_size = caching_handle->GetFileSize();
+		if (!wrapper.ahead || wrapper.ahead_source->size != file_size) {
+			auto &context = caching_handle->GetContext();
+			wrapper.ahead.reset();
+			wrapper.ahead_source =
+			    make_uniq<RemoteRowSource>(context, handle, file_size, BufferAllocator::Get(context));
+			wrapper.ahead = wrapper.ahead_source->Cursor();
+		}
+		wrapper.ahead->Read(static_cast<char *>(buffer), NumericCast<idx_t>(nr_bytes), current_position);
+	}
+	wrapper.ahead_next = next_position;
+	Seek(handle, next_position);
 	return nr_bytes;
 }
 

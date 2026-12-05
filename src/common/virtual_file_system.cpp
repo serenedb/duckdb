@@ -82,8 +82,9 @@ optional_ptr<CompressedFileSystem> VirtualFileSystem::FindRegisteredCompression(
 	return nullptr;
 }
 
-optional_ptr<BaseFileSystem> VirtualFileSystem::FindCompressionFileSystem(const FileCompressionType &compression,
-                                                                          const string &filepath, bool for_writing) {
+optional_ptr<CompressedFileSystem> VirtualFileSystem::GetCompressedFileSystem(const FileCompressionType &compression,
+                                                                              const string &filepath,
+                                                                              bool for_writing) {
 	auto resolved = compression;
 	// For auto-detection, check whether any registered compression filesystem can handle this file.
 	if (resolved.IsAutoDetect()) {
@@ -118,7 +119,7 @@ optional_ptr<BaseFileSystem> VirtualFileSystem::FindCompressionFileSystem(const 
 	// An explicit compression type was requested - look it up in the registry.
 	auto file_system = FindRegisteredCompression(resolved.ToString());
 	if (file_system) {
-		return file_system.get();
+		return file_system;
 	}
 	// zstd support is provided by the parquet extension - hint at loading it
 	string hint;
@@ -170,7 +171,7 @@ unique_ptr<FileHandle> VirtualFileSystem::WrapOpenedFile(Context &context, uniqu
 		if (file_handle->GetType() == FileType::FILE_TYPE_FIFO) {
 			file_handle = PipeFileSystem::OpenPipe(handle_context, std::move(file_handle));
 		}
-		auto compression_filesystem = FindCompressionFileSystem(compression, file.path, flags.OpenForWriting());
+		auto compression_filesystem = GetCompressedFileSystem(compression, file.path, flags.OpenForWriting());
 		if (compression_filesystem) {
 			file_handle = compression_filesystem->OpenCompressedFile(handle_context, std::move(file_handle),
 			                                                         flags.OpenForWriting());

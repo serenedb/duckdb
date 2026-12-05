@@ -75,6 +75,10 @@ struct DatabaseCacheEntry;
 struct DBConfig;
 struct SettingLookupResult;
 
+class ValueDecoder;
+typedef LogicalType (*copy_to_written_type_t)(const LogicalType &type);
+typedef unique_ptr<ValueDecoder> (*create_postgres_decoder_t)(ClientContext &context, const LogicalType &type);
+
 //! NOTE: DBConfigOptions is mostly deprecated.
 //! If you want to add a setting that can be set by the user, add it as a generic setting to `settings.json`.
 //! See e.g. "http_proxy" (HTTPProxySetting) as an example
@@ -228,6 +232,8 @@ public:
 	shared_ptr<DatabaseCacheEntry> db_cache_entry;
 	//! Reference to the database file path manager
 	shared_ptr<DatabaseFilePathManager> path_manager;
+	copy_to_written_type_t copy_to_written_type = nullptr;
+	create_postgres_decoder_t create_postgres_decoder = nullptr;
 	//! Database configuration variables as controlled by SET
 	GlobalUserSettings user_settings;
 

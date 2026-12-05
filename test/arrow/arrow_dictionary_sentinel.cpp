@@ -1,7 +1,6 @@
 #include "catch.hpp"
 
 #include "arrow/arrow_test_helper.hpp"
-#include "duckdb/common/adbc/single_batch_array_stream.hpp"
 #include "duckdb/common/enums/debug_verification_mode.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -154,8 +153,7 @@ struct ColumnStream {
 		record_array.n_children = 1;
 		record_array.children = array_children;
 		record_array.release = NoopReleaseArray;
-		AdbcError err {};
-		REQUIRE(duckdb_adbc::BatchToArrayStream(&record_array, &record_schema, &stream, &err) == ADBC_STATUS_OK);
+		ArrowTestHelper::SingleBatchStream(stream, record_schema, record_array);
 	}
 	ColumnStream(const ColumnStream &) = delete;
 
@@ -257,8 +255,7 @@ TEST_CASE("Arrow scan of dict-encoded int32 column with NULL sentinel", "[arrow]
 	// Wrap (schema, array) as an ArrowArrayStream and compare with a SQL
 	// SELECT that produces the same materialized result.
 	ArrowArrayStream stream {};
-	AdbcError err {};
-	REQUIRE(duckdb_adbc::BatchToArrayStream(&record_array, &record_schema, &stream, &err) == ADBC_STATUS_OK);
+	ArrowTestHelper::SingleBatchStream(stream, record_schema, record_array);
 
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -319,8 +316,7 @@ TEST_CASE("Arrow scan of dict-encoded column with an unknown null count", "[arro
 	record_array.release = NoopReleaseArray;
 
 	ArrowArrayStream stream {};
-	AdbcError err {};
-	REQUIRE(duckdb_adbc::BatchToArrayStream(&record_array, &record_schema, &stream, &err) == ADBC_STATUS_OK);
+	ArrowTestHelper::SingleBatchStream(stream, record_schema, record_array);
 
 	DuckDB db(nullptr);
 	Connection con(db);

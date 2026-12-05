@@ -1,0 +1,22 @@
+# name: test/sql/export/parquet/export_parquet_nested_text.test
+# description: EXPORT DATABASE with a HUGEINT next to a type that Parquet doesn't support in one nested column
+# group: [parquet]
+
+require parquet
+
+statement ok
+CREATE TABLE tbl AS SELECT {'h': 170141183460469231731687303715884105727::HUGEINT, 'b': '0101'::BIT} AS s, [{'u': 340282366920938463463374607431768211455::UHUGEINT, 'n': '12345678901234567890123456789012345678901234567890'::BIGNUM}] AS l;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/export_nested_text' (FORMAT PARQUET);
+
+statement ok
+DROP TABLE tbl;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_nested_text';
+
+query IIIII
+SELECT s.h, s.b, l[1].u, l[1].n, typeof(l) FROM tbl;
+----
+170141183460469231731687303715884105727	0101	340282366920938463463374607431768211455	12345678901234567890123456789012345678901234567890	STRUCT(u UHUGEINT, n BIGNUM)[]

@@ -58,7 +58,6 @@
 #include "parquet_crypto.hpp"
 #include "parquet_reader.hpp"
 #include "parquet_types.h"
-#include "thrift/protocol/TProtocol.h"
 #include "thrift_tools.hpp"
 
 namespace duckdb {
@@ -168,7 +167,7 @@ bool ParquetStatisticsUtils::CanHaveNaN(const duckdb_parquet::Statistics &parque
 }
 
 Value ParquetStatisticsUtils::ConvertValue(const LogicalType &type, const ParquetColumnSchema &schema_ele,
-                                           const std::string &stats) {
+                                           std::string_view stats) {
 	string error;
 	auto stats_val = ConvertValueInternal(type, schema_ele, stats);
 	auto result = stats_val.DefaultTryCastAs(type, &error);
@@ -194,8 +193,8 @@ static Value ParquetDecimalStatsValue(T value, uint32_t width, uint32_t scale) {
 }
 
 Value ParquetStatisticsUtils::ConvertValueInternal(const LogicalType &type, const ParquetColumnSchema &schema_ele,
-                                                   const std::string &stats) {
-	auto stats_data = const_data_ptr_cast(stats.c_str());
+                                                   std::string_view stats) {
+	auto stats_data = const_data_ptr_cast(stats.data());
 	switch (type.id()) {
 	case LogicalTypeId::BOOLEAN: {
 		if (stats.size() != sizeof(bool)) {
@@ -322,13 +321,13 @@ Value ParquetStatisticsUtils::ConvertValueInternal(const LogicalType &type, cons
 		}
 		switch (schema_ele.type_info) {
 		case ParquetExtraTypeInfo::UNIT_MS:
-			if (!ParquetTimeIsValid(val, Interval::MSECS_PER_SEC * Interval::SECS_PER_DAY)) {
+			if (!Time::InDay(val, Interval::MSECS_PER_SEC * Interval::SECS_PER_DAY)) {
 				return Value();
 			}
 			return Value::TIME(Time::FromTimeMs(val));
 		case ParquetExtraTypeInfo::UNIT_MICROS:
 		default:
-			if (!ParquetTimeIsValid(val, Interval::MICROS_PER_DAY)) {
+			if (!Time::InDay(val, Interval::MICROS_PER_DAY)) {
 				return Value();
 			}
 			return Value::TIME(dtime_t(val));
@@ -342,7 +341,7 @@ Value ParquetStatisticsUtils::ConvertValueInternal(const LogicalType &type, cons
 			throw InternalException("TIME_NS requires nanosecond type info");
 		}
 		const auto nanos = Load<int64_t>(stats_data);
-		if (!ParquetTimeIsValid(nanos, Interval::NANOS_PER_DAY)) {
+		if (!Time::InDay(nanos, Interval::NANOS_PER_DAY)) {
 			return Value();
 		}
 		return Value::TIME_NS(ParquetIntToTimeNs(nanos));
@@ -429,7 +428,7 @@ Value ParquetStatisticsUtils::ConvertValueInternal(const LogicalType &type, cons
 		if (stats.size() != 16) {
 			throw InvalidInputException("Incorrect stats size for type UUID");
 		}
-		auto uuid_val = UUIDValueConversion::ReadParquetUUID(const_data_ptr_cast(stats.c_str()));
+		auto uuid_val = UUIDValueConversion::ReadParquetUUID(const_data_ptr_cast(stats.data()));
 		return Value::UUID(uuid_val);
 	}
 	case LogicalTypeId::SQLNULL:
@@ -531,7 +530,7 @@ static void ConvertShreddedStats(BaseStatistics &result, optional_ptr<BaseStatis
 	}
 }
 
-bool StringStatsAreValid(const string &stats, bool is_varchar, StringStatsType stats_type) {
+static bool StringStatsAreValid(std::string_view stats, bool is_varchar, StringStatsType stats_type) {
 	if (stats_type == StringStatsType::TRUNCATED_STATS) {
 		// truncated stats can contain invalid UTF8 due to truncation - this is fine
 		return true;
@@ -539,10 +538,10 @@ bool StringStatsAreValid(const string &stats, bool is_varchar, StringStatsType s
 	// for exact stats we need the stats to be valid because we might emit them
 	// we could optionally convert these into truncated stats...
 	// but if a file has corrupt exact string stats it's likely these are bogus, so just ignore them
-	return StringColumnReader::IsValid(stats, is_varchar);
+	return StringColumnReader::IsValid(stats.data(), UnsafeNumericCast<uint32_t>(stats.size()), is_varchar);
 }
 
-static bool TryGetStringStats(const string &value, bool has_value, const string &fallback, bool has_fallback,
+static bool TryGetStringStats(std::string_view value, bool has_value, std::string_view fallback, bool has_fallback,
                               bool is_varchar, StringStatsType stats_type, string &result) {
 	if (has_value && StringStatsAreValid(value, is_varchar, stats_type)) {
 		result = value;
@@ -727,10 +726,9 @@ unique_ptr<BaseStatistics> ParquetStatisticsUtils::TransformParquetStatistics(
 	return unknown_stats.ToUnique();
 }
 
-unique_ptr<BaseStatistics>
-ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &schema,
-                                                  const duckdb_parquet::ColumnChunkList &columns,
-                                                  const ParquetOptions &parquet_options) {
+unique_ptr<BaseStatistics> ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &schema,
+                                                                             const ArenaSpan<ColumnChunk> &columns,
+                                                                             const ParquetOptions &parquet_options) {
 	// Not supported types
 	auto &type = schema.type;
 	if (type.id() == LogicalTypeId::ARRAY) {
@@ -1309,17 +1307,20 @@ bool ParquetStatisticsUtils::HasBloomFilterConstants(const TableFilter &filter,
 	return HasFilterConstants(filter, hash_strategy);
 }
 
-bool ParquetStatisticsUtils::BloomFilterExcludes(
-    const TableFilter &duckdb_filter, const duckdb_parquet::ColumnMetaData &column_meta_data, TProtocol &file_proto,
-    Allocator &allocator, const ParquetColumnSchema &schema, ParquetBloomFilterHashStrategy hash_strategy,
-    const ParquetReader &reader, int16_t row_group_ordinal, idx_t column_ordinal) {
+bool ParquetStatisticsUtils::BloomFilterExcludes(const TableFilter &duckdb_filter,
+                                                 const duckdb_parquet::ColumnMetaData &column_meta_data,
+                                                 ThriftFileTransport &transport, Allocator &allocator,
+                                                 const ParquetColumnSchema &schema,
+                                                 ParquetBloomFilterHashStrategy hash_strategy,
+                                                 const ParquetReader &reader, int16_t row_group_ordinal,
+                                                 idx_t column_ordinal) {
 	if (!HasFilterConstants(duckdb_filter, hash_strategy) || !column_meta_data.__isset.bloom_filter_offset ||
 	    column_meta_data.bloom_filter_offset <= 0) {
 		return false;
 	}
 	optional_ptr<const duckdb_parquet::FileCryptoMetaData> file_crypto_metadata;
 	if (reader.metadata) {
-		file_crypto_metadata = reader.metadata->crypto_metadata.get();
+		file_crypto_metadata = reader.metadata->crypto_metadata;
 	}
 	const bool encrypted = file_crypto_metadata != nullptr;
 	if (encrypted && (!reader.parquet_options.encryption_config || !reader.encryption_util ||
@@ -1328,7 +1329,6 @@ bool ParquetStatisticsUtils::BloomFilterExcludes(
 		return false;
 	}
 
-	auto &transport = reinterpret_cast<ThriftFileTransport &>(*file_proto.getTransport());
 	auto bloom_filter_start = UnsafeNumericCast<idx_t>(column_meta_data.bloom_filter_offset);
 	if (bloom_filter_start >= transport.GetSize()) {
 		return false;
@@ -1354,14 +1354,18 @@ bool ParquetStatisticsUtils::BloomFilterExcludes(
 	}
 
 	duckdb_parquet::BloomFilterHeader filter_header;
+	ArenaAllocator header_arena(allocator);
+	ResizeableBuffer header_copy;
 	CryptoMetaData bloom_crypto_metadata(allocator);
 	if (encrypted) {
 		bloom_crypto_metadata.Initialize(file_crypto_metadata->encryption_algorithm.AES_GCM_V1.aad_file_unique,
 		                                 row_group_ordinal, NumericCast<int16_t>(column_ordinal),
 		                                 ParquetCrypto::BLOOM_FILTER_HEADER);
-		reader.ReadEncrypted(filter_header, file_proto, bloom_crypto_metadata);
+		const auto header_plain = reader.ReadEncrypted(transport, bloom_crypto_metadata);
+		ThriftCompactReader header(header_plain.get(), header_plain.GetSize());
+		ThriftRead(header, header_arena, filter_header);
 	} else {
-		filter_header.read(&file_proto);
+		ReadThrift(transport, header_arena, allocator, header_copy, filter_header);
 	}
 	if (!filter_header.algorithm.__isset.BLOCK || !filter_header.compression.__isset.UNCOMPRESSED ||
 	    !filter_header.hash.__isset.XXHASH) {
@@ -1394,7 +1398,7 @@ bool ParquetStatisticsUtils::BloomFilterExcludes(
 	auto new_buffer = make_uniq<ResizeableBuffer>(allocator, bloom_filter_data_size);
 	if (encrypted) {
 		bloom_crypto_metadata.SetModule(ParquetCrypto::BLOOM_FILTER_BITSET);
-		reader.ReadDataEncrypted(file_proto, new_buffer->GetCurrentLoc(),
+		reader.ReadDataEncrypted(transport, new_buffer->GetCurrentLoc(),
 		                         UnsafeNumericCast<uint32_t>(bloom_filter_data_size), bloom_crypto_metadata);
 	} else {
 		transport.read(new_buffer->GetCurrentLoc(), UnsafeNumericCast<uint32_t>(bloom_filter_data_size));

@@ -5,6 +5,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/number_text.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/windows_undefs.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -59,10 +60,8 @@ const uhugeint_t Uhugeint::POWERS_OF_TEN[] {uhugeint_t(0ULL, 1ULL),
                                             uhugeint_t(5421010862427522170ULL, 687399551400673280ULL)};
 
 string Uhugeint::ToString(uhugeint_t input) {
-	char buffer[NumericLimits<uhugeint_t>::Digits()];
-	auto end = buffer + sizeof(buffer);
-	auto start = NumericHelper::FormatUnsigned(input, end);
-	return string(start, end);
+	char buffer[NumberText::SLACK];
+	return string(buffer, NumberText::WriteUnsigned(input, buffer));
 }
 
 //===--------------------------------------------------------------------===//

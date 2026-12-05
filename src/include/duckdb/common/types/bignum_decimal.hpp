@@ -89,6 +89,7 @@ struct DecimalHelper<bignum_t> {
 	//! Formats an unscaled value with the given width and scale, e.g. 12345 with scale 2 -> "123.45"
 	DUCKDB_API static string ToString(const bignum_t &value, uint32_t width, uint32_t scale,
 	                                  optional_ptr<ClientContext> context = nullptr);
+	DUCKDB_API static void ToString(BignumCastScratch &scratch, const bignum_t &value, uint32_t scale, string &result);
 	//! Parses a decimal string into the BIGNUM blob of the unscaled value of a DECIMAL(width, scale), rounding half
 	//! away from zero
 	DUCKDB_API static bool TryParse(const char *data, idx_t size, uint32_t width, uint32_t scale, string &result,

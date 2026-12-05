@@ -107,3 +107,49 @@ query I
 select columns FROM sniff_csv('{DATA_DIR}/csv/dateformat/not_working.csv',  header=true,dateformat='%d-%b-%Y');
 ----
 [{'name': ACCESSION_NUMBER, 'type': VARCHAR}, {'name': FILING_DATE, 'type': DATE}]
+
+# an ISO date format reads padded and unpadded dates alike and refuses impossible ones
+statement ok
+COPY (SELECT * FROM (VALUES ('2024-01-05'), ('2024-1-5'), ('0001-01-01'), ('9999-12-31'), ('2024-02-29'), ('2023-02-29'), ('2024-13-01')) t(d)) TO '{TEMP_DIR}/iso_dates.csv' (HEADER 0);
+
+query I
+SELECT d FROM read_csv('{TEMP_DIR}/iso_dates.csv', columns={'d': 'DATE'}, dateformat='%Y-%m-%d', header=false, ignore_errors=true) ORDER BY d
+----
+0001-01-01
+2024-01-05
+2024-01-05
+2024-02-29
+9999-12-31
+
+# the timestamp format applies to every timestamp type on COPY TO
+statement ok
+COPY (SELECT TIMESTAMP_NS '2024-01-02 03:04:05.123456789' AS ns, TIMESTAMP_MS '2024-01-02 03:04:05.123' AS ms, TIMESTAMP_S '2024-01-02 03:04:05' AS s, TIMESTAMP '2024-01-02 03:04:05' AS us) TO '{TEMP_DIR}/timestamp_kinds.csv' (HEADER 0, TIMESTAMPFORMAT '%Y%m%d %H%M%S')
+
+query I
+SELECT replace(content, chr(10), '|') FROM read_text('{TEMP_DIR}/timestamp_kinds.csv')
+----
+20240102 030405,20240102 030405,20240102 030405,20240102 030405|
+
+# 'iso' and 'auto' mean the same for every format, on reading and on writing, for dates and for timestamps
+statement ok
+COPY (SELECT DATE '2024-01-02' AS d, TIMESTAMP '2024-01-02 03:04:05' AS t) TO '{TEMP_DIR}/iso_both.csv' (HEADER 0, DATEFORMAT 'iso', TIMESTAMPFORMAT 'iso')
+
+query I
+SELECT replace(content, chr(10), '|') FROM read_text('{TEMP_DIR}/iso_both.csv')
+----
+2024-01-02,2024-01-02T03:04:05.000000Z|
+
+query II
+SELECT d, t FROM read_csv('{TEMP_DIR}/iso_both.csv', header = false, names = ['d', 't'], dateformat = 'iso', timestampformat = 'iso')
+----
+2024-01-02	2024-01-02 03:04:05
+
+require json
+
+statement ok
+COPY (SELECT DATE '2024-01-02' AS d) TO '{TEMP_DIR}/iso_date.json' (DATEFORMAT 'iso')
+
+query I
+SELECT d FROM read_json('{TEMP_DIR}/iso_date.json', dateformat = 'auto')
+----
+2024-01-02

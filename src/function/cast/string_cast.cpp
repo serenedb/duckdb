@@ -13,6 +13,7 @@
 #include "duckdb/common/vector.hpp"
 #include "duckdb/function/cast/bound_cast_data.hpp"
 #include "duckdb/common/types/bignum.hpp"
+#include "duckdb/common/text_parse.hpp"
 
 namespace duckdb {
 
@@ -54,6 +55,29 @@ static bool StringEnumCast(Vector &source, Vector &result, idx_t count, CastPara
 	return cast_result;
 }
 
+template <class FORM>
+struct VectorTextParseOperator {
+	template <class INPUT_TYPE, class RESULT_TYPE>
+	static RESULT_TYPE Operation(INPUT_TYPE input, ValidityMask &mask, idx_t idx, VectorTryCastData &data) {
+		RESULT_TYPE output;
+		if (DUCKDB_LIKELY(
+		        TextParse::Number<FORM>(input.GetData(), input.GetSize(), TextParse::Limit(input), '.', output).Ok())) {
+			return output;
+		}
+		return HandleVectorCastError::Operation<RESULT_TYPE>(
+		    HandleVectorCastError::NeedsMessage(data) ? CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input) : string(),
+		    mask, idx, data);
+	}
+};
+
+template <class T>
+static bool StringParseCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	return TextParse::WithDuckDBForm(parameters.strict, [&](auto form) {
+		return VectorCastHelpers::TemplatedTryCastLoop<string_t, T, VectorTextParseOperator<decltype(form)>>(
+		    source, result, count, parameters);
+	});
+}
+
 static BoundCastInfo VectorStringCastNumericSwitch(BindCastInput &input, const LogicalType &source,
                                                    const LogicalType &target) {
 	// now switch on the result type
@@ -73,29 +97,29 @@ static BoundCastInfo VectorStringCastNumericSwitch(BindCastInput &input, const L
 	case LogicalTypeId::BOOLEAN:
 		return BoundCastInfo(&VectorCastHelpers::TryCastStrictLoop<string_t, bool, duckdb::TryCast>);
 	case LogicalTypeId::TINYINT:
-		return BoundCastInfo(&VectorCastHelpers::TryCastStrictLoop<string_t, int8_t, duckdb::TryCast>);
+		return BoundCastInfo(&StringParseCast<int8_t>);
 	case LogicalTypeId::SMALLINT:
-		return BoundCastInfo(&VectorCastHelpers::TryCastStrictLoop<string_t, int16_t, duckdb::TryCast>);
+		return BoundCastInfo(&StringParseCast<int16_t>);
 	case LogicalTypeId::INTEGER:
-		return BoundCastInfo(&VectorCastHelpers::TryCastStrictLoop<string_t, int32_t, duckdb::TryCast>);
+		return BoundCastInfo(&StringParseCast<int32_t>);
 	case LogicalTypeId::BIGINT:
-		return BoundCastInfo(&VectorCastHelpers::TryCastStrictLoop<string_t, int64_t, duckdb::TryCast>);
+		return BoundCastInfo(&StringParseCast<int64_t>);
 	case LogicalTypeId::UTINYINT:
-		return BoundCastInfo(&VectorCastHelpers::TryCastStrictLoop<string_t, uint8_t, duckdb::TryCast>);
+		return BoundCastInfo(&StringParseCast<uint8_t>);
 	case LogicalTypeId::USMALLINT:
-		return BoundCastInfo(&VectorCastHelpers::TryCastStrictLoop<string_t, uint16_t, duckdb::TryCast>);
+		return BoundCastInfo(&StringParseCast<uint16_t>);
 	case LogicalTypeId::UINTEGER:
-		return BoundCastInfo(&VectorCastHelpers::TryCastStrictLoop<string_t, uint32_t, duckdb::TryCast>);
+		return BoundCastInfo(&StringParseCast<uint32_t>);
 	case LogicalTypeId::UBIGINT:
-		return BoundCastInfo(&VectorCastHelpers::TryCastStrictLoop<string_t, uint64_t, duckdb::TryCast>);
+		return BoundCastInfo(&StringParseCast<uint64_t>);
 	case LogicalTypeId::HUGEINT:
-		return BoundCastInfo(&VectorCastHelpers::TryCastStrictLoop<string_t, hugeint_t, duckdb::TryCast>);
+		return BoundCastInfo(&StringParseCast<hugeint_t>);
 	case LogicalTypeId::UHUGEINT:
-		return BoundCastInfo(&VectorCastHelpers::TryCastStrictLoop<string_t, uhugeint_t, duckdb::TryCast>);
+		return BoundCastInfo(&StringParseCast<uhugeint_t>);
 	case LogicalTypeId::FLOAT:
-		return BoundCastInfo(&VectorCastHelpers::TryCastStrictLoop<string_t, float, duckdb::TryCast>);
+		return BoundCastInfo(&StringParseCast<float>);
 	case LogicalTypeId::DOUBLE:
-		return BoundCastInfo(&VectorCastHelpers::TryCastStrictLoop<string_t, double, duckdb::TryCast>);
+		return BoundCastInfo(&StringParseCast<double>);
 	case LogicalTypeId::INTERVAL:
 		return BoundCastInfo(&VectorCastHelpers::TryCastErrorLoop<string_t, interval_t, duckdb::TryCastErrorMessage>);
 	case LogicalTypeId::DECIMAL:
@@ -253,6 +277,7 @@ bool VectorStringToStruct::StringToNestedTypeCastLoop(const string_t *source_dat
 	auto is_unnamed = result.GetType().id() == LogicalTypeId::TUPLE;
 
 	string_map_t<idx_t> child_names;
+	vector<idx_t> named_rows(result_children.size(), DConstants::INVALID_INDEX);
 	vector<reference<ValidityMask>> child_masks;
 	for (idx_t child_idx = 0; child_idx < result_children.size(); child_idx++) {
 		if (!is_unnamed) {
@@ -272,7 +297,8 @@ bool VectorStringToStruct::StringToNestedTypeCastLoop(const string_t *source_dat
 			result_mask.SetInvalid(i);
 			continue;
 		}
-		if (!VectorStringToStruct::SplitStruct(source_data[idx], child_vectors, i, child_names, child_masks)) {
+		if (!VectorStringToStruct::SplitStruct(source_data[idx], child_vectors, i, child_names, named_rows,
+		                                       child_masks)) {
 			auto error =
 			    HandleVectorCastError::NeedsMessage(vector_cast_data)
 			        ? StringUtil::Format("Type VARCHAR with value '%s' can't be cast to the destination type %s",
@@ -409,13 +435,12 @@ bool VectorStringToMap::StringToNestedTypeCastLoop(const string_t *source_data, 
 		return vector_cast_data.all_converted;
 	}
 	// TRY_CAST: nullify maps with duplicate keys instead of throwing
-	SelectionVector row_sel(1);
+	MapValidityChecker checker(result, result_key_child);
 	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
 		if (!result_mask.RowIsValid(row_idx)) {
 			continue;
 		}
-		row_sel.set_index(0, row_idx);
-		if (MapVector::CheckMapValidity(result, 1, row_sel) != MapInvalidReason::VALID) {
+		if (checker.CheckRow(row_idx) != MapInvalidReason::VALID) {
 			HandleVectorCastError::Operation<string_t>("Map keys must be unique.", result_mask, row_idx,
 			                                           vector_cast_data);
 		}

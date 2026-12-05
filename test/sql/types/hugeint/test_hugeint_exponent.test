@@ -34,7 +34,7 @@ select ('1.' || repeat('0', 288) || '1e5')::hugeint
 ----
 100000
 
-statement error
+query I
 select ('1.1' || repeat('0', 287) || '1e5')::hugeint;
 ----
-Could not convert
+110000

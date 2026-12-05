@@ -1,0 +1,114 @@
+# name: test/sql/arrow/unusual_layouts.test
+# description: read_arrow of values hidden at NULL rows, decimals that overflow their storage, unaligned buffers and sparse unions with type ids of their own
+# group: [arrow]
+
+require arrow
+
+require no_force_storage
+
+query IIII
+SELECT id, dur, d128, d256 FROM read_arrow('{DATA_DIR}/arrow/edges/hidden_values.arrows') ORDER BY id
+----
+0	00:00:01	123.45	999999999999999999999999999999999999999.9
+1	NULL	NULL	NULL
+2	00:00:03	-123.45	-999999999999999999999999999999999999999.9
+
+query IIII
+SELECT id, dur, d128, d256 FROM read_arrow('{DATA_DIR}/arrow/edges/hidden_values.arrows') WHERE id >= 1 ORDER BY id
+----
+1	NULL	NULL	NULL
+2	00:00:03	-123.45	-999999999999999999999999999999999999999.9
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM read_arrow('{DATA_DIR}/arrow/edges/decimal_overflow.arrows'))
+----
+id	INTEGER
+d32	DECIMAL(4,1)
+d64	DECIMAL(9,2)
+d128	DECIMAL(18,0)
+d256_small	DECIMAL(4,1)
+d256	DECIMAL(38,3)
+
+query IIIII
+SELECT d32, d64, d128, d256_small, d256 FROM read_arrow('{DATA_DIR}/arrow/edges/decimal_overflow.arrows') WHERE id <> 1 ORDER BY id
+----
+999.9	9999999.99	999999999999999999	999.9	99999999999999999999999999999999999.999
+-999.9	-9999999.99	-999999999999999999	-999.9	-99999999999999999999999999999999999.999
+
+foreach condition id>=0 id=1 id>0
+
+statement error
+SELECT d32 FROM read_arrow('{DATA_DIR}/arrow/edges/decimal_overflow.arrows') WHERE {condition}
+----
+Arrow decimal32 value does not fit in DECIMAL(4,1)
+
+statement error
+SELECT d64 FROM read_arrow('{DATA_DIR}/arrow/edges/decimal_overflow.arrows') WHERE {condition}
+----
+Arrow decimal64 value does not fit in DECIMAL(9,2)
+
+statement error
+SELECT d128 FROM read_arrow('{DATA_DIR}/arrow/edges/decimal_overflow.arrows') WHERE {condition}
+----
+Arrow decimal128 value does not fit in DECIMAL(18,0)
+
+statement error
+SELECT d256_small FROM read_arrow('{DATA_DIR}/arrow/edges/decimal_overflow.arrows') WHERE {condition}
+----
+Arrow decimal256 value does not fit in DECIMAL(4,1)
+
+statement error
+SELECT d256 FROM read_arrow('{DATA_DIR}/arrow/edges/decimal_overflow.arrows') WHERE {condition}
+----
+Arrow decimal256 value does not fit in DECIMAL(38,3)
+
+endloop
+
+statement ok
+CREATE TABLE expected AS
+SELECT i::INTEGER AS id,
+       (i % 30000)::SMALLINT AS i16,
+       CASE WHEN i % 7 <> 0 THEN i * 1000000000000 END AS i64,
+       i / 4 AS f64,
+       ((i::HUGEINT * 100000000000000000 + i // 1000)::VARCHAR || '.' || lpad((i % 1000)::VARCHAR, 3, '0'))::DECIMAL(38, 3) AS d128,
+       (CASE WHEN i = 0 THEN '0' ELSE (i - 1)::VARCHAR || repeat('9', 45) || '.' || lpad((100000 - i)::VARCHAR, 5, '0') END)::DECIMAL(60, 5) AS d256,
+       CASE WHEN i % 11 <> 0 THEN repeat('text ä ', i % 5) || i::VARCHAR END AS s,
+       CASE WHEN i % 13 <> 0 THEN list_resize([]::BIGINT[], i % 4, i) END AS l
+FROM range(2100) t(i)
+
+query II
+SELECT count(*), max(id) FROM read_arrow('{DATA_DIR}/arrow/edges/unaligned.arrows')
+----
+2100	2099
+
+foreach condition id>=0 id%3=1 id>2000
+
+query I
+SELECT (SELECT count(*) FROM read_arrow('{DATA_DIR}/arrow/edges/unaligned.arrows') WHERE {condition}) = (SELECT count(*) FROM expected WHERE {condition})
+----
+true
+
+query I
+SELECT count(*) FROM (
+    FROM read_arrow('{DATA_DIR}/arrow/edges/unaligned.arrows') WHERE {condition}
+    EXCEPT ALL
+    FROM expected WHERE {condition}
+)
+----
+0
+
+endloop
+
+query IIIII
+SELECT id, high, union_tag(high), swapped, union_tag(swapped) FROM read_arrow('{DATA_DIR}/arrow/edges/union_type_ids.arrows') ORDER BY id
+----
+0	10	i	10	i
+1	b	s	NULL	NULL
+2	NULL	NULL	12	i
+3	d	s	d	s
+
+query III
+SELECT id, high, swapped FROM read_arrow('{DATA_DIR}/arrow/edges/union_type_ids.arrows') WHERE id >= 2 ORDER BY id
+----
+2	NULL	12
+3	d	d

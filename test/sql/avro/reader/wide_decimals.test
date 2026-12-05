@@ -1,0 +1,86 @@
+# name: test/sql/avro/reader/wide_decimals.test
+# description: read_avro reads decimals of more than 38 digits from bytes and from fixed values, and refuses values that do not fit their precision
+# group: [reader]
+
+require avro
+
+statement ok
+CREATE MACRO avro_long(n) AS from_hex(CASE
+	WHEN n < 64 THEN printf('%02x', 2 * n)
+	WHEN n < 8192 THEN printf('%02x%02x', 2 * n % 128 + 128, 2 * n // 128)
+	WHEN n < 1048576 THEN printf('%02x%02x%02x', 2 * n % 128 + 128, 2 * n // 128 % 128 + 128, 2 * n // 16384)
+	ELSE printf('%02x%02x%02x%02x', 2 * n % 128 + 128, 2 * n // 128 % 128 + 128, 2 * n // 16384 % 128 + 128, 2 * n // 2097152)
+END)
+
+statement ok
+CREATE MACRO avro_sync() AS '\x5D\x4E\x1A\xC0\xFF\xEE\x7A\x1B\x2C\x3D\x4E\x5F\x60\x71\x82\x93'::BLOB
+
+statement ok
+CREATE MACRO avro_file(schema_text, records, data) AS 'Obj\x01\x02\x16avro.schema'::BLOB || avro_long(strlen(schema_text)) || encode(schema_text) || '\x00'::BLOB || avro_sync() || avro_long(records) || avro_long(strlen(data) // 2) || from_hex(data) || avro_sync()
+
+statement ok
+CREATE MACRO decimals_file(records, data) AS avro_file('{"type":"record","name":"r","fields":[{"name":"b","type":{"type":"bytes","logicalType":"decimal","precision":40,"scale":2}},{"name":"f","type":{"type":"fixed","name":"f20","size":20,"logicalType":"decimal","precision":45}}]}', records, data)
+
+statement ok
+COPY (SELECT decimals_file(5,
+	'00' || repeat('00', 20) ||
+	'02FF' || repeat('FF', 20) ||
+	'221D6329F1C35CA4BFABB9F560FFFFFFFFFF' || '002CD76FE086B93CE2F768A00B229FFFFFFFFFFF' ||
+	'22E29CD60E3CA35B4054460A9F0000000001' || 'FFD328901F7946C31D08975FF4DD600000000001' ||
+	'06000001' || repeat('00', 19) || '2A'
+)) TO '{TEST_DIR}/wide_decimal_values.avro' (FORMAT BLOB)
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM read_avro('{TEST_DIR}/wide_decimal_values.avro'))
+----
+b	DECIMAL(40,2)
+f	DECIMAL(45,0)
+
+query II
+FROM read_avro('{TEST_DIR}/wide_decimal_values.avro')
+----
+0.00	0
+-0.01	-1
+99999999999999999999999999999999999999.99	999999999999999999999999999999999999999999999
+-99999999999999999999999999999999999999.99	-999999999999999999999999999999999999999999999
+0.01	42
+
+query I
+SELECT f FROM read_avro('{TEST_DIR}/wide_decimal_values.avro') WHERE b < 0
+----
+-1
+-999999999999999999999999999999999999999999999
+
+query I
+SELECT b FROM read_avro('{TEST_DIR}/wide_decimal_values.avro') WHERE f = 42
+----
+0.01
+
+statement ok
+COPY (SELECT decimals_file(1, '221D6329F1C35CA4BFABB9F5610000000000' || repeat('00', 20))) TO '{TEST_DIR}/wide_decimal_bytes.avro' (FORMAT BLOB)
+
+statement error
+FROM read_avro('{TEST_DIR}/wide_decimal_bytes.avro')
+----
+a decimal value does not fit its precision
+
+query I
+SELECT f FROM read_avro('{TEST_DIR}/wide_decimal_bytes.avro')
+----
+0
+
+statement ok
+COPY (SELECT decimals_file(1, '00' || 'FFD328901F7946C31D08975FF4DD600000000000')) TO '{TEST_DIR}/wide_decimal_fixed.avro' (FORMAT BLOB)
+
+statement error
+FROM read_avro('{TEST_DIR}/wide_decimal_fixed.avro')
+----
+a decimal value does not fit its precision
+
+statement ok
+COPY (SELECT avro_file('{"type":"record","name":"r","fields":[{"name":"b","type":{"type":"bytes","logicalType":"decimal","precision":4294967295}}]}', 1, '80808008' || repeat('01', 8388608))) TO '{TEST_DIR}/wide_decimal_huge.avro' (FORMAT BLOB)
+
+statement error
+FROM read_avro('{TEST_DIR}/wide_decimal_huge.avro')
+----
+A decimal of 8388608 bytes does not fit a BIGNUM, which holds at most 8388607 bytes

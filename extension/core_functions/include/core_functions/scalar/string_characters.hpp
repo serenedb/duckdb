@@ -17,7 +17,7 @@ namespace duckdb {
 
 //! Whether the string only consists of ASCII characters, i.e. every byte is a character
 inline bool StringIsAscii(const string_t &str) {
-	return FirstNonAscii(str.GetData(), str.GetSize()) == str.GetSize();
+	return Utf8Proc::IsAscii(str.GetData(), str.GetSize());
 }
 
 //! The characters (code points) of a UTF-8 string - a byte that is not valid UTF-8 is a character of its own
