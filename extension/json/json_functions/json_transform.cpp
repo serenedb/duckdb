@@ -308,10 +308,10 @@ struct JSONTransformLocalState : public JSONFunctionLocalState {
 	unique_ptr<JsonDirectDecoder> decoder;
 };
 
-bool InPlace(const string_t &input) {
+const char *InPlace(const string_t &input) {
 	const auto data = input.GetData();
 	const auto size = input.GetSize();
-	return JsonContainerStart(data, size) < size && JSONPaddingReadable(data, size);
+	return JsonContainerStart(data, size) < size ? JSONPaddingReadable(data, size) : nullptr;
 }
 
 void ValidateRowsFrom(JSONTreeParser &parser, const UnifiedVectorFormat &input_data, const string_t *inputs,
@@ -360,8 +360,8 @@ bool TransformDecoded(const UnifiedVectorFormat &input_data, const string_t *inp
 		decoder.current_row = i;
 		auto status = JsonDecodeStatus::SYNTAX;
 		if (!StringUtil::StartsWithBOM(std::string_view(input, size))) {
-			if (InPlace(inputs[idx])) {
-				status = decoder.DecodeContainer(root, lstate.document_parser, &lstate.memory, input, size,
+			if (const char *readable = InPlace(inputs[idx])) {
+				status = decoder.DecodeContainer(root, lstate.document_parser, &lstate.memory, readable, size,
 				                                 size + padding, i);
 			} else if (JsonContainerStart(input, size) < size) {
 				memcpy(document_data, input, size);
