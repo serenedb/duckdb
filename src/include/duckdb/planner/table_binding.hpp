@@ -157,6 +157,13 @@ public:
 
 protected:
 	ColumnBinding GetColumnBinding(column_t column_index);
+
+private:
+	idx_t FindBoundColumn(column_t column_index);
+
+	unordered_map<column_t, idx_t> bound_positions;
+	const ColumnIndex *indexed_ids = nullptr;
+	idx_t indexed_count = 0;
 };
 
 //! DummyBinding is like the Binding, except the alias and index are set by default.

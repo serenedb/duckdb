@@ -285,19 +285,35 @@ const vector<ColumnIndex> &TableBinding::GetBoundColumnIds() const {
 	return bound_column_ids;
 }
 
+idx_t TableBinding::FindBoundColumn(column_t column_index) {
+	static constexpr idx_t LINEAR_SEARCH_COLUMNS = 64;
+	auto &column_ids = bound_column_ids;
+	if (column_ids.size() <= LINEAR_SEARCH_COLUMNS) {
+		for (idx_t i = 0; i < column_ids.size(); ++i) {
+			if (column_ids[i].GetPrimaryIndex() == column_index) {
+				return i;
+			}
+		}
+		return column_ids.size();
+	}
+	if (column_ids.data() != indexed_ids || column_ids.size() < indexed_count) {
+		bound_positions.clear();
+		indexed_ids = column_ids.data();
+		indexed_count = 0;
+	}
+	for (; indexed_count < column_ids.size(); indexed_count++) {
+		bound_positions.emplace(column_ids[indexed_count].GetPrimaryIndex(), indexed_count);
+	}
+	const auto entry = bound_positions.find(column_index);
+	return entry == bound_positions.end() ? column_ids.size() : entry->second;
+}
+
 ColumnBinding TableBinding::GetColumnBinding(column_t column_index) {
 	auto &column_ids = bound_column_ids;
 	ColumnBinding binding;
 
 	// Locate the column_id that matches the 'column_index'
-	binding.column_index = ProjectionIndex(column_ids.size());
-	for (idx_t i = 0; i < column_ids.size(); ++i) {
-		auto &col_id = column_ids[i];
-		if (col_id.GetPrimaryIndex() == column_index) {
-			binding.column_index = ProjectionIndex(i);
-			break;
-		}
-	}
+	binding.column_index = ProjectionIndex(FindBoundColumn(column_index));
 	// If it wasn't found, add it
 	if (binding.column_index == column_ids.size()) {
 		column_ids.emplace_back(column_index);
