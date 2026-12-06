@@ -295,6 +295,21 @@ void PartitionedTupleData::FlushAppendState(PartitionedTupleDataAppendState &sta
 	}
 }
 
+void PartitionedTupleData::CommitCursors(unsafe_vector<TupleDataCursor> &cursors) {
+	D_ASSERT(cursors.size() == partitions.size());
+	for (idx_t partition_index = 0; partition_index < partitions.size(); partition_index++) {
+		auto &cursor = cursors[partition_index];
+		data_size += cursor.UncommittedBytes();
+		count += partitions[partition_index]->CommitCursor(cursor);
+	}
+	Verify();
+}
+
+void PartitionedTupleData::AdvanceCursor(TupleDataCursor &cursor, const idx_t partition_index, const idx_t heap_size) {
+	data_size += cursor.UncommittedBytes();
+	count += partitions[partition_index]->AdvanceCursor(cursor, heap_size);
+}
+
 void PartitionedTupleData::Combine(PartitionedTupleData &other) {
 	if (other.Count() == 0) {
 		return;

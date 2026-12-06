@@ -425,6 +425,28 @@ void TupleDataCollection::Build(TupleDataPinState &pin_state, TupleDataChunkStat
 	Verify();
 }
 
+idx_t TupleDataCollection::CommitCursor(TupleDataCursor &cursor) {
+	if (cursor.row == cursor.row_begin) {
+		return 0;
+	}
+	data_size += cursor.UncommittedBytes();
+	auto &segment = *segments.back();
+	const auto committed = segment.allocator->CommitCursor(segment, cursor);
+	count += committed;
+	Verify();
+	return committed;
+}
+
+idx_t TupleDataCollection::AdvanceCursor(TupleDataCursor &cursor, const idx_t heap_size) {
+	if (segments.empty()) {
+		segments.emplace_back(stl_allocator->MakeUnsafePtr<TupleDataSegment>(allocator));
+	}
+	const auto committed = CommitCursor(cursor);
+	auto &segment = *segments.back();
+	segment.allocator->AdvanceCursor(segment, cursor, heap_size);
+	return committed;
+}
+
 // LCOV_EXCL_START
 void VerifyHeapSizes(const data_ptr_t source_locations[], const idx_t heap_sizes[], const SelectionVector &append_sel,
                      const idx_t append_count, const idx_t heap_size_offset) {

@@ -23,4 +23,14 @@ SELECT count(*) = (SELECT count(*) FROM (SELECT DISTINCT ${key} FROM shuffled)) 
 ----
 true
 
+query I
+SELECT count(*) FROM ((SELECT ${key}, count(*) AS c FROM t GROUP BY ${key}) EXCEPT ALL (SELECT ${key}, count(*) FROM shuffled GROUP BY ${key}))
+----
+0
+
+query I
+SELECT count(*) FROM ((SELECT ${key}, count(*) AS c, count() AS d FROM t GROUP BY ${key}) EXCEPT ALL (SELECT ${key}, count(*), count() FROM shuffled GROUP BY ${key}))
+----
+0
+
 endloop

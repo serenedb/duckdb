@@ -118,6 +118,8 @@ public:
 	void Append(PartitionedTupleDataAppendState &state, TupleDataChunkState &input, const idx_t count);
 	//! Flushes any remaining data in the append state into this PartitionedTupleData
 	void FlushAppendState(PartitionedTupleDataAppendState &state);
+	void CommitCursors(unsafe_vector<TupleDataCursor> &cursors);
+	void AdvanceCursor(TupleDataCursor &cursor, idx_t partition_index, idx_t heap_size);
 	//! Combine another PartitionedTupleData into this PartitionedTupleData
 	void Combine(PartitionedTupleData &other);
 	//! Resets this PartitionedTupleData
