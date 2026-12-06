@@ -119,6 +119,26 @@ public:
 	DUCKDB_API void Initialize(Allocator &allocator, std::span<const LogicalType> types, const vector<bool> &initialize,
 	                           idx_t capacity = STANDARD_VECTOR_SIZE);
 
+	void InitializeEmpty(std::initializer_list<LogicalType> types) {
+		InitializeEmpty(std::span<const LogicalType> {types});
+	}
+	void Initialize(ClientContext &context, std::initializer_list<LogicalType> types,
+	                idx_t capacity = STANDARD_VECTOR_SIZE) {
+		Initialize(context, std::span<const LogicalType> {types}, capacity);
+	}
+	void Initialize(Allocator &allocator, std::initializer_list<LogicalType> types,
+	                idx_t capacity = STANDARD_VECTOR_SIZE) {
+		Initialize(allocator, std::span<const LogicalType> {types}, capacity);
+	}
+	void Initialize(ClientContext &context, std::initializer_list<LogicalType> types, const vector<bool> &initialize,
+	                idx_t capacity = STANDARD_VECTOR_SIZE) {
+		Initialize(context, std::span<const LogicalType> {types}, initialize, capacity);
+	}
+	void Initialize(Allocator &allocator, std::initializer_list<LogicalType> types, const vector<bool> &initialize,
+	                idx_t capacity = STANDARD_VECTOR_SIZE) {
+		Initialize(allocator, std::span<const LogicalType> {types}, initialize, capacity);
+	}
+
 	//! Append the other DataChunk to this one. The column count and types of
 	//! the two DataChunks have to match exactly. Throws an exception if there
 	//! is not enough space in the chunk and resize is not allowed.
