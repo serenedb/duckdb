@@ -1718,35 +1718,49 @@ bool GroupedAggregateHashTable::InPlaceCombine::StartSlice() {
 
 void GroupedAggregateHashTable::InPlaceCombine::CombineChunk() {
 	ht.context.InterruptCheck();
-	chunk_count = groups.size();
+	const auto count = groups.size();
+	chunk_count = count;
 	auto &row_locations_v = scan_state.chunk_state.row_locations;
-	current->Gather(row_locations_v, *FlatVector::IncrementalSelectionVector(), chunk_count, hash_column, hashes,
+	current->Gather(row_locations_v, *FlatVector::IncrementalSelectionVector(), count, hash_column, hashes,
 	                *FlatVector::IncrementalSelectionVector(), nullptr);
-	FlatVector::SetSize(hashes, chunk_count);
-	row_locations = FlatVector::GetData<data_ptr_t>(row_locations_v);
-	ht.FindOrCreateGroupsInternal(groups, hashes, addresses, new_groups_sel, row_locations);
+	FlatVector::SetSize(hashes, count);
+	const auto rows = FlatVector::GetData<data_ptr_t>(row_locations_v);
+	row_locations = rows;
+	ht.FindOrCreateGroupsInternal(groups, hashes, addresses, new_groups_sel, rows);
 
-	group_rows = FlatVector::GetData<data_ptr_t>(addresses);
+	const auto groups_of_rows = FlatVector::GetData<data_ptr_t>(addresses);
+	group_rows = groups_of_rows;
 	const auto source_data = FlatVector::GetDataMutable<data_ptr_t>(sources);
 	const auto target_data = FlatVector::GetDataMutable<data_ptr_t>(targets);
 	const auto alive_data = alive.GetData();
 	const auto first_row = row_offset;
+	auto word = first_row / ValidityMask::BITS_PER_VALUE;
+	auto bit = first_row % ValidityMask::BITS_PER_VALUE;
+	validity_t dead = 0;
 	idx_t duplicate_count = 0;
-	for (idx_t i = 0; i < chunk_count; i++) {
-		const auto duplicate = group_rows[i] != row_locations[i];
-		source_data[duplicate_count] = row_locations[i];
-		target_data[duplicate_count] = group_rows[i];
+	for (idx_t i = 0; i < count; i++) {
+		const auto row = rows[i];
+		const auto group = groups_of_rows[i];
+		const auto duplicate = group != row;
+		source_data[duplicate_count] = row;
+		target_data[duplicate_count] = group;
 		duplicate_count += duplicate;
-		const auto row = first_row + i;
-		alive_data[row / ValidityMask::BITS_PER_VALUE] &=
-		    ~(validity_t(duplicate) << (row % ValidityMask::BITS_PER_VALUE));
+		dead |= validity_t(duplicate) << bit;
+		if (++bit == ValidityMask::BITS_PER_VALUE) {
+			alive_data[word++] &= ~dead;
+			dead = 0;
+			bit = 0;
+		}
+	}
+	if (bit != 0) {
+		alive_data[word] &= ~dead;
 	}
 	if (duplicate_count != 0) {
 		FlatVector::SetSize(sources, duplicate_count);
 		FlatVector::SetSize(targets, duplicate_count);
 		absl::Cleanup revive = [&] {
-			for (idx_t i = 0; i < chunk_count; i++) {
-				if (group_rows[i] != row_locations[i]) {
+			for (idx_t i = 0; i < count; i++) {
+				if (groups_of_rows[i] != rows[i]) {
 					alive.SetValidUnsafe(first_row + i);
 				}
 			}
