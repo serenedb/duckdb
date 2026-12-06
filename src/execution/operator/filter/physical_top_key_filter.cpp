@@ -2,15 +2,17 @@
 
 #include "duckdb/common/sorting/sort_key.hpp"
 #include "duckdb/common/sorting/topn_heap.hpp"
-#include "duckdb/common/types/string_heap.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/aggregate_hashtable.hpp"
 #include "duckdb/execution/chunk_hasher.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/create_sort_key.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/storage/temporary_memory_manager.hpp"
 #include "pdqsort.h"
 
 namespace duckdb {
@@ -40,59 +42,186 @@ vector<LogicalType> KeyTypes(const vector<BoundOrderByNode> &orders) {
 }
 
 template <class KEY>
-bool KeepSmallest(vector<KEY> &keys, idx_t limit) {
+bool KeepSmallest(KEY *keys, idx_t &count, idx_t limit) {
 	const auto equal = [](const KEY &l, const KEY &r) {
 		return !(l < r);
 	};
-	while (keys.size() >= limit) {
-		const auto end = keys.begin() + NumericCast<int64_t>(limit);
-		std::nth_element(keys.begin(), end - 1, keys.end());
-		duckdb_pdqsort::pdqsort_branchless(keys.begin(), end);
-		const auto distinct_end = std::unique(keys.begin(), end, equal);
+	while (count >= limit) {
+		const auto end = keys + limit;
+		std::nth_element(keys, end - 1, keys + count);
+		duckdb_pdqsort::pdqsort_branchless(keys, end);
+		const auto distinct_end = std::unique(keys, end, equal);
 		if (distinct_end == end) {
-			keys.resize(limit);
+			count = limit;
 			return true;
 		}
-		keys.erase(distinct_end, end);
+		count = NumericCast<idx_t>(std::move(end, keys + count, distinct_end) - keys);
 	}
-	duckdb_pdqsort::pdqsort_branchless(keys.begin(), keys.end());
-	keys.erase(std::unique(keys.begin(), keys.end(), equal), keys.end());
+	duckdb_pdqsort::pdqsort_branchless(keys, keys + count);
+	count = NumericCast<idx_t>(std::unique(keys, keys + count, equal) - keys);
 	return false;
 }
 
+class TopKeyMemory {
+public:
+	static constexpr idx_t MINIMUM_RESERVATION_PER_SET =
+	    STANDARD_VECTOR_SIZE * sizeof(SortKey<SortKeyType::NO_PAYLOAD_FIXED_32>);
+
+public:
+	TopKeyMemory(ClientContext &context_p, idx_t sets)
+	    : context(context_p), allocator(BufferManager::GetBufferManager(context_p).GetBufferAllocator()),
+	      state(TemporaryMemoryManager::Get(context_p.GetContext()).Register(context_p.GetContext())) {
+		state->SetMinimumReservation(sets * MINIMUM_RESERVATION_PER_SET);
+		state->SetZero();
+	}
+
+	Allocator &GetAllocator() {
+		return allocator;
+	}
+
+	bool Reserve(idx_t size) {
+		const annotated_lock_guard<annotated_mutex> guard(lock);
+		const auto required = used.load(std::memory_order_relaxed) + size;
+		if (required > state->GetReservation()) {
+			state->SetRemainingSizeAndUpdateReservation(context.GetContext(), 2 * required);
+			if (required > state->GetReservation()) {
+				return false;
+			}
+		}
+		used.store(required, std::memory_order_relaxed);
+		return true;
+	}
+
+	void Release(idx_t size) {
+		const annotated_lock_guard<annotated_mutex> guard(lock);
+		ReleaseLocked(size);
+	}
+
+	bool ReleaseIfShrunk(idx_t size) {
+		if (used.load(std::memory_order_relaxed) <= state->GetReservation()) {
+			return false;
+		}
+		const annotated_lock_guard<annotated_mutex> guard(lock);
+		if (used.load(std::memory_order_relaxed) <= state->GetReservation()) {
+			return false;
+		}
+		ReleaseLocked(size);
+		return true;
+	}
+
+private:
+	void ReleaseLocked(idx_t size) DUCKDB_REQUIRES(lock) {
+		const auto remaining = used.load(std::memory_order_relaxed) - size;
+		used.store(remaining, std::memory_order_relaxed);
+		if (remaining == 0) {
+			state->SetZero();
+		}
+	}
+
+	ClientContext &context;
+	Allocator &allocator;
+	const unique_ptr<TemporaryMemoryState> state;
+	annotated_mutex lock;
+	atomic<idx_t> used {0};
+};
+
 class TopKeys {
 public:
-	virtual ~TopKeys() = default;
+	virtual ~TopKeys() {
+		Release(reserved);
+	}
 
-	virtual bool Add(DataChunk &chunk, const vector<OrderModifiers> &modifiers) = 0;
+	bool Add(DataChunk &chunk, const vector<OrderModifiers> &modifiers) {
+		if (stopped) {
+			return false;
+		}
+		if (reserved > 0 && memory->ReleaseIfShrunk(reserved)) {
+			reserved = 0;
+			Stop();
+			return false;
+		}
+		return AddKeys(chunk, modifiers);
+	}
+
 	virtual string_t LimitKey() = 0;
 
 	bool Full() const {
 		return full;
 	}
 
-protected:
-	explicit TopKeys(idx_t limit_p) : limit(limit_p), next_compaction(MinValue<idx_t>(limit_p, STANDARD_VECTOR_SIZE)) {
+	bool Stopped() const {
+		return stopped;
 	}
+
+protected:
+	TopKeys(idx_t limit_p, shared_ptr<TopKeyMemory> memory_p)
+	    : memory(std::move(memory_p)), limit(limit_p), next_compaction(MinValue<idx_t>(limit_p, STANDARD_VECTOR_SIZE)) {
+	}
+
+	virtual bool AddKeys(DataChunk &chunk, const vector<OrderModifiers> &modifiers) = 0;
+	virtual void Clear() = 0;
 
 	idx_t NextCompaction(idx_t size) const {
 		return 2 * MaxValue<idx_t>(size, MinValue<idx_t>(limit, STANDARD_VECTOR_SIZE));
 	}
 
+	AllocatedData Allocate(idx_t size) {
+		if (!memory->Reserve(size)) {
+			Stop();
+			return AllocatedData();
+		}
+		reserved += size;
+		return memory->GetAllocator().Allocate(size);
+	}
+
+	void Free(AllocatedData &data) {
+		const auto size = data.GetSize();
+		data.Reset();
+		Release(size);
+	}
+
+	const shared_ptr<TopKeyMemory> memory;
 	const idx_t limit;
 	bool full = false;
 	idx_t next_compaction;
+
+private:
+	void Stop() {
+		Clear();
+		Release(reserved);
+		stopped = true;
+	}
+
+	void Release(idx_t size) {
+		if (size == 0) {
+			return;
+		}
+		reserved -= size;
+		memory->Release(size);
+	}
+
+	idx_t reserved = 0;
+	bool stopped = false;
 };
 
 template <class SORT_KEY>
 class FixedTopKeys final : public TopKeys {
 public:
-	FixedTopKeys(idx_t limit, idx_t width_p)
-	    : TopKeys(limit), width(width_p), encoded(make_unsafe_uniq_array_uninitialized<SORT_KEY>(STANDARD_VECTOR_SIZE)),
+	FixedTopKeys(idx_t limit, idx_t width_p, shared_ptr<TopKeyMemory> memory_p)
+	    : TopKeys(limit, std::move(memory_p)), width(width_p),
+	      encoded(make_unsafe_uniq_array_uninitialized<SORT_KEY>(STANDARD_VECTOR_SIZE)),
 	      targets(make_unsafe_uniq_array_uninitialized<data_ptr_t>(STANDARD_VECTOR_SIZE)) {
 	}
 
-	bool Add(DataChunk &chunk, const vector<OrderModifiers> &modifiers) override {
+	string_t LimitKey() override {
+		for (idx_t i = 0; i < SORT_KEY::PARTS; i++) {
+			Store<uint64_t>(BSwapIfLE((&limit_key.part0)[i]), limit_bytes + i * sizeof(uint64_t));
+		}
+		return string_t(const_char_ptr_cast(limit_bytes), UnsafeNumericCast<uint32_t>(width));
+	}
+
+protected:
+	bool AddKeys(DataChunk &chunk, const vector<OrderModifiers> &modifiers) override {
 		const auto count = chunk.size();
 		for (idx_t i = 0; i < count; i++) {
 			encoded[i] = SORT_KEY();
@@ -105,31 +234,51 @@ public:
 			if (full && !(encoded[i] < limit_key)) {
 				continue;
 			}
-			keys.push_back(encoded[i]);
-			if (keys.size() >= next_compaction) {
+			if (size == capacity && !Grow()) {
+				return changed;
+			}
+			Keys()[size++] = encoded[i];
+			if (size >= next_compaction) {
 				changed = Compact() || changed;
 			}
 		}
 		return changed;
 	}
 
-	string_t LimitKey() override {
-		for (idx_t i = 0; i < SORT_KEY::PARTS; i++) {
-			Store<uint64_t>(BSwapIfLE((&limit_key.part0)[i]), limit_bytes + i * sizeof(uint64_t));
-		}
-		return string_t(const_char_ptr_cast(limit_bytes), UnsafeNumericCast<uint32_t>(width));
+	void Clear() override {
+		keys.Reset();
+		size = 0;
+		capacity = 0;
 	}
 
 private:
+	SORT_KEY *Keys() {
+		return reinterpret_cast<SORT_KEY *>(keys.get());
+	}
+
+	bool Grow() {
+		auto grown = Allocate(next_compaction * sizeof(SORT_KEY));
+		if (!grown.IsSet()) {
+			return false;
+		}
+		if (size > 0) {
+			memcpy(grown.get(), keys.get(), size * sizeof(SORT_KEY));
+		}
+		Free(keys);
+		keys = std::move(grown);
+		capacity = next_compaction;
+		return true;
+	}
+
 	bool Compact() {
-		const auto kept_limit = KeepSmallest(keys, limit);
-		next_compaction = NextCompaction(keys.size());
+		const auto kept_limit = KeepSmallest(Keys(), size, limit);
+		next_compaction = NextCompaction(size);
 		if (!kept_limit) {
 			return false;
 		}
-		const auto changed = !full || keys.back() < limit_key;
+		const auto changed = !full || Keys()[size - 1] < limit_key;
 		full = true;
-		limit_key = keys.back();
+		limit_key = Keys()[size - 1];
 		return changed;
 	}
 
@@ -137,86 +286,158 @@ private:
 	unsafe_unique_array<SORT_KEY> encoded;
 	unsafe_unique_array<data_ptr_t> targets;
 	CreateSortKeyState state;
-	vector<SORT_KEY> keys;
+	AllocatedData keys;
+	idx_t size = 0;
+	idx_t capacity = 0;
 	SORT_KEY limit_key;
 	data_t limit_bytes[SORT_KEY::INLINE_LENGTH];
 };
 
 class StringTopKeys final : public TopKeys {
 public:
-	StringTopKeys(idx_t limit, Allocator &allocator_p) : TopKeys(limit), allocator(allocator_p), heap(allocator_p) {
-		encoded.Initialize(allocator, {LogicalType::BLOB});
-	}
-
-	bool Add(DataChunk &chunk, const vector<OrderModifiers> &modifiers) override {
-		encoded.Reset();
-		CreateSortKeyHelpers::CreateSortKey(chunk, modifiers, encoded.data[0], state);
-		const auto sort_keys = FlatVector::GetData<string_t>(encoded.data[0]);
-		bool changed = false;
-		for (idx_t i = 0; i < chunk.size(); i++) {
-			if (full && !(sort_keys[i] < limit_key)) {
-				continue;
-			}
-			keys.push_back(heap.AddBlob(sort_keys[i]));
-			if (keys.size() >= next_compaction) {
-				changed = Compact() || changed;
-			}
-		}
-		return changed;
+	StringTopKeys(idx_t limit, shared_ptr<TopKeyMemory> memory_p) : TopKeys(limit, std::move(memory_p)) {
+		encoded.Initialize(memory->GetAllocator(), {LogicalType::BLOB});
 	}
 
 	string_t LimitKey() override {
 		return limit_key;
 	}
 
-private:
-	bool Compact() {
-		const auto kept_limit = KeepSmallest(keys, limit);
-		next_compaction = NextCompaction(keys.size());
-		const auto changed = kept_limit && (!full || keys.back() < limit_key);
-		StringHeap kept(allocator);
-		for (auto &key : keys) {
-			key = kept.AddBlob(key);
-		}
-		heap.Destroy();
-		heap.Move(kept);
-		if (kept_limit) {
-			full = true;
-			limit_key = keys.back();
+protected:
+	bool AddKeys(DataChunk &chunk, const vector<OrderModifiers> &modifiers) override {
+		encoded.Reset();
+		CreateSortKeyHelpers::CreateSortKey(chunk, modifiers, encoded.data[0], state);
+		const auto sort_keys = FlatVector::GetData<string_t>(encoded.data[0]);
+		bool changed = false;
+		for (idx_t i = 0; i < chunk.size(); i++) {
+			auto key = sort_keys[i];
+			if (full && !(key < limit_key)) {
+				continue;
+			}
+			if (size == capacity && !GrowKeys()) {
+				return changed;
+			}
+			if (!key.IsInlined()) {
+				if (heap_size + key.GetSize() > heap.GetSize() && !GrowHeap(key.GetSize())) {
+					return changed;
+				}
+				const auto target = heap.get() + heap_size;
+				memcpy(target, key.GetData(), key.GetSize());
+				key.SetPointer(char_ptr_cast(target));
+				heap_size += key.GetSize();
+			}
+			Keys()[size++] = key;
+			if (size >= next_compaction) {
+				changed = Compact() || changed;
+			}
 		}
 		return changed;
 	}
 
-	Allocator &allocator;
+	void Clear() override {
+		keys.Reset();
+		heap.Reset();
+		size = 0;
+		capacity = 0;
+		heap_size = 0;
+	}
+
+private:
+	string_t *Keys() {
+		return reinterpret_cast<string_t *>(keys.get());
+	}
+
+	bool GrowKeys() {
+		auto grown = Allocate(next_compaction * sizeof(string_t));
+		if (!grown.IsSet()) {
+			return false;
+		}
+		if (size > 0) {
+			memcpy(grown.get(), keys.get(), size * sizeof(string_t));
+		}
+		Free(keys);
+		keys = std::move(grown);
+		capacity = next_compaction;
+		return true;
+	}
+
+	bool GrowHeap(idx_t key_size) {
+		auto grown =
+		    Allocate(MaxValue(heap_size + key_size, MaxValue<idx_t>(2 * heap.GetSize(), STANDARD_VECTOR_SIZE)));
+		if (!grown.IsSet()) {
+			return false;
+		}
+		if (heap_size > 0) {
+			memcpy(grown.get(), heap.get(), heap_size);
+		}
+		const auto stored = Keys();
+		for (idx_t i = 0; i < size; i++) {
+			if (!stored[i].IsInlined()) {
+				const auto offset = data_ptr_cast(stored[i].GetPointer()) - heap.get();
+				stored[i].SetPointer(char_ptr_cast(grown.get() + offset));
+			}
+		}
+		Free(heap);
+		heap = std::move(grown);
+		return true;
+	}
+
+	bool Compact() {
+		const auto stored = Keys();
+		const auto kept_limit = KeepSmallest(stored, size, limit);
+		next_compaction = NextCompaction(size);
+		const auto changed = kept_limit && (!full || stored[size - 1] < limit_key);
+		if (kept_limit) {
+			full = true;
+			limit_data = stored[size - 1].GetString();
+			limit_key = string_t(limit_data);
+		}
+		const auto end = stored + size;
+		const auto in_heap = std::partition(stored, end, [](const string_t &key) { return key.IsInlined(); });
+		std::sort(in_heap, end, [](const string_t &l, const string_t &r) { return l.GetPointer() < r.GetPointer(); });
+		heap_size = 0;
+		for (auto key = in_heap; key != end; key++) {
+			const auto target = heap.get() + heap_size;
+			memmove(target, key->GetPointer(), key->GetSize());
+			key->SetPointer(char_ptr_cast(target));
+			heap_size += key->GetSize();
+		}
+		return changed;
+	}
+
 	DataChunk encoded;
 	CreateSortKeyState state;
-	StringHeap heap;
-	vector<string_t> keys;
+	AllocatedData keys;
+	idx_t size = 0;
+	idx_t capacity = 0;
+	AllocatedData heap;
+	idx_t heap_size = 0;
+	string limit_data;
 	string_t limit_key;
 };
 
-unique_ptr<TopKeys> CreateTopKeys(Allocator &allocator, const vector<LogicalType> &types, idx_t limit) {
+unique_ptr<TopKeys> CreateTopKeys(const vector<LogicalType> &types, idx_t limit, shared_ptr<TopKeyMemory> memory) {
 	idx_t width = 0;
 	for (auto &type : types) {
 		const auto physical = type.InternalType();
 		if (!TypeIsConstantSize(physical)) {
-			return make_uniq<StringTopKeys>(limit, allocator);
+			return make_uniq<StringTopKeys>(limit, std::move(memory));
 		}
 		width += 1 + GetTypeIdSize(physical);
 	}
 	if (width <= 8) {
-		return make_uniq<FixedTopKeys<SortKey<SortKeyType::NO_PAYLOAD_FIXED_8>>>(limit, width);
+		return make_uniq<FixedTopKeys<SortKey<SortKeyType::NO_PAYLOAD_FIXED_8>>>(limit, width, std::move(memory));
 	}
 	if (width <= 16) {
-		return make_uniq<FixedTopKeys<SortKey<SortKeyType::NO_PAYLOAD_FIXED_16>>>(limit, width);
+		return make_uniq<FixedTopKeys<SortKey<SortKeyType::NO_PAYLOAD_FIXED_16>>>(limit, width, std::move(memory));
 	}
 	if (width <= 24) {
-		return make_uniq<FixedTopKeys<SortKey<SortKeyType::NO_PAYLOAD_FIXED_24>>>(limit, width);
+		return make_uniq<FixedTopKeys<SortKey<SortKeyType::NO_PAYLOAD_FIXED_24>>>(limit, width, std::move(memory));
 	}
 	if (width <= 32) {
-		return make_uniq<FixedTopKeys<SortKey<SortKeyType::NO_PAYLOAD_FIXED_32>>>(limit, width);
+		return make_uniq<FixedTopKeys<SortKey<SortKeyType::NO_PAYLOAD_FIXED_32>>>(limit, width, std::move(memory));
 	}
-	return make_uniq<StringTopKeys>(limit, allocator);
+	return make_uniq<StringTopKeys>(limit, std::move(memory));
 }
 
 } // namespace
@@ -224,6 +445,15 @@ unique_ptr<TopKeys> CreateTopKeys(Allocator &allocator, const vector<LogicalType
 //===--------------------------------------------------------------------===//
 // Global State
 //===--------------------------------------------------------------------===//
+class TopKeyFilterGlobalState : public GlobalOperatorState {
+public:
+	explicit TopKeyFilterGlobalState(ClientContext &context)
+	    : memory(make_shared_ptr<TopKeyMemory>(context, TaskScheduler::GetScheduler(context).NumberOfThreads())) {
+	}
+
+	const shared_ptr<TopKeyMemory> memory;
+};
+
 class TopKeyCheckGlobalState : public GlobalOperatorState {
 public:
 	explicit TopKeyCheckGlobalState(string bound_p) : bound(std::move(bound_p)) {
@@ -251,7 +481,7 @@ public:
 			modifiers.emplace_back(order.type, order.null_order);
 		}
 		if (op.mode == TopKeyFilterMode::ORDERED_ADMIT) {
-			smallest = CreateTopKeys(allocator, key_types, op.limit);
+			smallest = CreateTopKeys(key_types, op.limit, make_shared_ptr<TopKeyMemory>(context_p, 1));
 		}
 	}
 
@@ -350,7 +580,6 @@ public:
 			modifiers.emplace_back(order.type, order.null_order);
 		}
 		hasher = make_uniq<ChunkHasher>(context.client, key_types);
-		keys = CreateTopKeys(allocator, key_types, op.limit);
 		key_chunk.Initialize(allocator, key_types);
 		local_max_values.Initialize(allocator, key_types);
 		candidates.Initialize(allocator, key_types, vector<bool>(key_types.size(), false));
@@ -748,7 +977,7 @@ unique_ptr<GlobalOperatorState> PhysicalTopKeyFilter::GetGlobalOperatorState(Cli
 	if (mode == TopKeyFilterMode::ADMIT || mode == TopKeyFilterMode::ORDERED_ADMIT) {
 		return make_uniq<TopKeyAdmitGlobalState>(context, *this);
 	}
-	return make_uniq<GlobalOperatorState>();
+	return make_uniq<TopKeyFilterGlobalState>(context);
 }
 
 OperatorResultType PhysicalTopKeyFilter::Execute(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
@@ -774,8 +1003,12 @@ OperatorResultType PhysicalTopKeyFilter::Execute(ExecutionContext &context, Data
 	state.rows_seen += count;
 	const auto warming_up = state.rows_seen <= state.warmup_rows;
 	const auto has_boundary = state.selector.Refresh(*boundary);
-	if (warming_up && !has_boundary) {
-		// no bound to filter with and no key to offer yet: the rows pass as they are (contract: extra rows may pass)
+	if (!warming_up && !state.keys) {
+		state.keys = CreateTopKeys(KeyTypes(orders), limit, gstate.Cast<TopKeyFilterGlobalState>().memory);
+	}
+	const auto offer = !warming_up && !state.keys->Stopped();
+	if (!offer && !has_boundary) {
+		// no bound to filter with and no key to offer: the rows pass as they are (contract: extra rows may pass)
 		chunk.Reference(input);
 		return OperatorResultType::NEED_MORE_INPUT;
 	}
@@ -809,8 +1042,8 @@ OperatorResultType PhysicalTopKeyFilter::Execute(ExecutionContext &context, Data
 	}
 	const auto filtered = pass_count < count;
 	// offer the rows that pass to the local set. A row after the bound cannot enter it, and a thread that is still
-	// warming up only filters with the bound of the other threads.
-	if (!warming_up) {
+	// warming up or whose set has stopped only filters with the published bound.
+	if (offer) {
 		state.OfferKeys(filtered ? &state.pass_sel : nullptr, pass_count, *boundary);
 	}
 	if (filtered) {

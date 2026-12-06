@@ -20,7 +20,9 @@ class TopNBoundaryValue;
 //! keys. Every thread keeps the smallest "limit" distinct key tuples that it has seen. The largest of them is not
 //! smaller than the limit-th smallest distinct key tuple of the whole input, and neither is the smallest such bound of
 //! all threads, which is shared (TopNBoundaryValue). A row is removed only if its key tuple sorts strictly after a
-//! bound (ties pass), so that every group that the Top-N can return still receives all of its rows.
+//! bound (ties pass), so that every group that the Top-N can return still receives all of its rows. The key tuples
+//! count against the memory limit: a thread that cannot reserve the memory for them frees them, and from then on it
+//! only filters with the published bound.
 //! The pruning is conservative. The contract of the operator is:
 //!   * it never removes a row of a group whose key tuple is among the "limit" smallest distinct key tuples of its
 //!     input (the groups that the Top-N above the aggregate can return), and
@@ -41,8 +43,9 @@ class TopNBoundaryValue;
 //! the aggregate receives every row of at most "limit" groups. In the ORDERED_ADMIT mode it sits below the aggregate of
 //! a Top-N whose aggregate functions can throw: a key tuple is admitted while fewer than "limit" are, or if it sorts
 //! before the "limit"-th smallest admitted one, and is rejected for good otherwise. That smallest key only falls, so a
-//! rejected tuple has "limit" admitted ones before it, and every group that reaches the aggregate is complete. Once
-//! "limit" tuples are admitted in the ADMIT mode, or a tuple is rejected in the ORDERED_ADMIT mode, the largest
+//! rejected tuple has "limit" admitted ones before it, and every group that reaches the aggregate is complete. If the
+//! memory for the smallest keys is refused, that key stays as it is, and every tuple is admitted if there is none.
+//! Once "limit" tuples are admitted in the ADMIT mode, or a tuple is rejected in the ORDERED_ADMIT mode, the largest
 //! admitted first key no longer rises: it is the bound of the dynamic filter, if any. Until then no tuple has been
 //! rejected: once a thread has seen many rows per key of the limit, every row passes, which keeps the groups complete.
 class PhysicalTopKeyFilter : public PhysicalOperator {
