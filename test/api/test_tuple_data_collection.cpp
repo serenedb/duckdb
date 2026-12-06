@@ -62,3 +62,49 @@ TEST_CASE("A segment taken over by Combine is destroyed before the arena it live
 		free(block.first);
 	}
 }
+
+TEST_CASE("Rows with strings appended one at a time take one chunk part", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &buffer_manager = BufferManager::GetBufferManager(*con.context);
+
+	auto layout = make_shared_ptr<TupleDataLayout>();
+	layout->Initialize({LogicalType::VARCHAR}, TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+	TupleDataCollection row_appends(buffer_manager, layout, MemoryTag::HASH_TABLE);
+
+	DataChunk chunk;
+	chunk.Initialize(Allocator::DefaultAllocator(), {LogicalType::VARCHAR});
+	const string first_chunk_value = "a string that fills the first chunk";
+	for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+		chunk.SetValue(0, i, Value(first_chunk_value));
+	}
+	chunk.SetCardinality(STANDARD_VECTOR_SIZE);
+	row_appends.Append(chunk);
+
+	const vector<string> values {
+	    "short", "a string longer than twelve bytes",       "tiny",
+	    "",      "another string longer than twelve bytes", "a third string longer than twelve bytes"};
+	constexpr idx_t ROW_COUNT = 1000;
+	DataChunk row;
+	row.Initialize(Allocator::DefaultAllocator(), {LogicalType::VARCHAR});
+	for (idx_t i = 0; i < ROW_COUNT; i++) {
+		row.Reset();
+		row.SetValue(0, 0, Value(values[i % values.size()]));
+		row.SetCardinality(1);
+		row_appends.Append(row);
+	}
+
+	TupleDataScanState scan_state;
+	row_appends.InitializeScan(scan_state);
+	DataChunk result;
+	row_appends.InitializeScanChunk(scan_state, result);
+	REQUIRE(row_appends.Scan(scan_state, result));
+	REQUIRE(result.size() == STANDARD_VECTOR_SIZE);
+	REQUIRE(result.GetValue(0, STANDARD_VECTOR_SIZE - 1).ToString() == first_chunk_value);
+	REQUIRE(row_appends.Scan(scan_state, result));
+	REQUIRE(result.size() == ROW_COUNT);
+	REQUIRE(scan_state.chunk_state.chunk_parts.size() == 1);
+	for (idx_t i = 0; i < ROW_COUNT; i++) {
+		REQUIRE(result.GetValue(0, i).ToString() == values[i % values.size()]);
+	}
+}
