@@ -142,9 +142,9 @@ private:
 	                              vector<unique_ptr<CompressExpression>> compress_exprs,
 	                              CompressedMaterializationInfo &info, CMChildInfo &child_info);
 	bool CompressColumn(LogicalProjection &projection, idx_t column, unique_ptr<Expression> compress,
-	                    const BaseStatistics &stats);
+	                    const BaseStatistics &stats, column_binding_map_t<idx_t> &reference_counts);
 	bool CancelRestoreBelow(LogicalProjection &holder, idx_t column, const BoundFunctionExpression &compress,
-	                        const BaseStatistics &stats);
+	                        const BaseStatistics &stats, column_binding_map_t<idx_t> &reference_counts);
 	void InlinePassThroughChildren(LogicalProjection &projection);
 	//! Rebind references to replaced bindings, which can only occur in the consumer of compressed values and in the
 	//! ancestors of the compressed operator, as long as their output passes the bindings through

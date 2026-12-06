@@ -16,6 +16,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
+#include "duckdb/planner/subquery/column_binding_layout.hpp"
 
 #include <absl/algorithm/container.h>
 #include <algorithm>
@@ -1845,13 +1846,10 @@ private:
 			scan = std::move(guard);
 			ExposeFilterColumns(*op);
 			op->SetEstimatedCardinality(cardinality);
-			auto new_bindings = op->GetColumnBindings();
+			const ColumnBindingLayout layout(op->GetColumnBindings(), "guarded subplan",
+			                                 ColumnBindingLayout::DuplicatePosition::FIRST);
 			auto residual = make_uniq<LogicalFilter>(predicates[i]->Copy());
-			for (auto &binding : old_bindings) {
-				auto entry = std::find(new_bindings.begin(), new_bindings.end(), binding);
-				D_ASSERT(entry != new_bindings.end());
-				residual->projection_map.emplace_back(NumericCast<idx_t>(entry - new_bindings.begin()));
-			}
+			residual->projection_map = layout.CreateProjectionMap(old_bindings);
 			residual->SetEstimatedCardinality(old_cardinality);
 			residual->children.push_back(std::move(op));
 			op = std::move(residual);

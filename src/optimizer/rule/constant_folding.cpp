@@ -32,7 +32,7 @@ ConstantFoldingRule::ConstantFoldingRule(ExpressionRewriter &rewriter) : Rule(re
 	folds_constants = true;
 }
 
-static unique_ptr<Expression> Fold(ClientContext &context, const Expression &expr) {
+unique_ptr<Expression> ConstantFoldingRule::Fold(ClientContext &context, const Expression &expr) {
 	// use an ExpressionExecutor to execute the expression
 	Value result_value;
 	if (!ExpressionExecutor::TryEvaluateFoldable(context, expr, result_value)) {

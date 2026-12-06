@@ -18,6 +18,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/subquery/column_binding_layout.hpp"
 #include "duckdb/storage/statistics/geometry_stats.hpp"
 #include "duckdb/storage/statistics/variant_stats.hpp"
 
@@ -497,10 +498,11 @@ void CompressedMaterialization::CreateCompressProjection(LogicalOperator &materi
 	const auto types_before = child_info.types;
 	if (auto projection = LogicalProjection::Writable(*child_op)) {
 		bool cancelled_below = false;
+		column_binding_map_t<idx_t> reference_counts;
 		for (idx_t col_idx = 0; col_idx < compress_exprs.size(); col_idx++) {
 			if (auto &compress_expr = compress_exprs[col_idx]) {
-				cancelled_below |=
-				    CompressColumn(*projection, col_idx, std::move(compress_expr->expression), *compress_expr->stats);
+				cancelled_below |= CompressColumn(*projection, col_idx, std::move(compress_expr->expression),
+				                                  *compress_expr->stats, reference_counts);
 			}
 		}
 		if (cancelled_below) {
@@ -551,18 +553,20 @@ void CompressedMaterialization::CreateCompressProjection(LogicalOperator &materi
 	CMHelper::RemapBindingMap(info, replacement_bindings);
 }
 
-static idx_t CountReferences(const vector<unique_ptr<Expression>> &expressions, const ColumnBinding &binding) {
-	idx_t count = 0;
-	for (auto &expression : expressions) {
-		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
-		    *expression, [&](const BoundColumnRefExpression &ref) { count += ref.Binding() == binding; });
+static idx_t CountReferences(const vector<unique_ptr<Expression>> &expressions, const ColumnBinding &binding,
+                             column_binding_map_t<idx_t> &reference_counts) {
+	if (reference_counts.find(binding) == reference_counts.end()) {
+		for (auto &expression : expressions) {
+			ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+			    *expression, [&](const BoundColumnRefExpression &ref) { reference_counts[ref.Binding()]++; });
+		}
 	}
-	return count;
+	return reference_counts.at(binding);
 }
 
 bool CompressedMaterialization::CancelRestoreBelow(LogicalProjection &holder, idx_t column,
-                                                   const BoundFunctionExpression &compress,
-                                                   const BaseStatistics &stats) {
+                                                   const BoundFunctionExpression &compress, const BaseStatistics &stats,
+                                                   column_binding_map_t<idx_t> &reference_counts) {
 	auto below = LogicalProjection::Writable(*holder.children[0]);
 	auto &slot = holder.expressions[column];
 	if (!below || slot->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
@@ -570,14 +574,14 @@ bool CompressedMaterialization::CancelRestoreBelow(LogicalProjection &holder, id
 	}
 	auto &ref = slot->Cast<BoundColumnRefExpression>();
 	const auto binding = ref.Binding();
-	if (CountReferences(holder.expressions, binding) != 1) {
+	if (CountReferences(holder.expressions, binding, reference_counts) != 1) {
 		return false;
 	}
 	const auto below_column = binding.column_index.GetIndex();
 	auto &below_slot = below->expressions[below_column];
 	if (auto value = CMHelper::RestoredValue(compress, *below_slot)) {
 		below_slot = std::move(*value);
-	} else if (!CancelRestoreBelow(*below, below_column, compress, stats)) {
+	} else if (!CancelRestoreBelow(*below, below_column, compress, stats, reference_counts)) {
 		return false;
 	}
 	below->types[below_column] = below_slot->GetReturnType();
@@ -587,9 +591,10 @@ bool CompressedMaterialization::CancelRestoreBelow(LogicalProjection &holder, id
 }
 
 bool CompressedMaterialization::CompressColumn(LogicalProjection &projection, idx_t column,
-                                               unique_ptr<Expression> compress, const BaseStatistics &stats) {
+                                               unique_ptr<Expression> compress, const BaseStatistics &stats,
+                                               column_binding_map_t<idx_t> &reference_counts) {
 	auto &function = compress->Cast<BoundFunctionExpression>();
-	if (CancelRestoreBelow(projection, column, function, stats)) {
+	if (CancelRestoreBelow(projection, column, function, stats, reference_counts)) {
 		return true;
 	}
 	auto &slot = projection.expressions[column];
@@ -681,11 +686,13 @@ void CompressedMaterialization::CreateDecompressProjection(unique_ptr<LogicalOpe
 	if (ancestors.size() > 1) {
 		parent = ancestors[ancestors.size() - 2].get().get();
 	}
-	if (casts_only && LogicalProjection::TryInline(parent, decompress_exprs, [&](const BoundColumnRefExpression &ref) {
-		    return optional_idx(
-		        NumericCast<idx_t>(std::find(bindings.begin(), bindings.end(), ref.Binding()) - bindings.begin()));
-	    })) {
-		return;
+	if (casts_only) {
+		const ColumnBindingLayout layout(bindings, "compressed output", ColumnBindingLayout::DuplicatePosition::FIRST);
+		if (LogicalProjection::TryInline(parent, decompress_exprs, [&](const BoundColumnRefExpression &ref) {
+			    return layout.TryGetPosition(ref.Binding());
+		    })) {
+			return;
+		}
 	}
 	for (idx_t col_idx = 0; col_idx < bindings.size(); col_idx++) {
 		if (!decompress_exprs[col_idx]) {

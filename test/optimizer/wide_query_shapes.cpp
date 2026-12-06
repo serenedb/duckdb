@@ -80,3 +80,62 @@ TEST_CASE("Alternating AND and OR levels plan without re-hashing their subtrees"
 	REQUIRE_NO_FAIL(*unoptimized);
 	REQUIRE(optimized->Collection().GetValue(0, 0) == unoptimized->Collection().GetValue(0, 0));
 }
+
+TEST_CASE("Constants propagate into deep expressions without re-walking their subtrees", "[optimizer]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	vector<string> columns;
+	for (string column : {"b", "(i > 4)", "(random() > 4)"}) {
+		for (idx_t level = 0; level < 201; level++) {
+			column = StringUtil::Format("(%s = b)", column);
+		}
+		columns.push_back(StringUtil::Format("%s AS x%d", column, columns.size()));
+	}
+	auto result = con.Query("SELECT sum(x0::INTEGER), sum(x1::INTEGER), sum(x2::INTEGER) FROM (SELECT " +
+	                        StringUtil::Join(columns, ", ") + " FROM (SELECT false AS b, i FROM range(10) r(i)))");
+	REQUIRE(CHECK_COLUMN(result, 0, {10}));
+	REQUIRE(CHECK_COLUMN(result, 1, {5}));
+	REQUIRE(CHECK_COLUMN(result, 2, {10}));
+}
+
+TEST_CASE("A constant IN subquery over a wide input stays linear", "[optimizer]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	vector<string> columns;
+	for (idx_t i = 0; i < 20000; i++) {
+		columns.push_back(StringUtil::Format("i + %d AS c%d", i, i));
+	}
+	auto result = con.Query("SELECT c1, c19999 FROM (SELECT " + StringUtil::Join(columns, ", ") +
+	                        " FROM range(10) r(i)) WHERE c0 IN (SELECT 5)");
+	REQUIRE(CHECK_COLUMN(result, 0, {6}));
+	REQUIRE(CHECK_COLUMN(result, 1, {20004}));
+	REQUIRE(result->RowCount() == 1);
+}
+
+TEST_CASE("Wide rows keep their columns when a join flips and when they are compressed", "[optimizer]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	vector<string> columns;
+	for (idx_t i = 0; i < 2000; i++) {
+		columns.push_back(StringUtil::Format("i + %d AS c%d", i, i));
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a AS SELECT " + StringUtil::Join(columns, ", ") + " FROM range(10) r(i)"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'join_order'"));
+
+	for (auto query : {"SELECT a.* FROM (SELECT i AS k, 9 - i AS x FROM range(10) r(i)) b JOIN a ON a.c0 = b.k "
+	                   "JOIN range(10) c(y) ON b.x = c.y ORDER BY c0",
+	                   "SELECT * FROM a GROUP BY ALL ORDER BY c0"}) {
+		auto result = con.Query(query);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->RowCount() == 10);
+		auto rows = result->Collection().GetRows();
+		for (idx_t row = 0; row < 10; row++) {
+			for (idx_t i = 0; i < columns.size(); i++) {
+				REQUIRE(rows.GetValue(i, row) == Value::BIGINT(NumericCast<int64_t>(row + i)));
+			}
+		}
+	}
+}

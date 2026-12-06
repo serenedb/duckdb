@@ -515,21 +515,9 @@ static void RemapParentProjectionMap(LogicalOperator &parent, idx_t child_index,
                                      const vector<ColumnBinding> &old_bindings,
                                      const vector<ColumnBinding> &new_bindings) {
 	auto projection_map = LogicalOperatorVisitor::GetProjectionMap(parent, child_index);
-	if (!projection_map || projection_map->empty() || old_bindings == new_bindings) {
-		return;
+	if (projection_map) {
+		LogicalOperatorVisitor::RemapProjectionMap(*projection_map, old_bindings, new_bindings);
 	}
-	vector<ProjectionIndex> remapped;
-	remapped.reserve(projection_map->size());
-	for (auto projection_index : *projection_map) {
-		auto &desired_binding = old_bindings[projection_index.GetIndex()];
-		auto entry = std::find(new_bindings.begin(), new_bindings.end(), desired_binding);
-		if (entry == new_bindings.end()) {
-			projection_map->clear();
-			return;
-		}
-		remapped.emplace_back(NumericCast<idx_t>(entry - new_bindings.begin()));
-	}
-	*projection_map = std::move(remapped);
 }
 
 static void ExposeBinding(LogicalOperator &op, idx_t child_index, const ColumnBinding &binding) {
@@ -746,10 +734,12 @@ RestoreLiftedOutputs(Optimizer &optimizer, column_binding_map_t<unique_ptr<BaseS
 		}
 		return result;
 	}
-	auto current_target_bindings = target->GetColumnBindings();
+	const auto target_output = target->GetColumnBindings();
+	const column_binding_set_t current_target_bindings(target_output.begin(), target_output.end());
 
 	vector<unique_ptr<Expression>> compute_expressions;
 	vector<ColumnBinding> compute_inputs;
+	column_binding_map_t<idx_t> compute_indexes;
 	vector<idx_t> restore_indexes;
 	restore_indexes.reserve(group.target_bindings.size());
 	for (idx_t target_idx = 0; target_idx < group.target_bindings.size(); target_idx++) {
@@ -759,21 +749,16 @@ RestoreLiftedOutputs(Optimizer &optimizer, column_binding_map_t<unique_ptr<BaseS
 			continue;
 		}
 		auto current_binding = binding_replacements.Resolve(old_binding);
-		auto current_entry = std::find(current_target_bindings.begin(), current_target_bindings.end(), current_binding);
-		if (current_entry == current_target_bindings.end()) {
+		if (current_target_bindings.find(current_binding) == current_target_bindings.end()) {
 			throw InternalException("Projection placement lost target binding %s", current_binding.ToString());
 		}
-		auto compute_entry = std::find(compute_inputs.begin(), compute_inputs.end(), current_binding);
-		idx_t compute_idx;
-		if (compute_entry == compute_inputs.end()) {
-			compute_idx = compute_inputs.size();
+		auto compute_entry = compute_indexes.emplace(current_binding, compute_inputs.size());
+		if (compute_entry.second) {
 			compute_inputs.push_back(current_binding);
 			compute_expressions.push_back(
 			    make_uniq<BoundColumnRefExpression>(target_types[target_idx], current_binding));
-		} else {
-			compute_idx = NumericCast<idx_t>(compute_entry - compute_inputs.begin());
 		}
-		restore_indexes.push_back(compute_idx);
+		restore_indexes.push_back(compute_entry.first->second);
 	}
 
 	auto first_candidate_idx = compute_expressions.size();
