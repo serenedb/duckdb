@@ -89,7 +89,7 @@ public:
 
 	idx_t Select(GroupLimitBound &bound, DataChunk &groups, SelectionVector &sel);
 	void AddNewGroups(GroupLimitBound &bound, GroupedAggregateHashTable &ht, idx_t new_groups,
-	                  const vector<LogicalType> &group_types, bool abandoned);
+	                  const vector<LogicalType> &group_types);
 
 private:
 	void Add(GroupLimitBound &bound, DataChunk &groups);
@@ -102,7 +102,6 @@ private:
 	DataChunk new_group_chunk;
 	unique_ptr<GroupBoundKeys> keys;
 	idx_t table_groups = 0;
-	idx_t created_groups = 0;
 };
 
 class GroupLimitBoundSource {

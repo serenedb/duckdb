@@ -288,36 +288,16 @@ idx_t GroupLimitBoundSink::Select(GroupLimitBound &bound, DataChunk &groups, Sel
 }
 
 void GroupLimitBoundSink::AddNewGroups(GroupLimitBound &bound, GroupedAggregateHashTable &ht, idx_t new_groups,
-                                       const vector<LogicalType> &group_types, bool abandoned) {
-	if (created_groups >= bound.Limit()) {
-		if (ht.Count() < table_groups + new_groups) {
-			keys->MayRepeat();
-		}
-		table_groups = ht.Count();
-		if (new_group_chunk.ColumnCount() == 0) {
-			new_group_chunk.InitializeEmpty(group_types);
-		}
-		ht.SliceNewGroups(new_group_chunk, new_groups);
-		Add(bound, new_group_chunk);
-		return;
-	}
-	created_groups += new_groups;
-	if (created_groups < bound.Limit()) {
-		return;
-	}
-	if (abandoned) {
+                                       const vector<LogicalType> &group_types) {
+	if (ht.Count() < table_groups + new_groups) {
 		keys->MayRepeat();
 	}
-	AggregateHTScanState scan_state;
-	ht.InitializeScan(scan_state);
-	DataChunk groups;
-	groups.Initialize(Allocator::DefaultAllocator(), group_types);
-	while (ht.ScanGroups(scan_state, groups)) {
-		if (groups.size() != 0) {
-			Add(bound, groups);
-		}
-	}
 	table_groups = ht.Count();
+	if (new_group_chunk.ColumnCount() == 0) {
+		new_group_chunk.InitializeEmpty(group_types);
+	}
+	ht.SliceNewGroups(new_group_chunk, new_groups);
+	Add(bound, new_group_chunk);
 }
 
 void GroupLimitBoundSink::Add(GroupLimitBound &bound, DataChunk &groups) {

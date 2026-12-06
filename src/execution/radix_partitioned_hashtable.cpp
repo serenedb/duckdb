@@ -1099,7 +1099,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 			new_groups = ht.AddChunk(group_chunk, payload_input, filter);
 		}
 		if (bound && new_groups != 0) {
-			bound->AddNewGroups(*gstate.group_bound, ht, new_groups, group_chunk.GetTypes(), gstate.any_abandoned);
+			bound->AddNewGroups(*gstate.group_bound, ht, new_groups, group_chunk.GetTypes());
 		}
 	} else {
 		ht.AddChunk(group_chunk, payload_input, filter);
