@@ -51,7 +51,7 @@ public:
 	            const vector<BoundOrderByNode> &orders, const vector<idx_t> &projections, idx_t limit, idx_t offset)
 	    : TopNHeap(context, payload_types, orders, projections, limit, offset), arena_allocator(allocator),
 	      heap(arena_allocator), sort_key_heap(allocator) {
-		heap.reserve(InitialHeapAllocSize());
+		heap.reserve(MinValue(heap_size, InitialHeapAllocSize()));
 		if (SORT_KEY::CONSTANT_SIZE) {
 			row_keys = make_unsafe_uniq_array_uninitialized<SORT_KEY>(STANDARD_VECTOR_SIZE);
 			row_targets = make_unsafe_uniq_array_uninitialized<data_ptr_t>(STANDARD_VECTOR_SIZE);
