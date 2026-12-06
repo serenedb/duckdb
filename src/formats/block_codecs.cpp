@@ -1166,7 +1166,7 @@ void BlockStreamEncoder::Lz4Stream(std::span<const data_t> input, bool finish, m
 			lz4_pending = make_unsafe_uniq_array_uninitialized<data_t>(2 * LZ4_SLICE);
 		}
 		const auto pending = lz4_pending.get() + lz4_pending_half * LZ4_SLICE;
-		const auto take = MinValue(LZ4_SLICE - lz4_pending_size, input.size());
+		const auto take = MinValue<idx_t>(LZ4_SLICE - lz4_pending_size, input.size());
 		memcpy(pending + lz4_pending_size, input.data(), take);
 		lz4_pending_size += take;
 		input = input.subspan(take);
