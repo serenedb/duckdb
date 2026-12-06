@@ -2035,15 +2035,28 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformAnonymousParameter(
 	return std::move(expr);
 }
 
+static int64_t TransformParameterNumber(const ParsedExpression &number_literal, const char *sigil) {
+	auto &text = number_literal.Cast<ConstantExpression>().GetLiteral().text;
+	int64_t param_number = 0;
+	bool overflow = false;
+	for (const char c : text) {
+		if (!StringUtil::CharacterIsDigit(c)) {
+			throw ParserException(number_literal, "trailing junk after parameter at or near \"%s%s\"", sigil, text);
+		}
+		overflow |= __builtin_mul_overflow(param_number, 10, &param_number) ||
+		            __builtin_add_overflow(param_number, c - '0', &param_number);
+	}
+	if (overflow || param_number <= 0) {
+		throw ParserException("Parameter numbers must be greater than 0");
+	}
+	return param_number;
+}
+
 unique_ptr<ParsedExpression>
 PEGTransformerFactory::TransformQuestionMarkNumberedParameter(PEGTransformer &transformer,
                                                               unique_ptr<ParsedExpression> number_literal) {
 	// QuestionMarkNumberedParameter <- '?' NumberLiteral
-	auto &const_expr = number_literal->Cast<ConstantExpression>();
-	int64_t param_number;
-	if (!const_expr.GetLiteral().TryGetInt64(param_number) || param_number <= 0) {
-		throw ParserException("Parameter numbers must be greater than 0");
-	}
+	const auto param_number = TransformParameterNumber(*number_literal, "?");
 
 	auto expr = make_uniq<ParameterExpression>();
 	string identifier = std::to_string(param_number);
@@ -2065,11 +2078,7 @@ unique_ptr<ParsedExpression>
 PEGTransformerFactory::TransformNumberedParameter(PEGTransformer &transformer,
                                                   unique_ptr<ParsedExpression> number_literal) {
 	// NumberedParameter <- '$' NumberLiteral
-	auto &const_expr = number_literal->Cast<ConstantExpression>();
-	int64_t param_number;
-	if (!const_expr.GetLiteral().TryGetInt64(param_number) || param_number <= 0) {
-		throw ParserException("Parameter numbers must be greater than 0");
-	}
+	const auto param_number = TransformParameterNumber(*number_literal, "$");
 
 	auto expr = make_uniq<ParameterExpression>();
 	string identifier = std::to_string(param_number);

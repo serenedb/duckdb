@@ -960,10 +960,10 @@ Value Value::BIGNUM(const_data_ptr_t data, idx_t len) {
 	return BIGNUM(string(const_char_ptr_cast(data), len));
 }
 
-Value Value::BIGNUM(const string &data) {
+Value Value::BIGNUM(string data) {
 	Value result(LogicalType::BIGNUM);
 	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(data);
+	result.value_info_ = make_shared_ptr<StringValueInfo>(std::move(data));
 	return result;
 }
 

@@ -1,7 +1,6 @@
 #include <absl/algorithm/container.h>
 #include <absl/container/flat_hash_set.h>
 
-#include <charconv>
 #include <string_view>
 
 #include "duckdb/catalog/catalog_search_path.hpp"
@@ -64,13 +63,13 @@ int32_t TransformConnLimit(ParseResult &opt) {
 	auto &cl = opt.Cast<ListParseResult>();
 	const auto count = cl.GetChildren().size();
 	const bool negative = cl.Child<OptionalParseResult>(count - 2).HasResult();
-	int32_t value = 0;
-	auto digits = cl.GetChild(count - 1).Cast<NumberParseResult>().number;
-	auto [ptr, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), value);
-	if (ec != std::errc() || ptr != digits.data() + digits.size() || (negative && value > 1)) {
+	const auto digits = cl.GetChild(count - 1).Cast<NumberParseResult>().number;
+	int64_t value;
+	if (!Literal::Number(string(digits)).TryGetInt64(value) || value > NumericLimits<int32_t>::Maximum() ||
+	    (negative && value > 1)) {
 		throw ParserException("invalid connection limit: %s%s", negative ? "-" : "", digits);
 	}
-	return negative ? -value : value;
+	return static_cast<int32_t>(negative ? -value : value);
 }
 
 // Walk down through Choice/List/Optional wrappers to the first KEYWORD leaf.

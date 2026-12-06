@@ -44,4 +44,16 @@ void ParserTokenizerBehavior::OnLastToken(const Tokenizer &tokenizer, TokenizeSt
 	TokenizerBehavior::OnLastToken(tokenizer, state, last_word, last_pos);
 }
 
+void ParserTokenizerBehavior::OnInvalidPrefixedInteger(idx_t start, idx_t end) {
+	const auto text = sql.substr(start, end - start);
+	if (text.size() == 2 || (text.size() == 3 && text[2] == '_')) {
+		const auto prefix = StringUtil::CharacterToLower(text[1]);
+		const auto base = prefix == 'x' ? "hexadecimal" : prefix == 'o' ? "octal" : "binary";
+		throw ParserException::SyntaxError(sql, absl::StrCat("invalid ", base, " integer at or near \"", text, "\""),
+		                                   optional_idx(start));
+	}
+	throw ParserException::SyntaxError(
+	    sql, absl::StrCat("trailing junk after numeric literal at or near \"", text, "\""), optional_idx(start));
+}
+
 } // namespace duckdb
