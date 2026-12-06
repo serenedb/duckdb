@@ -4,6 +4,7 @@
 #include "duckdb/common/checksum.hpp"
 #include "duckdb/common/enums/file_sync_mode.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/handle_file_writer.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/memory_mapped_file.hpp"
 #include "duckdb/common/operator/add.hpp"
@@ -21,6 +22,7 @@
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 
+#include <absl/cleanup/cleanup.h>
 #include <algorithm>
 #include <climits>
 #include <cstddef>
@@ -1116,6 +1118,11 @@ FileSyncParallelism LocalFileSystem::SyncParallelism(FileHandle &handle) {
 }
 
 void LocalFileSystem::MoveFile(Context &context, const string &source, const string &target) {
+	if (Path::IsRemote(target)) {
+		BaseFileSystem::MoveFile(context, source, target);
+		return;
+	}
+	RefuseSameFile(context, source, target);
 	auto normalized_source = FileSystem::ExpandPath(context, source);
 	auto normalized_target = FileSystem::ExpandPath(context, target);
 	//! FIXME: rename does not guarantee atomicity or overwriting target file if it exists
@@ -1123,6 +1130,60 @@ void LocalFileSystem::MoveFile(Context &context, const string &source, const str
 		throw IOException({{"errno", to_string(errno)}}, "Could not rename file \"%s\" to \"%s\": %s", source, target,
 		                  strerror(errno));
 	}
+}
+
+bool LocalFileSystem::IsNonRegularFile(Context &context, const string &path) {
+	struct stat status;
+	return lstat(FileSystem::ExpandPath(context, path).c_str(), &status) == 0 && !S_ISREG(status.st_mode);
+}
+
+bool LocalFileSystem::CopyFileInKernel(Context &context, const string &source, const string &target) {
+#if defined(__linux__) && defined(__NR_copy_file_range)
+	const auto source_stats = GetStatsIfExists(context, OpenFileInfo(source));
+	if (!source_stats || source_stats->file_type != FileType::FILE_TYPE_REGULAR || source_stats->file_size == 0 ||
+	    IsNonRegularFile(context, target)) {
+		return false;
+	}
+	auto source_handle = OpenFile(context, source, FileFlags::FILE_FLAGS_READ);
+	auto target_handle = OpenNewFile(context, target);
+	absl::Cleanup abort = [&]() noexcept {
+		try {
+			target_handle->AbortWrite();
+		} catch (std::exception &) { // NOLINT
+		}
+	};
+	const auto source_fd = source_handle->Cast<UnixFileHandle>().fd;
+	const auto target_fd = target_handle->Cast<UnixFileHandle>().fd;
+	static constexpr size_t RANGE_SIZE = size_t(1) << 30;
+	for (bool copied = false;;) {
+		const auto count = ::syscall(__NR_copy_file_range, source_fd, nullptr, target_fd, nullptr, RANGE_SIZE, 0U);
+		if (count > 0) {
+			copied = true;
+			continue;
+		}
+		if (count == 0) {
+			if (!copied) {
+				return false;
+			}
+			break;
+		}
+		const auto error = errno;
+		if (error == EINTR) {
+			continue;
+		}
+		if (!copied &&
+		    (error == ENOSYS || error == EXDEV || error == EINVAL || error == EOPNOTSUPP || error == EPERM)) {
+			return false;
+		}
+		throw IOException({{"errno", std::to_string(error)}}, "Could not copy file \"%s\" to \"%s\": %s", source,
+		                  target, strerror(error));
+	}
+	target_handle->Close();
+	std::move(abort).Cancel();
+	return true;
+#else
+	return false;
+#endif
 }
 
 std::string LocalFileSystem::GetLastErrorAsString() {
@@ -2120,6 +2181,11 @@ static bool TryMoveFileWithPosixSemantics(HANDLE source_handle, const std::wstri
 }
 
 void LocalFileSystem::MoveFile(Context &context, const string &source, const string &target) {
+	if (Path::IsRemote(target)) {
+		BaseFileSystem::MoveFile(context, source, target);
+		return;
+	}
+	RefuseSameFile(context, source, target);
 	auto source_unicode = NormalizePathAndConvertToUnicode(*this, source, context);
 	auto target_unicode = NormalizePathAndConvertToUnicode(*this, target, context);
 
@@ -2152,6 +2218,16 @@ void LocalFileSystem::MoveFile(Context &context, const string &source, const str
 	if (!MoveFileExW(source_unicode.c_str(), target_unicode.c_str(), flags)) {
 		throw IOException("Could not move file \"%s\" to \"%s\": %s", source, target, GetLastErrorAsString());
 	}
+}
+
+bool LocalFileSystem::IsNonRegularFile(Context &context, const string &path) {
+	const auto attributes = WindowsGetFileAttributes(*this, path, context);
+	return attributes != INVALID_FILE_ATTRIBUTES &&
+	       (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) != 0;
+}
+
+bool LocalFileSystem::CopyFileInKernel(Context &context, const string &source, const string &target) {
+	return false;
 }
 
 FileType LocalFileSystem::GetFileType(FileHandle &handle) {
@@ -2440,6 +2516,49 @@ void LocalFileSystem::AbortFileWrite(FileHandle &handle) {
 	if (remove_path) {
 		RemoveExpandedFile(path);
 	}
+}
+
+unique_ptr<FileHandle> LocalFileSystem::OpenNewFile(Context &context, const string &path) {
+	const auto flags =
+	    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE | FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE;
+	if (auto handle = OpenFile(context, path, flags | FileFlags::FILE_FLAGS_NULL_IF_EXISTS)) {
+		return handle;
+	}
+	if (IsNonRegularFile(context, path)) {
+		return OpenFile(context, path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	}
+	TryRemoveFile(context, path);
+	return OpenFile(context, path, flags);
+}
+
+unique_ptr<FileWriter> LocalFileSystem::OpenFileWriter(Context &context, const string &path) {
+	auto handle = OpenNewFile(context, path);
+	const auto in_place = !handle->GetFlags().ExclusiveCreate();
+	return make_uniq<HandleFileWriter>(std::move(handle), context, in_place);
+}
+
+void LocalFileSystem::CopyFile(Context &context, const string &source, const string &target) {
+	if (Path::IsRemote(target)) {
+		BaseFileSystem::CopyFile(context, source, target);
+		return;
+	}
+	RefuseSameFile(context, source, target);
+	if (!CopyFileInKernel(context, source, target)) {
+		BaseFileSystem::CopyFile(context, source, target);
+	}
+}
+
+bool LocalFileSystem::IsSameFile(Context &context, const string &path, const string &other) {
+	if (Path::IsRemote(other)) {
+		return false;
+	}
+	const auto path_stats = GetStatsIfExists(context, OpenFileInfo(path));
+	if (!path_stats || !path_stats->file_id.IsValid()) {
+		return false;
+	}
+	const auto other_stats = GetStatsIfExists(context, OpenFileInfo(other));
+	return other_stats && other_stats->device_id == path_stats->device_id &&
+	       other_stats->file_id == path_stats->file_id;
 }
 
 bool LocalFileSystem::CanSeek() {

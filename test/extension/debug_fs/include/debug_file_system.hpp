@@ -80,6 +80,7 @@ public:
 	bool RemoveDirectoryExtended(Context &context, const string &directory,
 	                             const RemoveDirectoryOptions &options) override;
 	void MoveFile(Context &context, const string &source, const string &target) override;
+	bool IsSameFile(Context &context, const string &path, const string &other) override;
 	FileExistence TryFileExists(Context &context, const string &filename, optional_ptr<ErrorData> error) override;
 	bool IsPipe(Context &context, const string &filename) override;
 	void RemoveFile(Context &context, const string &filename) override;

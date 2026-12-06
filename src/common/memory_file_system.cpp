@@ -488,6 +488,10 @@ bool MemoryFileSystem::TryRemoveFile(Context &context, const string &filename) {
 	return true;
 }
 
+bool MemoryFileSystem::IsSameFile(Context &context, const string &path, const string &other) {
+	return Normalize(path) == Normalize(other);
+}
+
 void MemoryFileSystem::Seek(FileHandle &handle, idx_t location) {
 	handle.Cast<MemoryFileHandle>().position = location;
 }

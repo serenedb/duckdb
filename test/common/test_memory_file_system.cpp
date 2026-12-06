@@ -415,7 +415,6 @@ TEST_CASE("Memory directories are the prefixes of files, which list and remove t
 	std::sort(entries.begin(), entries.end());
 	REQUIRE(entries == vector<pair<string, bool>> {{"a", false}, {"b", false}, {"sub", true}});
 	REQUIRE(!fs.ListFiles("memory://other", [&](const string &, bool) {}));
-	REQUIRE_THROWS(fs.MoveFile("memory://index/a", "memory://index/z"));
 
 	auto reader = fs.OpenFile("memory://index/a", FileFlags::FILE_FLAGS_READ);
 	fs.RemoveFile("memory://index/a");

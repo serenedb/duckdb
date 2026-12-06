@@ -12,6 +12,7 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
+#include "duckdb/common/serializer/buffered_file_writer.hpp"
 #include "duckdb/common/windows.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
 #include "duckdb/logging/file_system_logger.hpp"
@@ -763,11 +764,35 @@ bool BaseFileSystem::WalkFiles(Context &context, const string &directory,
 }
 
 void BaseFileSystem::MoveFile(Context &context, const string &source, const string &target) {
-	throw NotImplementedException("%s: MoveFile is not implemented!", GetName());
+	RefuseSameFile(context, source, target);
+	CopyFile(context, source, target);
+	RemoveFile(context, source);
 }
 
 void BaseFileSystem::CopyFile(Context &context, const string &source, const string &target) {
-	throw NotImplementedException("%s: CopyFile is not implemented!", GetName());
+	static constexpr idx_t CHUNK_SIZE = 8ULL * 1024 * 1024;
+	RefuseSameFile(context, source, target);
+	auto handle = OpenFile(context, source, FileFlags::FILE_FLAGS_READ);
+	auto &file_system = context.GetFileSystem();
+	BufferedFileWriter writer(file_system, target, file_system.OpenFileWriter(target));
+	const auto chunk_size =
+	    MinValue(CHUNK_SIZE, MaxValue(handle->GetFileSize(), BufferedFileWriter::DIRECT_WRITE_SIZE));
+	const auto chunk = make_unsafe_uniq_array_uninitialized<data_t>(chunk_size);
+	for (auto read = handle->Read(context, chunk.get(), chunk_size); read > 0;
+	     read = handle->Read(context, chunk.get(), chunk_size)) {
+		writer.WriteData(chunk.get(), NumericCast<idx_t>(read));
+	}
+	writer.Close();
+}
+
+bool BaseFileSystem::IsSameFile(Context &context, const string &path, const string &other) {
+	return CanonicalizePath(context, path) == CanonicalizePath(context, other);
+}
+
+void BaseFileSystem::RefuseSameFile(Context &context, const string &source, const string &target) {
+	if (IsSameFile(context, source, target)) {
+		throw IOException("\"%s\" and \"%s\" are the same file", source, target);
+	}
 }
 
 FileExistence BaseFileSystem::TryFileExists(Context &context, const string &filename, optional_ptr<ErrorData> error) {

@@ -287,7 +287,15 @@ bool DebugFileSystem::RemoveDirectoryExtended(Context &context, const string &di
 }
 
 void DebugFileSystem::MoveFile(Context &context, const string &source, const string &target) {
+	if (!CanHandleFile(target)) {
+		BaseFileSystem::MoveFile(context, source, target);
+		return;
+	}
 	inner_fs->MoveFile(context, ToInner(source), ToInner(target));
+}
+
+bool DebugFileSystem::IsSameFile(Context &context, const string &path, const string &other) {
+	return CanHandleFile(other) && inner_fs->IsSameFile(context, ToInner(path), ToInner(other));
 }
 
 FileExistence DebugFileSystem::TryFileExists(Context &context, const string &filename, optional_ptr<ErrorData> error) {

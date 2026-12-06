@@ -6,6 +6,7 @@
 #include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/fstream.hpp"
 #include "duckdb/common/gzip_file_system.hpp"
+#include "duckdb/common/limits.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/memory_mapped_file.hpp"
@@ -2657,3 +2658,272 @@ TEST_CASE("A scattered read tells its progress once of each target its published
 	REQUIRE(told.counts.empty());
 	fs.RemoveFile(path);
 }
+
+namespace {
+
+class SourceFileSystem : public BaseFileSystem {
+public:
+	struct Handle : FileHandle {
+		Handle(BaseFileSystem &fs, const string &path, FileOpenFlags flags, const vector<data_t> &bytes_p)
+		    : FileHandle(fs, path, flags), bytes(bytes_p) {
+		}
+		void Close() override {
+		}
+
+		const vector<data_t> &bytes;
+		idx_t position = 0;
+	};
+
+	string GetName() const override {
+		return "SourceFileSystem";
+	}
+	bool CanHandleFile(const string &path) override {
+		return StringUtil::StartsWith(path, "source://");
+	}
+	unique_ptr<FileHandle> OpenFile(Context &, const string &path, FileOpenFlags flags) override {
+		opens++;
+		return make_uniq<Handle>(*this, path, flags, files.at(path));
+	}
+	int64_t Read(FileHandle &handle_p, void *buffer, int64_t nr_bytes) override {
+		auto &handle = handle_p.Cast<Handle>();
+		if (handle.position >= fail_at) {
+			throw IOException("Could not read from file \"%s\": Input/output error", handle.path);
+		}
+		const auto count = MinValue<idx_t>(NumericCast<idx_t>(nr_bytes), handle.bytes.size() - handle.position);
+		memcpy(buffer, handle.bytes.data() + handle.position, count);
+		handle.position += count;
+		return NumericCast<int64_t>(count);
+	}
+	int64_t GetFileSize(FileHandle &handle) override {
+		return NumericCast<int64_t>(handle.Cast<Handle>().bytes.size());
+	}
+	void MoveFile(Context &context, const string &source, const string &target) override {
+		moves++;
+		if (refuse_moves) {
+			throw NotImplementedException("%s cannot move \"%s\"", GetName(), source);
+		}
+		BaseFileSystem::MoveFile(context, source, target);
+	}
+	void RemoveFile(Context &, const string &path) override {
+		files.erase(path);
+	}
+	FileExistence TryFileExists(Context &, const string &path, optional_ptr<ErrorData>) override {
+		return files.find(path) != files.end() ? FileExistence::EXISTS : FileExistence::MISSING;
+	}
+
+	unordered_map<string, vector<data_t>> files;
+	idx_t fail_at = NumericLimits<idx_t>::Maximum();
+	bool refuse_moves = false;
+	idx_t opens = 0;
+	idx_t moves = 0;
+};
+
+void WriteWholeFile(FileSystem &fs, const string &path, const vector<data_t> &bytes) {
+	BufferedFileWriter writer(fs, path, fs.OpenFileWriter(path));
+	writer.WriteData(bytes.data(), bytes.size());
+	writer.Close();
+}
+
+} // namespace
+
+TEST_CASE("Files copy and move between local and memory files through the writer of the target", "[file_system]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	vector<data_t> bytes;
+	AppendPattern(bytes, 3 * BufferedFileWriter::DIRECT_WRITE_SIZE + 123);
+	const vector<data_t> shorter(bytes.begin(), bytes.begin() + 1000);
+	const auto local = TestCreatePath("copied_source.bin");
+	const auto local_short = TestCreatePath("copied_short.bin");
+	const auto local_copy = TestCreatePath("copied_target.bin");
+	const auto local_moved = TestCreatePath("moved_target.bin");
+	const auto empty = TestCreatePath("copied_empty.bin");
+	const auto empty_copy = TestCreatePath("copied_empty_target.bin");
+	WriteWholeFile(fs, local, bytes);
+	WriteWholeFile(fs, local_short, shorter);
+	fs.OpenFileWriter(empty)->Close();
+
+	fs.CopyFile(local, "memory://copies/a");
+	REQUIRE(ReadWholeFile(fs, local) == bytes);
+	REQUIRE(ReadWholeFile(fs, "memory://copies/a") == bytes);
+	fs.CopyFile("memory://copies/a", local_copy);
+	REQUIRE(fs.FileExists("memory://copies/a"));
+	REQUIRE(ReadWholeFile(fs, local_copy) == bytes);
+	fs.CopyFile(local_short, local_copy);
+	REQUIRE(ReadWholeFile(fs, local_copy) == shorter);
+	fs.CopyFile(empty, empty_copy);
+	REQUIRE(fs.FileExists(empty_copy));
+	REQUIRE(ReadWholeFile(fs, empty_copy).empty());
+
+	fs.MoveFile(local, local_moved);
+	REQUIRE(!fs.FileExists(local));
+	fs.MoveFile(local_moved, "memory://moves/a");
+	REQUIRE(!fs.FileExists(local_moved));
+	REQUIRE(ReadWholeFile(fs, "memory://moves/a") == bytes);
+	fs.MoveFile("memory://moves/a", "memory://moves/b");
+	REQUIRE(!fs.FileExists("memory://moves/a"));
+	fs.MoveFile("memory://moves/b", local_moved);
+	REQUIRE(!fs.FileExists("memory://moves/b"));
+	REQUIRE(ReadWholeFile(fs, local_moved) == bytes);
+	for (const auto &path : {local_short, local_copy, local_moved, empty, empty_copy}) {
+		fs.RemoveFile(path);
+	}
+}
+
+TEST_CASE("A copy that fails leaves no file at its target", "[file_system]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto source_fs = make_uniq<SourceFileSystem>();
+	auto &source = *source_fs;
+	fs.RegisterSubSystem(std::move(source_fs));
+	AppendPattern(source.files["source://a"], 3 * BufferedFileWriter::DIRECT_WRITE_SIZE);
+	source.fail_at = BufferedFileWriter::DIRECT_WRITE_SIZE;
+	const auto local = TestCreatePath("failed_copy.bin");
+	for (const auto &target : {local, string("memory://failed/a")}) {
+		INFO(target);
+		WriteWholeFile(fs, target, {1, 2, 3});
+		REQUIRE_THROWS_AS(fs.CopyFile("source://a", target), IOException);
+		REQUIRE(!fs.FileExists(target));
+	}
+
+	const auto directory = TestCreatePath("failed_copy_directory");
+	fs.CreateDirectory(directory);
+	REQUIRE_THROWS(fs.CopyFile(directory, local));
+	REQUIRE(!fs.FileExists(local));
+	fs.RemoveDirectory(directory);
+}
+
+TEST_CASE("A move between file systems goes through the file system of its source", "[file_system]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto source_fs = make_uniq<SourceFileSystem>();
+	auto &source = *source_fs;
+	fs.RegisterSubSystem(std::move(source_fs));
+	vector<data_t> bytes;
+	AppendPattern(bytes, 1000);
+	source.files["source://a"] = bytes;
+	const auto local = TestCreatePath("moved_from_source.bin");
+	fs.TryRemoveFile(local);
+
+	source.refuse_moves = true;
+	REQUIRE_THROWS_AS(fs.MoveFile("source://a", local), NotImplementedException);
+	REQUIRE(source.moves == 1);
+	REQUIRE(source.opens == 0);
+	REQUIRE(fs.FileExists("source://a"));
+	REQUIRE(!fs.FileExists(local));
+
+	source.refuse_moves = false;
+	fs.MoveFile("source://a", local);
+	REQUIRE(source.moves == 2);
+	REQUIRE(source.opens == 1);
+	REQUIRE(!fs.FileExists("source://a"));
+	REQUIRE(ReadWholeFile(fs, local) == bytes);
+	fs.RemoveFile(local);
+}
+
+TEST_CASE("A copy or a move of a file onto itself is refused before anything is opened, and leaves the file",
+          "[file_system]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto source_fs = make_uniq<SourceFileSystem>();
+	auto &source_files = *source_fs;
+	fs.RegisterSubSystem(std::move(source_fs));
+	vector<data_t> bytes;
+	AppendPattern(bytes, 1000);
+	source_files.files["source://a"] = bytes;
+	REQUIRE_THROWS_AS(fs.CopyFile("source://a", "source://a"), IOException);
+	REQUIRE_THROWS_AS(fs.MoveFile("source://a", "source://a"), IOException);
+	REQUIRE(source_files.moves == 1);
+	REQUIRE(source_files.opens == 0);
+	REQUIRE(source_files.files.at("source://a") == bytes);
+
+	const auto path = TestCreatePath("same_file.bin");
+	WriteWholeFile(fs, path, bytes);
+	WriteWholeFile(fs, "memory://same/a", bytes);
+	vector<pair<string, string>> pairs {
+	    {path, path}, {"memory://same/a", "memory://same/a"}, {"memory://same/a", "memory://same/a/"}};
+#ifdef TEST_HAVE_SYMLINK
+	const auto hard_link = TestCreatePath("same_file_hard_link.bin");
+	const auto symbolic_link = TestCreatePath("same_file_symbolic_link.bin");
+	fs.TryRemoveFile(hard_link);
+	fs.TryRemoveFile(symbolic_link);
+	REQUIRE(link(path.c_str(), hard_link.c_str()) == 0);
+	TestCreateSymlink(symbolic_link, "same_file.bin", false);
+	pairs.emplace_back(path, hard_link);
+	pairs.emplace_back(hard_link, path);
+	pairs.emplace_back(path, symbolic_link);
+	pairs.emplace_back(symbolic_link, path);
+#endif
+	for (const auto &[source, target] : pairs) {
+		INFO(source << " -> " << target);
+		REQUIRE_THROWS_AS(fs.CopyFile(source, target), IOException);
+		REQUIRE_THROWS_AS(fs.MoveFile(source, target), IOException);
+		REQUIRE(ReadWholeFile(fs, source) == bytes);
+		REQUIRE(ReadWholeFile(fs, target) == bytes);
+	}
+#ifdef TEST_HAVE_SYMLINK
+	struct stat status;
+	REQUIRE(lstat(symbolic_link.c_str(), &status) == 0);
+	REQUIRE(S_ISLNK(status.st_mode));
+	fs.RemoveFile(symbolic_link);
+	fs.RemoveFile(hard_link);
+#endif
+	fs.RemoveFile(path);
+}
+
+#ifdef TEST_HAVE_SYMLINK
+TEST_CASE("A writer through a symbolic link writes the file the link points to, and the link stays", "[file_system]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto target = TestCreatePath("link_target.bin");
+	const auto link_path = TestCreatePath("link_to_target.bin");
+	const auto source = TestCreatePath("link_source.bin");
+	fs.TryRemoveFile(link_path);
+	WriteWholeFile(fs, target, {1, 2, 3});
+	TestCreateSymlink(link_path, "link_target.bin", false);
+	const auto is_link = [&]() {
+		struct stat status;
+		return lstat(link_path.c_str(), &status) == 0 && S_ISLNK(status.st_mode);
+	};
+
+	vector<data_t> bytes;
+	AppendPattern(bytes, 2 * BufferedFileWriter::DIRECT_WRITE_SIZE + 5);
+	WriteWholeFile(fs, link_path, bytes);
+	REQUIRE(is_link());
+	REQUIRE(ReadWholeFile(fs, target) == bytes);
+
+	const vector<data_t> copied(bytes.begin(), bytes.begin() + 1000);
+	WriteWholeFile(fs, source, copied);
+	fs.CopyFile(source, link_path);
+	REQUIRE(is_link());
+	REQUIRE(ReadWholeFile(fs, target) == copied);
+
+	fs.OpenFileWriter(link_path)->Abort();
+	REQUIRE(is_link());
+	REQUIRE(fs.FileExists(target));
+	for (const auto &path : {link_path, target, source}) {
+		fs.RemoveFile(path);
+	}
+}
+
+TEST_CASE("A device as a copy target is written in place and stays", "[file_system]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	vector<data_t> bytes;
+	AppendPattern(bytes, 3 * BufferedFileWriter::DIRECT_WRITE_SIZE + 123);
+	const auto source = TestCreatePath("copied_to_device.bin");
+	WriteWholeFile(fs, source, bytes);
+	WriteWholeFile(fs, "memory://device/a", bytes);
+	const auto is_device = []() {
+		struct stat status;
+		return stat("/dev/null", &status) == 0 && S_ISCHR(status.st_mode);
+	};
+	for (const auto &path : {source, string("memory://device/a")}) {
+		INFO(path);
+		fs.CopyFile(path, "/dev/null");
+		REQUIRE(is_device());
+	}
+	fs.OpenFileWriter("/dev/null")->Abort();
+	REQUIRE(is_device());
+	fs.RemoveFile(source);
+}
+#endif

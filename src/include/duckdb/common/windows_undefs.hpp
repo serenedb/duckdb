@@ -27,6 +27,10 @@
 #undef small
 #endif
 
+#ifdef CopyFile
+#undef CopyFile
+#endif
+
 #ifdef CreateDirectory
 #undef CreateDirectory
 #endif

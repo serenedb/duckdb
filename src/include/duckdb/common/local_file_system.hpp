@@ -19,6 +19,9 @@ public:
 
 	unique_ptr<MemoryMappedFile> MemoryMapFile(Context &context, const OpenFileInfo &path, FileOpenFlags flags,
 	                                           const MMapOptions &options) override;
+	//! The writer creates a missing or regular file at [path] anew, replacing it, so an aborted write removes it. A
+	//! symlink, a device or a FIFO there is written in place, through the link, and stays
+	unique_ptr<FileWriter> OpenFileWriter(Context &context, const string &path) override;
 
 	//! Read exactly nr_bytes from the specified location in the file. Fails if nr_bytes could not be read. This is
 	//! equivalent to calling SetFilePointer(location) followed by calling Read().
@@ -66,8 +69,13 @@ public:
 	bool RemoveDirectoryExtended(Context &context, const string &directory,
 	                             const RemoveDirectoryOptions &options) override;
 	//! Move a file from source path to the target, StorageManager relies on this being an atomic action for ACID
-	//! properties
+	//! properties: a local target is renamed to, another one gets the default
 	void MoveFile(Context &context, const string &source, const string &target) override;
+	//! A local target is copied to inside the kernel where it can be, another one gets the default
+	void CopyFile(Context &context, const string &source, const string &target) override;
+	//! Local paths name one file when they resolve to it (its device and file id): other spellings, hard links and
+	//! symlinks of it
+	bool IsSameFile(Context &context, const string &path, const string &other) override;
 	//! Check if a file exists
 	FileExistence TryFileExists(Context &context, const string &filename,
 	                            optional_ptr<ErrorData> error = nullptr) override;
@@ -152,6 +160,14 @@ private:
 	//! Set the file pointer of a file handle to a specified location. Reads and writes will happen from this location
 	void SetFilePointer(FileHandle &handle, idx_t location);
 	idx_t GetFilePointer(FileHandle &handle);
+	//! Opens [path] for writing from its start: a missing or regular file there, which it removes first, is created
+	//! exclusively, so an aborted write removes it (AbortFileWrite); anything else is opened in place and stays
+	unique_ptr<FileHandle> OpenNewFile(Context &context, const string &path);
+	//! Whether something other than a regular file is at [path], the path itself, not where a symlink there leads
+	bool IsNonRegularFile(Context &context, const string &path);
+	//! Copies the non-empty regular file [source] to the local [target], missing or a regular file, inside the kernel.
+	//! False at once for other files, and, having left no file at [target], where the system cannot copy between them
+	bool CopyFileInKernel(Context &context, const string &source, const string &target);
 };
 
 } // namespace duckdb

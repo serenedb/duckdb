@@ -420,9 +420,17 @@ public:
 	                          const ListFilesOptions &options = ListFilesOptions());
 
 	//! Move a file from source path to the target, StorageManager relies on this being an atomic action for ACID
-	//! properties
+	//! properties. [target] may be a path of another file system; the default copies [source] there (CopyFile), then
+	//! removes it. A move onto [source] itself is refused (RefuseSameFile)
 	DUCKDB_API virtual void MoveFile(Context &context, const string &source, const string &target);
+	//! Copies [source] to [target], which may be a path of another file system. The default reads [source] in chunks
+	//! and writes [target] from start to end through the file system of [context] (FileSystem::OpenFileWriter), so the
+	//! target takes the upload path of its own file system; a copy that fails aborts that write, leaving no part of it.
+	//! A copy onto [source] itself is refused (RefuseSameFile)
 	DUCKDB_API virtual void CopyFile(Context &context, const string &source, const string &target);
+	//! Whether [path] and [other] name one file of this file system. The default compares them canonicalized
+	//! (CanonicalizePath)
+	DUCKDB_API virtual bool IsSameFile(Context &context, const string &path, const string &other);
 	//! Check if a file exists
 	DUCKDB_API virtual FileExistence TryFileExists(Context &context, const string &filename,
 	                                               optional_ptr<ErrorData> error = nullptr);
@@ -530,6 +538,10 @@ protected:
 	DUCKDB_API virtual unique_ptr<MultiFileList> GlobFilesExtended(Context &context, const string &path,
 	                                                               const FileGlobInput &input);
 	DUCKDB_API virtual bool SupportsGlobExtended() const;
+
+	//! Throws before anything is opened when [target] is [source] itself (IsSameFile): copying a file onto itself
+	//! would truncate or replace it before it is read, and the move would then remove it
+	DUCKDB_API void RefuseSameFile(Context &context, const string &source, const string &target);
 
 public:
 	template <class TARGET>

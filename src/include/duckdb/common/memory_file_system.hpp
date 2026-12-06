@@ -59,6 +59,8 @@ public:
 	                            optional_ptr<ErrorData> error = nullptr) override;
 	void RemoveFile(Context &context, const string &filename) override;
 	bool TryRemoveFile(Context &context, const string &filename) override;
+	//! Paths name one file when they are the same without their trailing slashes
+	bool IsSameFile(Context &context, const string &path, const string &other) override;
 
 	void Seek(FileHandle &handle, idx_t location) override;
 	idx_t SeekPosition(FileHandle &handle) override;
