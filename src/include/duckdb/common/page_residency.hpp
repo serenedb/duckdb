@@ -53,20 +53,19 @@ private:
 		static constexpr idx_t MIN_BYTES = 128ULL * 1024;
 		static constexpr idx_t MAX_BYTES = 1024ULL * 1024;
 
-		idx_t trusted = 0;
-		idx_t interval = MIN_BYTES;
+		idx_t trusted;
+		idx_t interval;
 		//! The major page faults the thread had when it last looked
-		int64_t faults = 0;
-		uint32_t epoch = 0;
+		int64_t faults;
+		uint32_t epoch;
 	};
 
 	DUCKDB_API static bool PollNow() noexcept;
 
 	static inline atomic<uint32_t> epoch {1};
-	static thread_local PollState poll_state;
+	static inline thread_local PollState poll_state {
+	    .trusted = 0, .interval = PollState::MIN_BYTES, .faults = 0, .epoch = 0};
 };
-
-inline thread_local PageResidency::PollState PageResidency::poll_state;
 
 //! A bit per page of a mapped file: set once the page was seen in memory or asked for in the map's epoch
 class PageResidencyMap {
