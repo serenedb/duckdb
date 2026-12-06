@@ -3045,12 +3045,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformCaseExpression(
 
 	for (auto &case_expr : case_when_then) {
 		CaseCheck new_case;
-		if (expression) {
-			new_case.when_expr = make_uniq<ComparisonExpression>(ExpressionType::COMPARE_EQUAL, (*expression)->Copy(),
-			                                                     std::move(case_expr.when_expr));
-		} else {
-			new_case.when_expr = std::move(case_expr.when_expr);
-		}
+		new_case.when_expr = std::move(case_expr.when_expr);
 		new_case.then_expr = std::move(case_expr.then_expr);
 		result->CaseChecksMutable().push_back(std::move(new_case));
 	}
@@ -3060,7 +3055,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformCaseExpression(
 		result->ElseMutable() = ConstantExpression::Null();
 	}
 	if (expression) {
-		transformer.AddDepth(1);
+		result->OperandMutable() = std::move(*expression);
 	}
 	return std::move(result);
 }

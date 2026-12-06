@@ -16,6 +16,7 @@
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
+#include "duckdb/parser/expression/case_expression.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -475,6 +476,15 @@ void ExpressionBinder::AnalyzeMacroBody(ParsedExpression &expr, bool shareable, 
 		ParsedExpressionIterator::EnumerateChildren(
 		    expr, [&](ParsedExpression &child) { analyze(child, false, aggregated); });
 		return;
+	case ExpressionClass::CASE: {
+		auto &case_expr = expr.Cast<CaseExpression>();
+		for (idx_t check = 1; case_expr.Operand() && check < case_expr.CaseChecks().size(); check++) {
+			analyze(*case_expr.OperandMutable(), shareable, aggregated);
+		}
+		ParsedExpressionIterator::EnumerateChildren(
+		    expr, [&](ParsedExpression &child) { analyze(child, shareable, aggregated); });
+		return;
+	}
 	default:
 		ParsedExpressionIterator::EnumerateChildren(
 		    expr, [&](ParsedExpression &child) { analyze(child, shareable, aggregated); });

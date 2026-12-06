@@ -72,7 +72,18 @@ struct SwarWord {
 #endif
 	}
 
+	//! Packs the flags of a mask into the low eight bits, byte i (in memory order) to bit i
+	static inline uint64_t PackFlags(uint64_t mask) {
+#if DUCKDB_IS_BIG_ENDIAN
+		mask = BSwap(mask);
+#endif
+		return ((mask >> 7) * PACK_MULTIPLIER) >> 56;
+	}
+
 private:
+	//! Moves the flag of byte i to bit 56 + i
+	static constexpr uint64_t PACK_MULTIPLIER = 0x0102040810204080ULL;
+
 	static inline uint64_t Letters(uint64_t word, uint8_t first) {
 		const auto low = word & LOW7;
 		return (low + Repeat(static_cast<uint8_t>(0x80 - first))) &

@@ -104,8 +104,17 @@
         "type": "ParsedExpression*",
         "accessor_mut": "ElseMutable()",
         "accessor": "Else()"
+      },
+      {
+        "id": 16586,
+        "name": "operand",
+        "type": "ParsedExpression*",
+        "accessor_mut": "OperandMutable()",
+        "accessor": "Operand()",
+        "nullable": true
       }
-    ]
+    ],
+    "custom_implementation": true
   },
   {
     "class": "CastExpression",
