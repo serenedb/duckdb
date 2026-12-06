@@ -22,6 +22,10 @@
 #include "duckdb/parser/tableref/pivotref.hpp"
 #include "duckdb/planner/tableref/bound_pivotref.hpp"
 #include "duckdb/parser/column_definition.hpp"
+#include "duckdb/catalog/acl.hpp"
+#include "duckdb/catalog/role_graph.hpp"
+#include "duckdb/parser/parsed_data/parse_info.hpp"
+#include "duckdb/parser/parsed_data/create_database_info.hpp"
 #include "duckdb/parser/column_list.hpp"
 #include "duckdb/planner/column_binding.hpp"
 #include "duckdb/planner/expression/bound_parameter_data.hpp"
@@ -44,6 +48,8 @@
 #include "duckdb/common/extra_operator_info.hpp"
 #include "duckdb/storage/table/row_group_reorderer.hpp"
 #include "duckdb/storage/storage_index.hpp"
+#include "duckdb/catalog/job_schedule.hpp"
+#include "duckdb/formats/field_ids.hpp"
 
 namespace duckdb {
 
@@ -70,6 +76,22 @@ unique_ptr<BlockingSample> BlockingSample::Deserialize(Deserializer &deserialize
 	}
 	result->base_reservoir_sample = std::move(base_reservoir_sample);
 	result->destroyed = destroyed;
+	return result;
+}
+
+void AclItem::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<idx_t>(100, "grantee", grantee);
+	serializer.WritePropertyWithDefault<idx_t>(101, "grantor", grantor);
+	serializer.WriteProperty<AclMode>(102, "privs", privs);
+	serializer.WriteProperty<AclMode>(103, "grant_option", grant_option);
+}
+
+AclItem AclItem::Deserialize(Deserializer &deserializer) {
+	AclItem result;
+	deserializer.ReadPropertyWithDefault<idx_t>(100, "grantee", result.grantee);
+	deserializer.ReadPropertyWithDefault<idx_t>(101, "grantor", result.grantor);
+	deserializer.ReadProperty<AclMode>(102, "privs", result.privs);
+	deserializer.ReadProperty<AclMode>(103, "grant_option", result.grant_option);
 	return result;
 }
 
@@ -219,6 +241,28 @@ CaseCheck CaseCheck::Deserialize(Deserializer &deserializer) {
 	return result;
 }
 
+void ChildFieldIDs::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<identifier_map_t<FieldID>>(100, "ids", ids.operator*());
+}
+
+ChildFieldIDs ChildFieldIDs::Deserialize(Deserializer &deserializer) {
+	ChildFieldIDs result;
+	deserializer.ReadPropertyWithDefault<identifier_map_t<FieldID>>(100, "ids", result.ids.operator*());
+	return result;
+}
+
+void ColumnAcl::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<Identifier>(100, "column", column);
+	serializer.WritePropertyWithDefault<vector<AclItem>>(101, "acl", acl);
+}
+
+ColumnAcl ColumnAcl::Deserialize(Deserializer &deserializer) {
+	ColumnAcl result;
+	deserializer.ReadPropertyWithDefault<Identifier>(100, "column", result.column);
+	deserializer.ReadPropertyWithDefault<vector<AclItem>>(101, "acl", result.acl);
+	return result;
+}
+
 void ColumnBinding::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<TableIndex>(100, "table_index", table_index);
 	serializer.WritePropertyWithDefault<ProjectionIndex>(101, "column_index", column_index);
@@ -238,7 +282,14 @@ void ColumnDefinition::Serialize(Serializer &serializer) const {
 	serializer.WriteProperty<TableColumnType>(103, "category", category);
 	serializer.WriteProperty<duckdb::CompressionType>(104, "compression_type", compression_type);
 	serializer.WritePropertyWithDefault<Value>(105, "comment", comment, Value());
-	serializer.WritePropertyWithDefault<InsertionOrderPreservingMap<string>>(106, "tags", tags, InsertionOrderPreservingMap<string>());
+	serializer.WritePropertyWithDefault<InsertionOrderPreservingMap<string>>(106, "tags", tags);
+	serializer.WritePropertyWithDefault<vector<AclItem>>(16484, "acl", acl);
+	if (serializer.ShouldSerialize(StorageVersion::SDB_V1)) {
+		serializer.WritePropertyWithDefault<idx_t>(16485, "catalog_oid", catalog_oid);
+	}
+	if (serializer.ShouldSerialize(StorageVersion::SDB_V1)) {
+		serializer.WritePropertyWithDefault<uint8_t>(16486, "compression_level", compression_level, 0);
+	}
 }
 
 ColumnDefinition ColumnDefinition::Deserialize(Deserializer &deserializer) {
@@ -249,7 +300,10 @@ ColumnDefinition ColumnDefinition::Deserialize(Deserializer &deserializer) {
 	ColumnDefinition result(std::move(name), std::move(type), std::move(expression), category);
 	deserializer.ReadProperty<duckdb::CompressionType>(104, "compression_type", result.compression_type);
 	deserializer.ReadPropertyWithExplicitDefault<Value>(105, "comment", result.comment, Value());
-	deserializer.ReadPropertyWithExplicitDefault<InsertionOrderPreservingMap<string>>(106, "tags", result.tags, InsertionOrderPreservingMap<string>());
+	deserializer.ReadPropertyWithDefault<InsertionOrderPreservingMap<string>>(106, "tags", result.tags);
+	deserializer.ReadPropertyWithDefault<vector<AclItem>>(16484, "acl", result.acl);
+	deserializer.ReadPropertyWithDefault<idx_t>(16485, "catalog_oid", result.catalog_oid);
+	deserializer.ReadPropertyWithExplicitDefault<uint8_t>(16486, "compression_level", result.compression_level, 0);
 	return result;
 }
 
@@ -287,11 +341,31 @@ ColumnInfo ColumnInfo::Deserialize(Deserializer &deserializer) {
 
 void ColumnList::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<vector<ColumnDefinition>>(100, "columns", columns);
+	if (serializer.ShouldSerialize(StorageVersion::SDB_V1)) {
+		serializer.WritePropertyWithDefault<bool>(16484, "allow_duplicate_names", allow_duplicate_names);
+	}
+	if (serializer.ShouldSerialize(StorageVersion::SDB_V1)) {
+		serializer.WritePropertyWithDefault<bool>(16485, "case_sensitive", case_sensitive);
+	}
 }
 
 ColumnList ColumnList::Deserialize(Deserializer &deserializer) {
 	auto columns = deserializer.ReadPropertyWithDefault<vector<ColumnDefinition>>(100, "columns");
-	ColumnList result(std::move(columns));
+	auto allow_duplicate_names = deserializer.ReadPropertyWithDefault<bool>(16484, "allow_duplicate_names");
+	auto case_sensitive = deserializer.ReadPropertyWithDefault<bool>(16485, "case_sensitive");
+	ColumnList result(std::move(columns), allow_duplicate_names, case_sensitive);
+	return result;
+}
+
+void ColumnPrivilege::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<Identifier>(100, "column", column);
+	serializer.WriteProperty<AclMode>(101, "privileges", privileges);
+}
+
+ColumnPrivilege ColumnPrivilege::Deserialize(Deserializer &deserializer) {
+	ColumnPrivilege result;
+	deserializer.ReadPropertyWithDefault<Identifier>(100, "column", result.column);
+	deserializer.ReadProperty<AclMode>(101, "privileges", result.privileges);
 	return result;
 }
 
@@ -330,6 +404,52 @@ void CommonTableExpressionMap::Serialize(Serializer &serializer) const {
 CommonTableExpressionMap CommonTableExpressionMap::Deserialize(Deserializer &deserializer) {
 	CommonTableExpressionMap result;
 	deserializer.ReadPropertyWithDefault<InsertionOrderPreservingMap<unique_ptr<CommonTableExpressionInfo>, Identifier, identifier_map_t<idx_t>>>(100, "map", result.map);
+	return result;
+}
+
+void CreatePermissions::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<idx_t>(100, "owner", owner);
+	serializer.WritePropertyWithDefault<vector<AclItem>>(101, "acl", acl);
+	serializer.WritePropertyWithDefault<vector<DefaultAcl>>(102, "defaults", defaults);
+	serializer.WritePropertyWithDefault<bool>(103, "acl_emptied", acl_emptied, false);
+}
+
+CreatePermissions CreatePermissions::Deserialize(Deserializer &deserializer) {
+	CreatePermissions result;
+	deserializer.ReadPropertyWithDefault<idx_t>(100, "owner", result.owner);
+	deserializer.ReadPropertyWithDefault<vector<AclItem>>(101, "acl", result.acl);
+	deserializer.ReadPropertyWithDefault<vector<DefaultAcl>>(102, "defaults", result.defaults);
+	deserializer.ReadPropertyWithExplicitDefault<bool>(103, "acl_emptied", result.acl_emptied, false);
+	return result;
+}
+
+void DatabaseSetting::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<idx_t>(100, "role", role);
+	serializer.WritePropertyWithDefault<vector<string>>(101, "config", config);
+}
+
+DatabaseSetting DatabaseSetting::Deserialize(Deserializer &deserializer) {
+	DatabaseSetting result;
+	deserializer.ReadPropertyWithDefault<idx_t>(100, "role", result.role);
+	deserializer.ReadPropertyWithDefault<vector<string>>(101, "config", result.config);
+	return result;
+}
+
+void DefaultAcl::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<idx_t>(100, "role", role);
+	serializer.WriteProperty<CatalogType>(101, "objtype", objtype);
+	serializer.WritePropertyWithDefault<vector<AclItem>>(102, "acl", acl);
+	serializer.WritePropertyWithDefault<idx_t>(103, "scope", scope);
+	serializer.WritePropertyWithDefault<idx_t>(104, "oid", oid);
+}
+
+DefaultAcl DefaultAcl::Deserialize(Deserializer &deserializer) {
+	DefaultAcl result;
+	deserializer.ReadPropertyWithDefault<idx_t>(100, "role", result.role);
+	deserializer.ReadProperty<CatalogType>(101, "objtype", result.objtype);
+	deserializer.ReadPropertyWithDefault<vector<AclItem>>(102, "acl", result.acl);
+	deserializer.ReadPropertyWithDefault<idx_t>(103, "scope", result.scope);
+	deserializer.ReadPropertyWithDefault<idx_t>(104, "oid", result.oid);
 	return result;
 }
 
@@ -385,6 +505,22 @@ ExtraOperatorInfo ExtraOperatorInfo::Deserialize(Deserializer &deserializer) {
 	return result;
 }
 
+void FieldID::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<bool>(100, "set", set);
+	serializer.WritePropertyWithDefault<int32_t>(101, "field_id", field_id);
+	serializer.WriteProperty<ChildFieldIDs>(102, "child_field_ids", child_field_ids);
+	serializer.WritePropertyWithDefault<bool>(103, "nullable", nullable, true);
+}
+
+FieldID FieldID::Deserialize(Deserializer &deserializer) {
+	FieldID result;
+	deserializer.ReadPropertyWithDefault<bool>(100, "set", result.set);
+	deserializer.ReadPropertyWithDefault<int32_t>(101, "field_id", result.field_id);
+	deserializer.ReadProperty<ChildFieldIDs>(102, "child_field_ids", result.child_field_ids);
+	deserializer.ReadPropertyWithExplicitDefault<bool>(103, "nullable", result.nullable, true);
+	return result;
+}
+
 void FunctionArgument::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<Identifier>(100, "name", name);
 	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(101, "expression", expression);
@@ -406,6 +542,24 @@ HivePartitioningIndex HivePartitioningIndex::Deserialize(Deserializer &deseriali
 	auto value = deserializer.ReadPropertyWithDefault<string>(100, "value");
 	auto index = deserializer.ReadPropertyWithDefault<idx_t>(101, "index");
 	HivePartitioningIndex result(std::move(value), index);
+	return result;
+}
+
+void JobSchedule::Serialize(Serializer &serializer) const {
+	serializer.WriteProperty<JobScheduleKind>(100, "kind", kind);
+	serializer.WriteProperty<Value>(101, "interval", interval);
+	serializer.WriteProperty<Value>(102, "offset", offset);
+	serializer.WritePropertyWithDefault<bool>(103, "concurrent", concurrent, false);
+	serializer.WritePropertyWithDefault<Value>(104, "randomize", randomize, Value::INTERVAL(interval_t()));
+}
+
+JobSchedule JobSchedule::Deserialize(Deserializer &deserializer) {
+	JobSchedule result;
+	deserializer.ReadProperty<JobScheduleKind>(100, "kind", result.kind);
+	deserializer.ReadProperty<Value>(101, "interval", result.interval);
+	deserializer.ReadProperty<Value>(102, "offset", result.offset);
+	deserializer.ReadPropertyWithExplicitDefault<bool>(103, "concurrent", result.concurrent, false);
+	deserializer.ReadPropertyWithExplicitDefault<Value>(104, "randomize", result.randomize, Value::INTERVAL(interval_t()));
 	return result;
 }
 
@@ -475,6 +629,24 @@ MatchRecognizeSubset MatchRecognizeSubset::Deserialize(Deserializer &deserialize
 	return result;
 }
 
+void Membership::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<idx_t>(100, "role", role);
+	serializer.WritePropertyWithDefault<idx_t>(101, "grantor", grantor);
+	serializer.WritePropertyWithDefault<bool>(102, "admin_option", admin_option);
+	serializer.WritePropertyWithDefault<bool>(103, "inherit_option", inherit_option);
+	serializer.WritePropertyWithDefault<bool>(104, "set_option", set_option);
+}
+
+Membership Membership::Deserialize(Deserializer &deserializer) {
+	Membership result;
+	deserializer.ReadPropertyWithDefault<idx_t>(100, "role", result.role);
+	deserializer.ReadPropertyWithDefault<idx_t>(101, "grantor", result.grantor);
+	deserializer.ReadPropertyWithDefault<bool>(102, "admin_option", result.admin_option);
+	deserializer.ReadPropertyWithDefault<bool>(103, "inherit_option", result.inherit_option);
+	deserializer.ReadPropertyWithDefault<bool>(104, "set_option", result.set_option);
+	return result;
+}
+
 void MultiFileColumnDefinition::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<Identifier>(100, "name", name);
 	serializer.WriteProperty<LogicalType>(101, "type", type);
@@ -539,6 +711,24 @@ MultiFileReaderBindData MultiFileReaderBindData::Deserialize(Deserializer &deser
 	return result;
 }
 
+void ObjectReference::Serialize(Serializer &serializer) const {
+	serializer.WriteProperty<QualifiedName>(100, "name", name);
+	serializer.WritePropertyWithDefault<vector<LogicalType>>(101, "func_parameters", func_parameters);
+	serializer.WritePropertyWithDefault<bool>(102, "has_func_args", has_func_args);
+	serializer.WritePropertyWithDefault<CatalogType>(103, "type", type, CatalogType::INVALID);
+	serializer.WritePropertyWithDefault<idx_t>(104, "overload_oid", overload_oid);
+}
+
+ObjectReference ObjectReference::Deserialize(Deserializer &deserializer) {
+	ObjectReference result;
+	deserializer.ReadProperty<QualifiedName>(100, "name", result.name);
+	deserializer.ReadPropertyWithDefault<vector<LogicalType>>(101, "func_parameters", result.func_parameters);
+	deserializer.ReadPropertyWithDefault<bool>(102, "has_func_args", result.has_func_args);
+	deserializer.ReadPropertyWithExplicitDefault<CatalogType>(103, "type", result.type, CatalogType::INVALID);
+	deserializer.ReadPropertyWithDefault<idx_t>(104, "overload_oid", result.overload_oid);
+	return result;
+}
+
 void OrderByNode::Serialize(Serializer &serializer) const {
 	serializer.WriteProperty<OrderType>(100, "type", type);
 	serializer.WriteProperty<OrderByNullType>(101, "null_order", null_order);
@@ -550,6 +740,22 @@ OrderByNode OrderByNode::Deserialize(Deserializer &deserializer) {
 	auto null_order = deserializer.ReadProperty<OrderByNullType>(101, "null_order");
 	auto expression = deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(102, "expression");
 	OrderByNode result(type, null_order, std::move(expression));
+	return result;
+}
+
+void Permissions::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<idx_t>(100, "owner", owner);
+	serializer.WritePropertyWithDefault<vector<AclItem>>(101, "acl", acl);
+	/* [Deleted] (vector<DefaultAcl>) "defaults" */
+	serializer.WritePropertyWithDefault<bool>(103, "acl_emptied", acl_emptied, false);
+}
+
+Permissions Permissions::Deserialize(Deserializer &deserializer) {
+	Permissions result;
+	deserializer.ReadPropertyWithDefault<idx_t>(100, "owner", result.owner);
+	deserializer.ReadPropertyWithDefault<vector<AclItem>>(101, "acl", result.acl);
+	deserializer.ReadDeletedProperty<vector<DefaultAcl>>(102, "defaults");
+	deserializer.ReadPropertyWithExplicitDefault<bool>(103, "acl_emptied", result.acl_emptied, false);
 	return result;
 }
 
@@ -634,6 +840,7 @@ void RowGroupOrderOptions::Serialize(Serializer &serializer) const {
 	serializer.WriteProperty<optional_idx>(105, "row_limit", row_limit);
 	serializer.WritePropertyWithDefault<idx_t>(106, "row_group_offset", row_group_offset);
 	serializer.WritePropertyWithDefault<idx_t>(107, "leading_null_group_offset", leading_null_group_offset);
+	serializer.WritePropertyWithDefault<bool>(16484, "single_order_key", single_order_key, true);
 }
 
 unique_ptr<RowGroupOrderOptions> RowGroupOrderOptions::Deserialize(Deserializer &deserializer) {
@@ -645,7 +852,8 @@ unique_ptr<RowGroupOrderOptions> RowGroupOrderOptions::Deserialize(Deserializer 
 	auto row_limit = deserializer.ReadProperty<optional_idx>(105, "row_limit");
 	auto row_group_offset = deserializer.ReadPropertyWithDefault<idx_t>(106, "row_group_offset");
 	auto leading_null_group_offset = deserializer.ReadPropertyWithDefault<idx_t>(107, "leading_null_group_offset");
-	auto result = duckdb::unique_ptr<RowGroupOrderOptions>(new RowGroupOrderOptions(column_idx, order_by, order_type, null_order, column_type, row_limit, row_group_offset, leading_null_group_offset));
+	auto single_order_key = deserializer.ReadPropertyWithExplicitDefault<bool>(16484, "single_order_key", true);
+	auto result = duckdb::unique_ptr<RowGroupOrderOptions>(new RowGroupOrderOptions(column_idx, order_by, order_type, null_order, column_type, row_limit, row_group_offset, leading_null_group_offset, single_order_key));
 	return result;
 }
 
@@ -718,6 +926,10 @@ void SerializedCSVReaderOptions::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<bool>(142, "multi_file_reader", options.multi_file_reader);
 	serializer.WriteProperty<CSVOption<idx_t>>(143, "buffer_size_option", options.buffer_size_option);
 	serializer.WritePropertyWithDefault<idx_t>(144, "rejects_line_size_limit", options.rejects_line_size_limit, 10000);
+	serializer.WritePropertyWithDefault<ValueRendering>(16529, "rendering", options.rendering, ValueRendering::NATIVE);
+	serializer.WritePropertyWithDefault<vector<bool>>(16530, "force_null", options.force_null);
+	serializer.WritePropertyWithDefault<bool>(16531, "escape_sequences", options.escape_sequences, false);
+	serializer.WritePropertyWithDefault<Utf8Validation>(16532, "utf8_validation", options.utf8_validation, Utf8Validation::STRICT_UTF8);
 }
 
 SerializedCSVReaderOptions SerializedCSVReaderOptions::Deserialize(Deserializer &deserializer) {
@@ -804,6 +1016,10 @@ SerializedCSVReaderOptions SerializedCSVReaderOptions::Deserialize(Deserializer 
 	deserializer.ReadPropertyWithDefault<bool>(142, "multi_file_reader", result.options.multi_file_reader);
 	deserializer.ReadProperty<CSVOption<idx_t>>(143, "buffer_size_option", result.options.buffer_size_option);
 	deserializer.ReadPropertyWithExplicitDefault<idx_t>(144, "rejects_line_size_limit", result.options.rejects_line_size_limit, 10000);
+	deserializer.ReadPropertyWithExplicitDefault<ValueRendering>(16529, "rendering", result.options.rendering, ValueRendering::NATIVE);
+	deserializer.ReadPropertyWithDefault<vector<bool>>(16530, "force_null", result.options.force_null);
+	deserializer.ReadPropertyWithExplicitDefault<bool>(16531, "escape_sequences", result.options.escape_sequences, false);
+	deserializer.ReadPropertyWithExplicitDefault<Utf8Validation>(16532, "utf8_validation", result.options.utf8_validation, Utf8Validation::STRICT_UTF8);
 	return result;
 }
 
@@ -876,13 +1092,13 @@ TableColumn TableColumn::Deserialize(Deserializer &deserializer) {
 }
 
 void TableFilterSet::Serialize(Serializer &serializer) const {
-	serializer.WritePropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", GetTableFiltersForSerialization(serializer));
+	serializer.WritePropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", filters);
 	serializer.WritePropertyWithDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", multi_column_filters, vector<unique_ptr<TableFilter>>());
 }
 
 TableFilterSet TableFilterSet::Deserialize(Deserializer &deserializer) {
 	TableFilterSet result;
-	deserializer.ReadPropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", result.GetTableFiltersForDeserialization(deserializer));
+	deserializer.ReadPropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", result.filters);
 	deserializer.ReadPropertyWithExplicitDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", result.multi_column_filters, vector<unique_ptr<TableFilter>>());
 	return result;
 }
@@ -890,12 +1106,14 @@ TableFilterSet TableFilterSet::Deserialize(Deserializer &deserializer) {
 void VacuumOptions::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<bool>(100, "vacuum", vacuum);
 	serializer.WritePropertyWithDefault<bool>(101, "analyze", analyze);
+	serializer.WritePropertyWithDefault<string>(16484, "serenedb_pragma_option", serenedb_pragma_option);
 }
 
 VacuumOptions VacuumOptions::Deserialize(Deserializer &deserializer) {
 	VacuumOptions result;
 	deserializer.ReadPropertyWithDefault<bool>(100, "vacuum", result.vacuum);
 	deserializer.ReadPropertyWithDefault<bool>(101, "analyze", result.analyze);
+	deserializer.ReadPropertyWithDefault<string>(16484, "serenedb_pragma_option", result.serenedb_pragma_option);
 	return result;
 }
 
