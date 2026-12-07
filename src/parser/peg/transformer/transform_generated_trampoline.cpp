@@ -18333,9 +18333,7 @@ void PEGTransformerFactory::InitializeQuestionMarkNumberedParameterTrampoline(PE
 arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeQuestionMarkNumberedParameterTrampoline(PEGTransformer &transformer,
                                                                        GeneratedTransformProcess &process) {
-	auto &list_pr = process.parse_result.Cast<ListParseResult>();
-	auto number_literal = TransformNumberLiteral(transformer, list_pr.GetChild(1));
-	auto result = TransformQuestionMarkNumberedParameter(transformer, std::move(number_literal));
+	auto result = TransformQuestionMarkNumberedParameter(transformer, process.parse_result);
 	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(result));
 }
 
@@ -18359,9 +18357,7 @@ void PEGTransformerFactory::InitializeNumberedParameterTrampoline(PEGTransformer
 arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeNumberedParameterTrampoline(PEGTransformer &transformer,
                                                            GeneratedTransformProcess &process) {
-	auto &list_pr = process.parse_result.Cast<ListParseResult>();
-	auto number_literal = TransformNumberLiteral(transformer, list_pr.GetChild(1));
-	auto result = TransformNumberedParameter(transformer, std::move(number_literal));
+	auto result = TransformNumberedParameter(transformer, process.parse_result);
 	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(result));
 }
 
