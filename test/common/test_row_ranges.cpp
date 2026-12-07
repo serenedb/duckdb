@@ -1360,6 +1360,38 @@ TEST_CASE("read_arrow reads a live host stream in place from its receive buffers
 	}
 }
 
+TEST_CASE("A count over a host stream fails when the stream ends inside a body it skips", "[csv]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const auto written = TestCreatePath("host_stream_count_source.arrows");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT i::BIGINT AS x, (CASE WHEN i % 2 = 0 THEN 'a' ELSE 'b' END)::ENUM('a', "
+	                          "'b') AS e FROM range(100000) t(i)) TO '" +
+	                          written + "' (FORMAT ARROWS, ROW_GROUP_SIZE 20000)"));
+	string data;
+	{
+		std::ifstream in(written, std::ios::binary);
+		data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+	}
+	REQUIRE(data.size() > 800000);
+	const auto path = TestCreatePath("live_row_stream_count.arrows");
+	{ std::ofstream out(path, std::ios::binary); }
+	const auto count = [&](std::string_view bytes) {
+		auto live = make_shared_ptr<LiveRowStream>(true);
+		live->Append(bytes);
+		live->Close();
+		con.context->GetContext().GetRegisteredState().Insert(RowStreamKey(path),
+		                                                      make_shared_ptr<RowStreamState>(live));
+		auto result = con.Query("SELECT count(*) FROM read_arrow('" + path + "')");
+		con.context->GetContext().GetRegisteredState().Remove(RowStreamKey(path));
+		return result;
+	};
+	auto result = count(data);
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(100000)}));
+	result = count(std::string_view(data).substr(0, data.size() - 1000));
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "Arrow IPC stream is truncated"));
+}
+
 TEST_CASE("read_csv reads the stream the host registers for its path", "[csv]") {
 	DuckDB db(nullptr);
 	Connection con(db);

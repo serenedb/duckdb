@@ -865,8 +865,9 @@ void ArrowIpcDecoder::Decode(const ArrowIpcMessage &message, const ArrowIpcBody 
 			pointer += sizeof(int64_t);
 			size -= sizeof(int64_t);
 			if (uncompressed >= 0) {
-				if (uncompressed > (int64_t(1) << 40)) {
-					ThrowIpc("a buffer's uncompressed length is too large");
+				const auto most = MaxDecompressedSize(ArrowIpcBlockCodec(message.codec), size);
+				if (!most.IsValid() || static_cast<idx_t>(uncompressed) > most.GetIndex()) {
+					ThrowIpc("a buffer's uncompressed length is more than its compressed bytes can hold");
 				}
 				auto target = allocator.Allocate(MaxValue<idx_t>(static_cast<idx_t>(uncompressed), 1));
 				string error;

@@ -632,7 +632,7 @@ void ColumnReader::ResetPage() {
 void ColumnReader::PreparePageV2(PageHeader &page_hdr) {
 	D_ASSERT(page_hdr.type == PageType::DATA_PAGE_V2);
 
-	AllocateBlock(NumericCast<idx_t>(page_hdr.uncompressed_page_size));
+	AllocatePage(page_hdr);
 	const auto page_body_size = GetPageBodySize(page_hdr);
 	bool uncompressed = false;
 	if (page_hdr.data_page_header_v2.__isset.is_compressed && !page_hdr.data_page_header_v2.is_compressed) {
@@ -746,7 +746,24 @@ uint32_t ColumnReader::GetOnDiskPageSize(const PageHeader &page_hdr) const {
 	return GetPageBodySize(page_hdr) + framing;
 }
 
-void ColumnReader::AllocateBlock(idx_t payload_size) {
+void ColumnReader::AllocatePage(const PageHeader &page_hdr) {
+	const auto payload_size = NumericCast<idx_t>(page_hdr.uncompressed_page_size);
+	const idx_t body_size = GetPageBodySize(page_hdr);
+	optional_idx most;
+	BlockCodec codec;
+	if (chunk->meta_data.codec == CompressionCodec::UNCOMPRESSED) {
+		most = body_size;
+	} else if (TryGetParquetBlockCodec(chunk->meta_data.codec, codec)) {
+		const auto bound = MaxDecompressedSize(codec, body_size);
+		if (bound.IsValid()) {
+			most = body_size + bound.GetIndex();
+		}
+	}
+	if (most.IsValid() && payload_size > most.GetIndex()) {
+		throw InvalidInputException("Failed to read file \"%s\": header inconsistency, uncompressed_page_size %d is "
+		                            "more than a page body of %d bytes can hold",
+		                            Reader().GetFileName(), page_hdr.uncompressed_page_size, body_size);
+	}
 	const auto allocation_size = payload_size + 1;
 	if (!block || block.use_count() > 1) {
 		block = make_shared_ptr<ResizeableBuffer>();
@@ -758,7 +775,7 @@ void ColumnReader::AllocateBlock(idx_t payload_size) {
 }
 
 void ColumnReader::PreparePage(PageHeader &page_hdr) {
-	AllocateBlock(NumericCast<idx_t>(page_hdr.uncompressed_page_size));
+	AllocatePage(page_hdr);
 	const auto compressed_page_size = GetPageBodySize(page_hdr);
 
 	if (chunk->meta_data.codec == CompressionCodec::UNCOMPRESSED) {

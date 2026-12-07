@@ -16,6 +16,7 @@
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/optional.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 
 #include <climits>
@@ -48,6 +49,8 @@ constexpr idx_t SnappyMaxUncompressedLength(idx_t compressed_size) {
 	constexpr idx_t SNAPPY_MAX_COPY = 64;
 	return (compressed_size / SNAPPY_COPY_BYTES + 1) * SNAPPY_MAX_COPY;
 }
+
+optional_idx MaxDecompressedSize(BlockCodec codec, idx_t compressed_size);
 
 data_ptr_t GrowAllocatedData(Allocator &allocator, AllocatedData &data, idx_t used, idx_t size, idx_t padding = 0);
 

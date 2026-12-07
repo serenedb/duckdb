@@ -151,10 +151,11 @@ def write_table(path, rows, columns):
     chunks = []
     for name, physical_type, schema_fields, codec, encodings, pages in columns:
         offset = len(body)
-        for encoding, count, values in pages:
+        for encoding, count, values, *claimed in pages:
+            uncompressed = claimed[0] if claimed else len(values)
             page = struct_of(i32_field(1, count), i32_field(2, encoding), i32_field(3, 3), i32_field(4, 3))
             header = struct_of(
-                i32_field(1, 0), i32_field(2, len(values)), i32_field(3, len(values)), (5, CT_STRUCT, page)
+                i32_field(1, 0), i32_field(2, uncompressed), i32_field(3, len(values)), (5, CT_STRUCT, page)
             )
             body += header + values
         size = len(body) - offset
@@ -238,6 +239,12 @@ def write_tables(out):
                 [(PLAIN, 2, b'abcd'), (BYTE_STREAM_SPLIT, 1, invalid)],
             )
         ],
+    )
+    ZSTD = 6
+    write_table(
+        out / 'broken' / 'zstd_page_larger_than_its_body.parquet',
+        3,
+        [(b'a', INT32, [], ZSTD, [PLAIN], [(PLAIN, 3, b'\x28\xb5\x2f\xfd' + bytes(12), 0x7FFFFFFF)])],
     )
 
 

@@ -139,6 +139,56 @@ TEST_CASE("Arrow text whose offsets go back at a NULL row is checked row by row"
 	REQUIRE(StringUtil::Contains(result->GetError(), "Arrow string offsets must be non-decreasing"));
 }
 
+TEST_CASE("Arrow IPC refuses a compressed buffer whose length its compressed bytes cannot hold", "[arrow]") {
+	DuckDB db(nullptr);
+	if (!db.ExtensionIsLoaded("arrow")) {
+		return;
+	}
+	Connection con(db);
+	for (const string codec : {"zstd", "lz4"}) {
+		INFO("codec " << codec);
+		auto ipc =
+		    con.Query("SELECT ipc FROM to_arrow_ipc((SELECT 7::INTEGER AS i FROM range(1000)), compression := '" +
+		              codec + "') ORDER BY header DESC");
+		REQUIRE_NO_FAIL(*ipc);
+		REQUIRE(ipc->RowCount() == 2);
+		vector<string> messages;
+		for (idx_t row = 0; row < ipc->RowCount(); row++) {
+			messages.push_back(StringValue::Get(ipc->Collection().GetValue(0, row)));
+		}
+		const auto scan = [&]() {
+			vector<Value> buffers;
+			for (auto &message : messages) {
+				buffers.push_back(Value::STRUCT({{"ptr", Value::POINTER(CastPointerToValue(message.data()))},
+				                                 {"size", Value::UBIGINT(message.size())}}));
+			}
+			return con.Query("SELECT count(*), sum(i) FROM scan_arrow_ipc($1)", Value::LIST(buffers));
+		};
+		auto result = scan();
+		REQUIRE(CHECK_COLUMN(result, 0, {1000}));
+		REQUIRE(CHECK_COLUMN(result, 1, {7000}));
+
+		auto &batch = messages[1];
+		uint32_t metadata_size;
+		memcpy(&metadata_size, batch.data() + sizeof(uint32_t), sizeof(metadata_size));
+		const idx_t header_size = 2 * sizeof(uint32_t) + metadata_size;
+		const int64_t uncompressed = 4000;
+		vector<idx_t> found;
+		for (idx_t at = header_size; at + sizeof(uncompressed) <= batch.size(); at++) {
+			if (memcmp(batch.data() + at, &uncompressed, sizeof(uncompressed)) == 0) {
+				found.push_back(at);
+			}
+		}
+		REQUIRE(found.size() == 1);
+		const auto claimed = int64_t(1) << 39;
+		memcpy(&batch[found[0]], &claimed, sizeof(claimed));
+		result = scan();
+		REQUIRE(result->HasError());
+		REQUIRE(
+		    StringUtil::Contains(result->GetError(), "uncompressed length is more than its compressed bytes can hold"));
+	}
+}
+
 #ifndef _WIN32
 TEST_CASE("read_arrow reads a named pipe once", "[arrow]") {
 	DuckDB db(nullptr);
