@@ -41,6 +41,7 @@ struct CacheValidation {
 	//! Variant that knows both versions of the file: another file size is another version, and files without validators
 	//! are valid until their freshness deadline
 	DUCKDB_API static bool IsValid(const CacheValidationInfo &cached, const CacheValidationInfo &current);
+	DUCKDB_API static bool IsAnotherVersion(const CacheValidationInfo &cached, const CacheValidationInfo &current);
 	//! Whether the version tag/last modified time provide any cache validation metadata
 	DUCKDB_API static bool HasValidationMetadata(const CacheValidationInfo &info);
 	//! Moves the freshness deadline [cached] to [current] when that one is earlier

@@ -74,6 +74,11 @@ bool CacheValidation::IsValid(const CacheValidationInfo &cached, const CacheVali
 	return Timestamp::GetCurrentTimestamp() < *cached.cache_valid_until;
 }
 
+bool CacheValidation::IsAnotherVersion(const CacheValidationInfo &cached, const CacheValidationInfo &current) {
+	return cached.file_size != current.file_size ||
+	       (!cached.version_tag.empty() && !current.version_tag.empty() && cached.version_tag != current.version_tag);
+}
+
 void CacheValidation::TightenDeadline(optional<timestamp_t> &cached, const optional<timestamp_t> &current) {
 	if (current && (!cached || *current < *cached)) {
 		cached = current;

@@ -70,23 +70,23 @@ CachingFileHandle::CachingFileHandle(Context &context, CachingFileSystem &cachin
 
 bool CachingFileHandle::Initialize() {
 	// If caching is disabled, or if we must validate cache entries, we always have to open the file
-	if (!CacheAllowed() || Validate() || !ExternalFileCache::Get(db).TryGetFile(path.path, info)) {
+	if (!CacheAllowed() || Validate() || !ExternalFileCache::Get(db).TryGetFile(path.path, known_info)) {
 		auto handle = TryGetFileHandle();
 		if (!handle) {
 			return false;
 		}
 		// Snapshot the metadata with a single Stats call, avoiding repeated metadata lookups (e.g., fstat)
-		info.validation = ExternalFileCacheUtil::GetValidationInfo(*handle);
-		info.can_seek = handle->CanSeek();
-		info.on_disk = handle->OnDiskFile();
-	}
-	{
+		auto opened = ExternalFileCacheUtil::GetFileInfo(*handle);
 		annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
-		cache_valid_until = info.validation.cache_valid_until;
+		SetOpenedInfo(std::move(opened));
+	} else {
+		annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
+		cache_valid_until = known_info.validation.cache_valid_until;
 	}
 	if (StripForceFullDownloadIfPresent() && CacheAllowed()) {
 		Read(GetFileSize(), 0);
 	}
+	size_at_open = GetFileSize();
 	return true;
 }
 
@@ -151,30 +151,38 @@ shared_ptr<FileHandle> CachingFileHandle::TryGetFileHandle() {
 	return file_handle;
 }
 
+void CachingFileHandle::SetOpenedInfo(ExternalFileCacheFileInfo opened) {
+	cache_valid_until = opened.validation.cache_valid_until;
+	opened_info = std::move(opened);
+	info.store(&*opened_info, std::memory_order_release);
+}
+
 shared_ptr<InputFile> CachingFileHandle::GetInputFile() {
 	if (!CacheAllowed()) {
 		return nullptr;
 	}
 	shared_ptr<InputFile> file;
-	optional<timestamp_t> deadline;
 	{
 		annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
 		file = cached_file;
-		deadline = cache_valid_until;
 	}
 	if (!file) {
-		auto current = info;
-		current.validation.cache_valid_until = deadline;
-		auto &cache = ExternalFileCache::Get(db);
-		if (current.validation.IsCacheReuseProhibited() ||
-		    (Validate() && !deadline && !CacheValidation::HasValidationMetadata(current.validation))) {
-			cache.ForgetFile(path.path);
-			return nullptr;
-		}
+		ExternalFileCacheFileInfo current;
 		shared_ptr<FileHandle> source;
 		{
 			annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
-			source = file_handle;
+			current = Info();
+			current.validation.cache_valid_until = cache_valid_until;
+			if (opened_info) {
+				source = file_handle;
+			}
+		}
+		auto &cache = ExternalFileCache::Get(db);
+		if (current.validation.IsCacheReuseProhibited() ||
+		    (Validate() && !current.validation.cache_valid_until &&
+		     !CacheValidation::HasValidationMetadata(current.validation))) {
+			cache.ForgetFile(path.path);
+			return nullptr;
 		}
 		file = cache.OpenFile(path.path, current, Validate(), std::move(source));
 		annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
@@ -190,8 +198,38 @@ shared_ptr<InputFile> CachingFileHandle::GetInputFile() {
 	return file;
 }
 
+shared_ptr<FileHandle> CachingFileHandle::GetSource() {
+	auto source = GetFileHandle();
+	if (&Info() == &known_info) {
+		auto opened = ExternalFileCacheUtil::GetFileInfo(*source);
+		annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
+		if (!opened_info) {
+			SetOpenedInfo(std::move(opened));
+		}
+	}
+	return source;
+}
+
+bool CachingFileHandle::OpenSource(InputFile &file) {
+	auto source = GetSource();
+	if (!CacheValidation::IsAnotherVersion(file.Info().validation, Info().validation)) {
+		file.SetSource(std::move(source));
+		return true;
+	}
+	ExternalFileCache::Get(db).ForbidReuse(file);
+	{
+		annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
+		if (cached_file.get() == &file) {
+			cached_file.reset();
+		}
+	}
+	annotated_lock_guard<annotated_mutex> guard(ahead_lock);
+	ahead_next = NumericLimits<idx_t>::Maximum();
+	return false;
+}
+
 void CachingFileHandle::ReadAndRecord(data_ptr_t buffer, idx_t nr_bytes, idx_t location) {
-	auto handle = GetFileHandle();
+	auto handle = GetSource();
 	ExternalFileCacheUtil::PrefaultLocalRead(*handle, buffer, nr_bytes);
 	const auto read_start = steady_clock::now();
 	handle->Read(context, buffer, nr_bytes, location);
@@ -255,6 +293,11 @@ FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t 
 	if (!file) {
 		return ReadUncached(nr_bytes, location);
 	}
+	if (MinValue(location + nr_bytes, size_at_open) > file->GetSize()) {
+		throw IOException("Cannot read %llu bytes at offset %llu of \"%s\": the file had %llu bytes when it was opened "
+		                  "and has %llu now",
+		                  nr_bytes, location, path.path, size_at_open, file->GetSize());
+	}
 	if (location >= file->GetSize()) {
 		return FileBufferHandleGroup();
 	}
@@ -264,8 +307,8 @@ FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t 
 	vector<FilePin> pins;
 	if (!file->HasSource()) {
 		pins = cache.TryPinRange(*file, location, nr_bytes, context);
-		if (pins.empty()) {
-			file->SetSource(GetFileHandle());
+		if (pins.empty() && !OpenSource(*file)) {
+			return Read(nr_bytes, location, absorb, in_order);
 		}
 	}
 	if (pins.empty()) {
@@ -314,8 +357,8 @@ void CachingFileHandle::ReadAhead(InputFile &file, const idx_t nr_bytes, const i
 	    Settings::Get<ExternalFileCacheRequestSizingSetting>(db) == ExternalFileCacheRequestSizing::EXACT) {
 		return;
 	}
-	if (!file.HasSource()) {
-		file.SetSource(GetFileHandle());
+	if (!file.HasSource() && !OpenSource(file)) {
+		return;
 	}
 	if (const auto asked = file.ReadAhead(range.offset, range.size, 0, context); asked < range.offset + range.size) {
 		annotated_lock_guard<annotated_mutex> guard(ahead_lock);
@@ -328,7 +371,7 @@ FileBufferHandleGroup CachingFileHandle::Read(idx_t &nr_bytes) {
 	// because we won't be able to seek over any parts we skipped by reading from the cache
 	if (!CanSeek() || !GetInputFile()) {
 		auto buf = ExternalFileCache::AllocateUncached(db, nr_bytes);
-		auto file_handle = GetFileHandle();
+		auto file_handle = GetSource();
 		// Do positional read if handle can seek, otherwise have to fallback to sequential read.
 		if (file_handle->CanSeek()) {
 			const auto file_size = file_handle->GetFileSize();
@@ -363,15 +406,19 @@ string CachingFileHandle::GetPath() const {
 }
 
 idx_t CachingFileHandle::GetFileSize() {
-	return info.validation.file_size;
+	return MaxValue(size_at_open, Info().validation.file_size);
 }
 
 timestamp_t CachingFileHandle::GetLastModifiedTime() {
-	return info.validation.last_modified;
+	return Info().validation.last_modified;
 }
 
 string CachingFileHandle::GetVersionTag() {
-	return info.validation.version_tag;
+	return Info().validation.version_tag;
+}
+
+CacheValidationInfo CachingFileHandle::GetValidationInfo() const {
+	return Info().validation;
 }
 
 bool CachingFileHandle::Validate() const {
@@ -392,7 +439,7 @@ bool CachingFileHandle::Validate() const {
 }
 
 bool CachingFileHandle::CanSeek() {
-	return info.can_seek;
+	return Info().can_seek;
 }
 
 bool CachingFileHandle::IsRemoteFile() const {
@@ -400,7 +447,7 @@ bool CachingFileHandle::IsRemoteFile() const {
 }
 
 bool CachingFileHandle::OnDiskFile() {
-	return info.on_disk;
+	return Info().on_disk;
 }
 
 bool CachingFileHandle::TryGetNetworkThroughput(NetworkThroughputEstimate &result) {

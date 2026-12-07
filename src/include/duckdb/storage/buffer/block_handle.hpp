@@ -175,7 +175,13 @@ public:
 	bool IsLoading() const {
 		return loading.load(std::memory_order_acquire) != 0;
 	}
+	bool IsAwaited() const {
+		return loading.load(std::memory_order_acquire) == AWAITED;
+	}
+	void MarkAwaited();
+	void WaitWhileAwaited();
 	void WaitForLoad();
+	void WakeWaiters();
 	void FinishLoad();
 	//! Adds a reader without the block lock, if the block is loaded.
 	bool TryPinLoaded() {

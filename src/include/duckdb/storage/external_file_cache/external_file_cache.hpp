@@ -168,6 +168,11 @@ public:
 	idx_t BlockCountOf(idx_t size) const {
 		return (size + BlockSize() - 1) >> block_shift;
 	}
+	//! The memory in the slot of block [block], or null
+	BlockMemory *Load(idx_t block) const {
+		const auto slot = Find(block);
+		return slot ? slot->load(std::memory_order_acquire) : nullptr;
+	}
 	//! Whether a freshness deadline that a response to a fetch of the blocks gave has passed
 	bool Expired() const {
 		const auto deadline = valid_until.load(std::memory_order_relaxed);
@@ -203,11 +208,6 @@ private:
 		}
 		const auto chunk = directory->chunks[block / CHUNK].load(std::memory_order_acquire);
 		return chunk ? &chunk->slots[block % CHUNK] : nullptr;
-	}
-	//! The memory in the slot of block [block], or null
-	BlockMemory *Load(idx_t block) const {
-		const auto slot = Find(block);
-		return slot ? slot->load(std::memory_order_acquire) : nullptr;
 	}
 	//! The slot of block [block], created when missing
 	ExternalFileCacheSlot &Get(idx_t block);
@@ -318,7 +318,8 @@ public:
 	idx_t BlockBytes(idx_t block) const;
 	//! Whether missing blocks can be fetched; a file opened without a source gets one before its first miss
 	bool HasSource() const;
-	//! Sets where missing blocks are read from, unless the file has a source already
+	//! Sets where missing blocks are read from, the version of the file that Info describes, unless the file has a
+	//! source already
 	void SetSource(shared_ptr<FileHandle> handle);
 	//! Whether a response to a fetch of the file forbade reusing the bytes it returned
 	bool ReuseForbidden() const {
@@ -539,14 +540,14 @@ public:
 	//! Registers an open of [path] whose metadata is [current], reading missing blocks from [source], which may be
 	//! set later. It shares the blocks of an earlier open that [current] validates; without [validate] it shares them
 	//! while they are fresh, and [current] may then be the earlier open's metadata. Blocks of a file of another size
-	//! are never shared. The open gets blocks of its own while the cache is off or the file is being written, and
-	//! without [validate] when the fresh blocks are those of another size, whose version may be the newer one
+	//! or version tag are never shared. The open gets blocks of its own while the cache is off or the file is being
+	//! written, and without [validate] when the fresh blocks are those of another version, which may be the newer one
 	shared_ptr<InputFile> OpenFile(const string &path, const ExternalFileCacheFileInfo &current, bool validate,
 	                               shared_ptr<FileHandle> source);
 	//! The metadata of the fresh blocks of an earlier open of [path], when there are any
 	bool TryGetFile(const string &path, ExternalFileCacheFileInfo &result);
-	//! Stops sharing the blocks of [file] and drops them, once a response forbids reusing them or their writer abandons
-	//! them
+	//! Stops sharing the blocks of [file] and drops them, once a response forbids reusing them, their writer abandons
+	//! them or the source of [file] has another version
 	void ForbidReuse(InputFile &file);
 	//! A file whose blocks exist only in the cache and its temporary files
 	shared_ptr<InputFile> CreateUnbackedFile(const string &path);
@@ -717,8 +718,8 @@ private:
 	void CountFetch(const InputFile &file, idx_t offset, idx_t size, Logger &logger);
 	//! Waits while [memory] loads. A background fetch of [memory] that waits for its turn goes before the others. One
 	//! that no worker took yet starts on a thread of its own, so the wait depends on no worker and still ends with the
-	//! first block of the fetch; it runs here when the scheduler has no thread for it. When the scheduler has no
-	//! workers to run queued fetches, runs them until [memory] loads
+	//! first block of the fetch; it runs here when the scheduler has no thread for it. The wait for a block whose fetch
+	//! is not scheduled yet ends once it is: the caller, which looks again, then finds the fetch
 	void WaitForLoad(BlockMemory &memory);
 	//! Gives up the background fetch of [memory], whose blocks are dropped, unless it is reading already. Returns
 	//! whether its claims are given back: a thread that runs it gives them back itself
@@ -730,14 +731,13 @@ private:
 	void ScheduleFetchLocked(shared_ptr<PendingFetch> fetch) DUCKDB_REQUIRES(fetch_lock);
 
 	//! Fetches the [claimed] blocks of the run of [file] from [first_block] in the background for [context], a task per
-	//! piece of at most PieceBlocks; the piece of its first block is read like a caller's when a reader [awaited] that
-	//! block
+	//! piece of at most PieceBlocks, which its first reader runs when the scheduler has no workers; the piece of its
+	//! first block is read like a caller's when a reader [awaited] that block. Blocks that were dropped since they were
+	//! claimed are not fetched
 	void ScheduleFetch(InputFile &file, idx_t first_block, vector<optional_ptr<BlockMemory>> claimed, bool awaited,
 	                   optional_ptr<Context> context);
 	idx_t PieceBlocks(const InputFile &file) const;
 	idx_t NewBlockSize() const;
-	//! Takes a queued fetch task, which a waiter runs itself
-	bool TakeFetchTask(shared_ptr<Task> &task);
 	//! Reads [targets] of [file] at [offset] from [source], its source. A read of a remote file first waits for room in
 	//! MAX_BURST, and while no reader awaits its [turn], also for every awaited read and for the background reads that
 	//! came before it. Tells [progress], when given one, of the targets its bytes fill; [profiler], when given one,

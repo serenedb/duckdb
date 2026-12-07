@@ -12,7 +12,6 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/settings.hpp"
-#include "duckdb/parallel/task.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
@@ -865,7 +864,7 @@ shared_ptr<InputFile> ExternalFileCache::OpenFile(const string &path, const Exte
 			} else if (validate) {
 				share = CacheValidation::IsValid(known, current.validation);
 			} else if (!known.IsExpired()) {
-				share = known.file_size == current.validation.file_size;
+				share = !CacheValidation::IsAnotherVersion(known, current.validation);
 				own = own || !share;
 			}
 		}
@@ -1098,6 +1097,7 @@ void ExternalFileCache::WaitForLoad(BlockMemory &memory) {
 	shared_ptr<PendingFetch> fetch;
 	{
 		annotated_lock_guard<annotated_mutex> guard(fetch_lock);
+		memory.MarkAwaited();
 		const auto entry = pending_fetches.find(&memory);
 		if (entry != pending_fetches.end()) {
 			AwaitRead(entry->second->turn);
@@ -1113,15 +1113,7 @@ void ExternalFileCache::WaitForLoad(BlockMemory &memory) {
 	if (fetch) {
 		fetch->Run();
 	}
-	auto &scheduler = TaskScheduler::GetScheduler(db);
-	while (!scheduler.HasWorkers() && memory.IsLoading()) {
-		shared_ptr<Task> task;
-		if (!TakeFetchTask(task)) {
-			break;
-		}
-		task->Execute(TaskExecutionMode::PROCESS_ALL);
-	}
-	memory.WaitForLoad();
+	memory.WaitWhileAwaited();
 }
 
 bool ExternalFileCache::DropFetch(BlockMemory &memory) {
@@ -1139,7 +1131,7 @@ bool ExternalFileCache::DropFetch(BlockMemory &memory) {
 		}
 		fetch = entry->second;
 	}
-	// its task is queued still, and finds the fetch taken
+	// a task queued for it finds the fetch taken
 	ForgetFetch(*fetch);
 	ReleaseClaims(fetch->claimed);
 	fetch->Settle();
@@ -1663,14 +1655,10 @@ vector<FilePin> ExternalFileCache::TryPinRange(InputFile &file, idx_t offset, id
 	return result;
 }
 
-bool ExternalFileCache::TakeFetchTask(shared_ptr<Task> &task) {
-	annotated_lock_guard<annotated_mutex> guard(fetch_lock);
-	return fetch_tasks && fetch_tasks->GetTask(task);
-}
-
 void ExternalFileCache::StopFetching() {
 	unique_ptr<TaskExecutor> stopping;
 	{
+		decltype(pending_fetches) given_up;
 		annotated_lock_guard<annotated_mutex> guard(fetch_lock);
 		stopped = true;
 		stopping = std::move(fetch_tasks);
@@ -1680,7 +1668,7 @@ void ExternalFileCache::StopFetching() {
 				fetch.second->turn.dropped = true;
 			}
 		}
-		pending_fetches.clear();
+		given_up.swap(pending_fetches);
 	}
 	if (stopping) {
 		stopping->CancelAndDrain();
@@ -1852,7 +1840,12 @@ void ExternalFileCache::ScheduleFetch(InputFile &file, idx_t first_block, vector
 	if (!fetch_tasks) {
 		fetch_tasks = make_uniq<TaskExecutor>(TaskScheduler::GetScheduler(db), TaskSchedulerType::ASYNC);
 	}
-	// the tasks keep the file open
+	for (idx_t i = 0; i < claimed.size(); i++) {
+		if (claimed[i] && file.blocks->Load(first_block + i) != claimed[i].get()) {
+			ReleaseClaims(std::span(claimed).subspan(i, 1));
+		}
+	}
+	// the fetches keep the file open
 	const auto held = file.shared_from_this();
 	shared_ptr<Logger> logger;
 	shared_ptr<QueryProfiler> profiler;
@@ -1874,6 +1867,9 @@ void ExternalFileCache::ScheduleFetch(InputFile &file, idx_t first_block, vector
 				bytes += file.BlockBytes(piece_first + i);
 			}
 		}
+		if (bytes == 0) {
+			return;
+		}
 		fetches.push_back(make_shared_ptr<PendingFetch>(held, piece_first, std::move(piece_claimed), bytes,
 		                                                awaited && offset == 0, logger, profiler));
 		handed = offset + count;
@@ -1890,9 +1886,12 @@ void ExternalFileCache::ScheduleFetchLocked(shared_ptr<PendingFetch> fetch) {
 	for (auto memory : fetch->claimed) {
 		if (memory) {
 			pending_fetches[memory.get()] = fetch;
+			memory->WakeWaiters();
 		}
 	}
-	fetch_tasks->ScheduleTask(make_uniq<ExternalFileCacheFetchTask>(*fetch_tasks, std::move(fetch)));
+	if (TaskScheduler::GetScheduler(db).HasWorkers()) {
+		fetch_tasks->ScheduleTask(make_uniq<ExternalFileCacheFetchTask>(*fetch_tasks, std::move(fetch)));
+	}
 }
 
 FilePin ExternalFileCache::CreateBlock(InputFile &file, idx_t block) {

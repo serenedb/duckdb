@@ -66,18 +66,31 @@ BlockMemory::BlockMemory(BufferManager &buffer_manager, block_id_t block_id_p, M
       memory_charge(tag, buffer_pool), eviction_queue_idx(DConstants::INVALID_INDEX) {
 }
 
-void BlockMemory::WaitForLoad() {
-	auto current = loading.load(std::memory_order_acquire);
-	if (current == 0) {
+void BlockMemory::MarkAwaited() {
+	auto current = loading.load(std::memory_order_relaxed);
+	while (current == CLAIMED && !loading.compare_exchange_weak(current, AWAITED, std::memory_order_relaxed)) {
+	}
+}
+
+void BlockMemory::WaitWhileAwaited() {
+	if (!IsAwaited()) {
 		return;
 	}
 	TaskScheduler::BlockingScope blocking;
-	while (current == CLAIMED &&
-	       !loading.compare_exchange_weak(current, AWAITED, std::memory_order_relaxed, std::memory_order_acquire)) {
+	loading.wait(AWAITED, std::memory_order_acquire);
+}
+
+void BlockMemory::WaitForLoad() {
+	MarkAwaited();
+	WaitWhileAwaited();
+}
+
+void BlockMemory::WakeWaiters() {
+	if (!IsAwaited()) {
+		return;
 	}
-	if (current != 0) {
-		loading.wait(AWAITED, std::memory_order_acquire);
-	}
+	loading.store(CLAIMED, std::memory_order_relaxed);
+	loading.notify_all();
 }
 
 void BlockMemory::FinishLoad() {

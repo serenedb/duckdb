@@ -16,16 +16,19 @@
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/storage/external_file_cache/external_file_cache.hpp"
 
 namespace duckdb {
 
-CacheValidationInfo ExternalFileCacheUtil::GetValidationInfo(FileHandle &handle) {
+ExternalFileCacheFileInfo ExternalFileCacheUtil::GetFileInfo(FileHandle &handle) {
 	auto stats = handle.Stats();
-	CacheValidationInfo result;
-	result.file_size = NumericCast<idx_t>(stats.file_size);
-	result.last_modified = stats.last_modification_time;
-	result.cache_valid_until = stats.cache_valid_until;
-	result.version_tag = std::move(stats.version_tag);
+	ExternalFileCacheFileInfo result;
+	result.validation.file_size = NumericCast<idx_t>(stats.file_size);
+	result.validation.last_modified = stats.last_modification_time;
+	result.validation.cache_valid_until = stats.cache_valid_until;
+	result.validation.version_tag = std::move(stats.version_tag);
+	result.can_seek = handle.CanSeek();
+	result.on_disk = handle.OnDiskFile();
 	return result;
 }
 

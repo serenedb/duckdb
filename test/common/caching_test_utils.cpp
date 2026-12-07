@@ -174,12 +174,19 @@ bool FaultyFileSystem::ListFilesExtended(Context &context, const string &directo
 	return LocalFileSystem::ListFilesExtended(context, directory, callback, options);
 }
 
-static bool AwaitFlag(const atomic<bool> &flag) {
+bool EventuallyTrue(const std::function<bool()> &condition) {
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-	while (!flag && std::chrono::steady_clock::now() < deadline) {
+	while (!condition()) {
+		if (std::chrono::steady_clock::now() >= deadline) {
+			return false;
+		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
-	return flag;
+	return true;
+}
+
+static bool AwaitFlag(const atomic<bool> &flag) {
+	return EventuallyTrue([&] { return flag.load(); });
 }
 
 void HeldStep::Hold() {

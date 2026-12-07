@@ -15,15 +15,16 @@
 
 namespace duckdb {
 
+struct ExternalFileCacheFileInfo;
 struct OpenFileInfo;
 struct FileHandle;
 class DatabaseInstance;
 class Context;
 
 struct ExternalFileCacheUtil {
-	//! What tells the versions of an open file apart, from one stat of its handle: every way into the cache records
-	//! it, so that a later open of the same version asks the store nothing
-	DUCKDB_API static CacheValidationInfo GetValidationInfo(FileHandle &handle);
+	//! The metadata of an open file, from one stat of its handle: every way into the cache records it, so that a later
+	//! open of the same version asks the store nothing
+	DUCKDB_API static ExternalFileCacheFileInfo GetFileInfo(FileHandle &handle);
 
 	//! Pre-faults the buffer of a read of [handle] before the kernel fills it, when [handle] is a local file
 	DUCKDB_API static void PrefaultLocalRead(const FileHandle &handle, data_ptr_t buffer, idx_t size);

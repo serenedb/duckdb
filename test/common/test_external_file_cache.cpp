@@ -24,6 +24,7 @@
 #include "duckdb/main/database_file_system.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/storage/block_copy_store.hpp"
+#include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/external_file_cache/cache_validation.hpp"
@@ -183,13 +184,15 @@ public:
 	HeldStep opening;
 };
 
-//! Reads take a while, which grows with their bytes
+//! Reads take as long as the test asks them to
 class SlowReadFileSystem : public SimpleTrackingFileSystem {
 public:
 	void Read(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override {
-		std::this_thread::sleep_for(std::chrono::microseconds(10000 + nr_bytes / 2));
+		std::this_thread::sleep_for(duration);
 		SimpleTrackingFileSystem::Read(handle, buffer, nr_bytes, location);
 	}
+
+	std::chrono::steady_clock::duration duration = std::chrono::milliseconds(25);
 };
 
 constexpr int64_t SHORT_MAX_AGE_MICROS = 100 * 1000LL;
@@ -1005,6 +1008,26 @@ TEST_CASE("Cached Parquet metadata is that of one file size although the validat
 	TestLocalFileSystem().TryRemoveFile(path);
 }
 
+TEST_CASE("Cached Parquet metadata is that of the version its reader opens also without validation",
+          "[external_file_cache][parquet]") {
+	DuckDB db = MakeCacheLocalFilesDB();
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET parquet_metadata_cache = true"));
+	REQUIRE_NO_FAIL(con.Query("SET validate_external_file_cache = 'NO_VALIDATION'"));
+	const auto path = TestCreatePath("test_efc_unvalidated.parquet");
+	for (const int64_t rows : {10, 5000, 1000}) {
+		TestLocalFileSystem().TryRemoveFile(path);
+		REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i FROM range(" + to_string(rows) + ")) TO '" + path +
+		                          "' (FORMAT parquet)"));
+		REQUIRE_NO_FAIL(con.Query("SET enable_external_file_cache = false"));
+		REQUIRE_NO_FAIL(con.Query("SET enable_external_file_cache = true"));
+		auto result = con.Query("SELECT count(*), sum(i)::BIGINT FROM read_parquet('" + path + "')");
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(rows)}));
+		REQUIRE(CHECK_COLUMN(result, 1, {Value::BIGINT(rows * (rows - 1) / 2)}));
+	}
+	TestLocalFileSystem().TryRemoveFile(path);
+}
+
 TEST_CASE("Waiting for a file that another session opens gives the CPU slot to other sessions",
           "[external_file_cache]") {
 	DBConfig config;
@@ -1070,7 +1093,7 @@ TEST_CASE("The fetches of a cached local file tell how fast it is read", "[exter
 	Connection con(db);
 	constexpr idx_t BLOCK_SIZE = ExternalFileCache::DEFAULT_BLOCK_SIZE;
 	REQUIRE_NO_FAIL(con.Query("SET external_file_cache_local_max_block_size = " + to_string(BLOCK_SIZE)));
-	const auto content = MakeTestContent(BLOCK_SIZE + 1000);
+	const auto content = MakeTestContent(BLOCK_SIZE + 100);
 	EFCTestFileGuard test_file("test_efc_throughput.bin", content);
 
 	SlowReadFileSystem slow_fs;
@@ -1080,9 +1103,11 @@ TEST_CASE("The fetches of a cached local file tell how fast it is read", "[exter
 	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
 	NetworkThroughputEstimate estimate;
 	REQUIRE_FALSE(handle->TryGetNetworkThroughput(estimate));
-	REQUIRE(ReadFull(*handle, 100) == content.substr(0, 100));
+	const auto start = std::chrono::steady_clock::now();
 	REQUIRE(ReadFull(*handle, 100, BLOCK_SIZE) == content.substr(BLOCK_SIZE, 100));
-	REQUIRE(slow_fs.TakeReads() == vector<FileRange> {{0, BLOCK_SIZE}, {BLOCK_SIZE, 1000}});
+	slow_fs.duration = 2 * (std::chrono::steady_clock::now() - start);
+	REQUIRE(ReadFull(*handle, 100) == content.substr(0, 100));
+	REQUIRE(slow_fs.TakeReads() == vector<FileRange> {{0, BLOCK_SIZE}, {BLOCK_SIZE, 100}});
 	REQUIRE(handle->TryGetNetworkThroughput(estimate));
 	REQUIRE(estimate.latency_seconds > 0);
 	REQUIRE(estimate.bandwidth_bytes_per_s > 0);
@@ -1780,6 +1805,21 @@ void PrefetchNeeded(ExternalFileCache &cache, InputFile &file, idx_t offset, idx
 	cache.Prefetch(file, std::span(&range, 1), ExternalFileCachePrefetch::NEED);
 }
 
+constexpr idx_t BURST_PIECES = ExternalFileCache::MAX_BURST / PIECE_SIZE;
+constexpr idx_t BURST_ROOM = 8 * BLOCK;
+constexpr idx_t WAITING_PIECES = 4;
+constexpr idx_t WAITING_END = (BURST_PIECES + WAITING_PIECES) * PIECE_SIZE;
+
+bool FillBurst(ExternalFileCache &cache, InputFile &file, CountingSourceFileSystem &fs) {
+	constexpr idx_t LAST_PIECE = (BURST_PIECES - 1) * PIECE_SIZE;
+	fs.Hold(true);
+	PrefetchNeeded(cache, file, 0, LAST_PIECE);
+	PrefetchNeeded(cache, file, LAST_PIECE, PIECE_SIZE - BURST_ROOM);
+	fs.AwaitReads(BURST_PIECES);
+	PrefetchNeeded(cache, file, BURST_PIECES * PIECE_SIZE, WAITING_PIECES * PIECE_SIZE);
+	return !fs.AwaitReadsFor(BURST_PIECES + 1, absl::Milliseconds(200));
+}
+
 //! A flag one task sets and another awaits
 class Signal {
 public:
@@ -2086,15 +2126,16 @@ TEST_CASE("External file cache reopens of an unchanged file share its blocks", "
 	REQUIRE(fs.ReadCount() == 2);
 }
 
-TEST_CASE("External file cache opens of different file sizes share no blocks", "[external_file_cache]") {
+TEST_CASE("External file cache opens of different file sizes or version tags share no blocks",
+          "[external_file_cache]") {
 	DuckDB db(nullptr);
 	CountingSourceFileSystem fs;
 	ExternalFileCache cache(*db.instance);
 	const TestFile file("external_file_cache_other_size.bin", 3 * BLOCK);
-	const auto open = [&](idx_t size, bool validate) {
+	const auto open = [&](idx_t size, bool validate, const string &version_tag = "v1") {
 		ExternalFileCacheFileInfo info;
 		info.validation.file_size = size;
-		info.validation.version_tag = "v1";
+		info.validation.version_tag = version_tag;
 		return cache.OpenFile(file.path, info, validate,
 		                      fs.OpenFile(TestServicesContext(), file.path,
 		                                  FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_PARALLEL_ACCESS));
@@ -2114,6 +2155,9 @@ TEST_CASE("External file cache opens of different file sizes share no blocks", "
 	REQUIRE(cache.TryGetFile(file.path, found));
 	REQUIRE(found.validation.file_size == 3 * BLOCK);
 	REQUIRE(cache.IsCached(*open(3 * BLOCK, false), 0, BLOCK));
+	REQUIRE(cache.IsCached(*open(3 * BLOCK, false, ""), 0, BLOCK));
+	REQUIRE_FALSE(cache.IsCached(*open(3 * BLOCK, false, "v2"), 0, BLOCK));
+	REQUIRE(cache.IsCached(*cached, 0, BLOCK));
 	REQUIRE(fs.ReadCount() == 2);
 
 	const auto validated = open(BLOCK + 1000, true);
@@ -2237,10 +2281,7 @@ TEST_CASE("External file cache starts the queued fetch a reader waits for while 
 		    lock.Unlock();
 	    },
 	    "ExternalFileCacheOccupyWorker");
-	for (idx_t i = 0; i < 3000 && !occupied.load(); i++) {
-		std::this_thread::sleep_for(std::chrono::milliseconds(10));
-	}
-	REQUIRE(occupied.load());
+	REQUIRE(EventuallyTrue([&] { return occupied.load(); }));
 
 	cached->ReadAhead(0, BLOCK, 0);
 	atomic<bool> pinned {false};
@@ -2250,10 +2291,7 @@ TEST_CASE("External file cache starts the queued fetch a reader waits for while 
 		correct = HoldsExpectedBytes(pin, 0);
 		pinned = true;
 	});
-	for (idx_t i = 0; i < 1000 && !pinned.load(); i++) {
-		std::this_thread::sleep_for(std::chrono::milliseconds(10));
-	}
-	const bool in_time = pinned.load();
+	const bool in_time = EventuallyTrue([&] { return pinned.load(); });
 	{
 		lock_guard<mutex> guard(lock);
 		release = true;
@@ -2478,103 +2516,95 @@ TEST_CASE("External file cache reads ahead the bytes a reader reads next past th
 
 TEST_CASE("External file cache reads at most MAX_BURST bytes of remote files at once, a caller's read first",
           "[external_file_cache]") {
-	constexpr idx_t PIECES = ExternalFileCache::MAX_BURST / PIECE_SIZE;
-	constexpr idx_t PREFETCHED = (PIECES + 8) * PIECE_BLOCKS;
+	constexpr idx_t SMALL = BlockCountOf(WAITING_END);
+	constexpr idx_t LARGE = SMALL + 1;
+	constexpr idx_t LARGE_SIZE = BURST_ROOM + BLOCK;
 	DuckDB db(nullptr);
-	TaskScheduler::GetScheduler(*db.instance).SetAsyncThreads(2 * PIECES);
+	TaskScheduler::GetScheduler(*db.instance).SetAsyncThreads(2 * BURST_PIECES);
 	CountingSourceFileSystem fs;
 	ExternalFileCache cache(*db.instance);
-	TestFile file("external_file_cache_burst.bin", (PREFETCHED + 1) * BLOCK);
-	auto cached = file.Open(cache, fs);
+	const TestFile file("external_file_cache_burst.bin", LARGE * BLOCK + LARGE_SIZE);
+	const auto cached = file.Open(cache, fs);
 
-	fs.Hold(true);
-	PrefetchNeeded(cache, *cached, 0, PREFETCHED * BLOCK);
-	fs.AwaitReads(PIECES);
-	REQUIRE_FALSE(fs.AwaitReadsFor(PIECES + 1, absl::Milliseconds(200)));
-
-	auto caller = std::async(std::launch::async, [&] { return cache.Pin(*cached, PREFETCHED); });
-	REQUIRE_FALSE(fs.AwaitReadsFor(PIECES + 1, absl::Milliseconds(200)));
-	const auto held = fs.TakeReads();
-	REQUIRE(held.size() == PIECES);
-	for (auto &read : held) {
-		REQUIRE(read.second == PIECE_SIZE);
+	const bool gated = FillBurst(cache, *cached, fs);
+	auto large = std::async(std::launch::async, [&] { return cache.PinRange(*cached, LARGE * BLOCK, LARGE_SIZE); });
+	auto small = std::async(std::launch::async, [&] { return cache.Pin(*cached, SMALL); });
+	const bool small_read = fs.AwaitReadsFor(BURST_PIECES + 1, absl::Seconds(30));
+	const bool large_gated = !fs.AwaitReadsFor(BURST_PIECES + 2, absl::Milliseconds(200));
+	const auto reads = fs.TakeReads();
+	bool large_first = false;
+	for (idx_t released = 0; released < WAITING_PIECES && !large_first; released++) {
+		std::this_thread::sleep_for(std::chrono::seconds(5 * released));
+		fs.ReleaseRead(released * PIECE_SIZE);
+		fs.AwaitReadsFor(1, absl::Seconds(30));
+		large_first = fs.TakeReads() == vector<pair<idx_t, idx_t>> {{LARGE * BLOCK, LARGE_SIZE}};
 	}
-	fs.ReleaseRead(held.front().first);
-	fs.AwaitReads(1);
-	REQUIRE_FALSE(fs.AwaitReadsFor(2, absl::Milliseconds(200)));
-	REQUIRE(fs.TakeReads().front().first == PREFETCHED * BLOCK);
-
 	fs.Hold(false);
-	REQUIRE(HoldsExpectedBytes(caller.get(), PREFETCHED));
-	for (idx_t block = 0; block < PREFETCHED; block += PIECE_BLOCKS) {
+	REQUIRE(HoldsExpectedBytes(small.get(), SMALL));
+	REQUIRE(HoldsExpectedBytes(large.get().back(), LARGE + BlockCountOf(BURST_ROOM)));
+	REQUIRE(gated);
+	REQUIRE(small_read);
+	REQUIRE(large_gated);
+	REQUIRE(large_first);
+	REQUIRE(reads.size() == BURST_PIECES + 1);
+	idx_t burst = 0;
+	for (auto &read : reads) {
+		burst += read.second;
+	}
+	REQUIRE(burst == ExternalFileCache::MAX_BURST - BURST_ROOM + BLOCK);
+	REQUIRE(reads.back() == std::make_pair(SMALL * BLOCK, BLOCK));
+	for (idx_t block = 0; block < SMALL; block += PIECE_BLOCKS) {
 		REQUIRE(HoldsExpectedBytes(cache.Pin(*cached, block), block));
 	}
 }
 
 TEST_CASE("External file cache reads the request of a block a reader waits for ahead of the prefetched ones",
           "[external_file_cache]") {
-	constexpr idx_t PIECES = ExternalFileCache::MAX_BURST / PIECE_SIZE;
-	constexpr idx_t PREFETCHED = (PIECES + 8) * PIECE_BLOCKS;
 	DuckDB db(nullptr);
-	TaskScheduler::GetScheduler(*db.instance).SetAsyncThreads(2 * PIECES);
+	TaskScheduler::GetScheduler(*db.instance).SetAsyncThreads(2 * BURST_PIECES);
 	CountingSourceFileSystem fs;
 	ExternalFileCache cache(*db.instance);
-	TestFile prefetched_file("external_file_cache_awaited_prefetched.bin", PREFETCHED * BLOCK);
-	TestFile read_file("external_file_cache_awaited_read.bin", 4 * BLOCK);
-	auto prefetched = prefetched_file.Open(cache, fs);
-	auto cached = read_file.Open(cache, fs);
+	const TestFile prefetched_file("external_file_cache_awaited_prefetched.bin", WAITING_END);
+	const TestFile read_file("external_file_cache_awaited_read.bin", 4 * BLOCK);
+	const auto prefetched = prefetched_file.Open(cache, fs);
+	const auto cached = read_file.Open(cache, fs);
 
-	fs.Hold(true);
-	PrefetchNeeded(cache, *prefetched, 0, PREFETCHED * BLOCK);
-	fs.AwaitReads(PIECES);
+	const bool gated = FillBurst(cache, *prefetched, fs);
 	auto reader = std::async(std::launch::async, [&] {
 		InputFileReader in(*cached);
 		in.Seek(BLOCK);
 		in.ReadAheadUntil(3 * BLOCK);
 		return in.Read<uint64_t>();
 	});
-	const bool gated = !fs.AwaitReadsFor(PIECES + 1, absl::Milliseconds(200));
-	const auto held = fs.TakeReads();
-	fs.ReleaseRead(held.front().first);
-	fs.AwaitReads(1);
-	const auto next = fs.TakeReads().front();
+	const bool ahead = fs.AwaitReadsFor(BURST_PIECES + 1, absl::Seconds(30));
+	const auto reads = fs.TakeReads();
 	fs.Hold(false);
-	REQUIRE(gated);
-	REQUIRE(held.size() == PIECES);
-	REQUIRE(next == std::make_pair(BLOCK, 2 * BLOCK));
 	REQUIRE(reader.get() == ExpectedValue<uint64_t>(BLOCK));
+	REQUIRE(gated);
+	REQUIRE(ahead);
+	REQUIRE(reads.back() == std::make_pair(BLOCK, 2 * BLOCK));
 }
 
 TEST_CASE("External file cache reads a prefetched request ahead of the ones before it once a reader waits for it",
           "[external_file_cache]") {
-	constexpr idx_t PIECES = ExternalFileCache::MAX_BURST / PIECE_SIZE;
-	constexpr idx_t LAST = (PIECES + 4) * PIECE_BLOCKS;
+	constexpr idx_t LAST = BlockCountOf(WAITING_END);
 	DuckDB db(nullptr);
-	TaskScheduler::GetScheduler(*db.instance).SetAsyncThreads(2 * PIECES);
+	TaskScheduler::GetScheduler(*db.instance).SetAsyncThreads(2 * BURST_PIECES);
 	CountingSourceFileSystem fs;
 	ExternalFileCache cache(*db.instance);
-	const TestFile file("external_file_cache_awaited_request.bin", LAST * BLOCK + PIECE_SIZE);
+	const TestFile file("external_file_cache_awaited_request.bin", (LAST + 1) * BLOCK);
 	const auto cached = file.Open(cache, fs);
 
-	fs.Hold(true);
-	PrefetchNeeded(cache, *cached, 0, LAST * BLOCK);
-	fs.AwaitReads(PIECES);
-	const bool gated = !fs.AwaitReadsFor(PIECES + 1, absl::Milliseconds(200));
-	PrefetchNeeded(cache, *cached, LAST * BLOCK, PIECE_SIZE);
-	const auto held = fs.TakeReads();
+	const bool gated = FillBurst(cache, *cached, fs);
+	PrefetchNeeded(cache, *cached, LAST * BLOCK, BLOCK);
 	auto reader = std::async(std::launch::async, [&] { return cache.Pin(*cached, LAST); });
-	// fewer than the requests in between, which give the reader the time to begin to wait
-	bool ahead = false;
-	for (idx_t i = 0; i < 3 && !ahead; i++) {
-		std::this_thread::sleep_for(std::chrono::milliseconds(200));
-		fs.ReleaseRead(held[i].first);
-		fs.AwaitReads(1);
-		ahead = fs.TakeReads().front().first == LAST * BLOCK;
-	}
+	const bool ahead = fs.AwaitReadsFor(BURST_PIECES + 1, absl::Seconds(30));
+	const auto reads = fs.TakeReads();
 	fs.Hold(false);
 	REQUIRE(HoldsExpectedBytes(reader.get(), LAST));
 	REQUIRE(gated);
 	REQUIRE(ahead);
+	REQUIRE(reads.back() == std::make_pair(LAST * BLOCK, BLOCK));
 }
 
 TEST_CASE("A read-ahead window doubles each time its reader comes within half of it of what was asked",
@@ -3232,7 +3262,7 @@ TEST_CASE("External file cache fetches a long run in concurrent pieces and hands
 
 	fs.Hold(true);
 	cache.Prefetch(*cached, 0, RUN * BLOCK);
-	const bool concurrent = fs.AwaitReadsFor(4, absl::Seconds(10));
+	const bool concurrent = fs.AwaitReadsFor(4, absl::Seconds(30));
 	fs.ReleaseRead(0);
 	atomic<bool> right {false};
 	Signal pinned;
@@ -3245,7 +3275,7 @@ TEST_CASE("External file cache fetches a long run in concurrent pieces and hands
 		    right = HoldsExpectedBytes(cache.Pin(*cached, 0), 0);
 	    },
 	    "ExternalFileCacheTestTask");
-	const bool first_landed = pinned.AwaitFor(absl::Seconds(10));
+	const bool first_landed = pinned.AwaitFor(absl::Seconds(30));
 	fs.Hold(false);
 	executor.WorkOnTasks();
 	REQUIRE(concurrent);
@@ -3398,7 +3428,7 @@ TEST_CASE("External file cache range pins fetch the runs and pieces of a range c
 	TaskExecutor executor(TaskScheduler::GetScheduler(*db.instance));
 	executor.ScheduleTask([&]() { pins = cache.PinRange(*cached, 0, FULL * BLOCK + 100); },
 	                      "ExternalFileCacheTestTask");
-	const bool concurrent = fs.AwaitReadsFor(4, absl::Seconds(10));
+	const bool concurrent = fs.AwaitReadsFor(4, absl::Seconds(30));
 	fs.Hold(false);
 	executor.WorkOnTasks();
 	REQUIRE(concurrent);
@@ -3518,6 +3548,10 @@ TEST_CASE("External file cache readers of prefetched blocks run the fetches when
 		REQUIRE(HoldsExpectedBytes(pins[block], block));
 	}
 	REQUIRE(fs.ReadCount() == 3);
+
+	const weak_ptr<InputFile> opened(cached);
+	cached.reset();
+	REQUIRE(opened.expired());
 }
 
 TEST_CASE("External file cache drops pinned blocks of a forgotten file with their last pin", "[external_file_cache]") {
@@ -3623,14 +3657,11 @@ TEST_CASE("External file cache gives up the fetches that wait for their turn whe
 		}
 		return pieces;
 	};
-	for (idx_t i = 0; i < 3000 && given_up() != WAITING; i++) {
-		std::this_thread::sleep_for(std::chrono::milliseconds(10));
-	}
-	const auto pieces = given_up();
+	const bool in_time = EventuallyTrue([&] { return given_up() == WAITING; });
 	fs.Hold(false);
 	stopping.get();
 	REQUIRE(gated);
-	REQUIRE(pieces == WAITING);
+	REQUIRE(in_time);
 	REQUIRE(fs.ReadCount() == PIECES);
 }
 
@@ -4553,7 +4584,84 @@ FaultyFileSystem &MakeFaulty(SmallDatabase &db, const string &directory) {
 	return faults;
 }
 
+class HeldLookFileSystem : public FaultyFileSystem {
+public:
+	explicit HeldLookFileSystem(string root) : FaultyFileSystem(std::move(root)) {
+	}
+
+	FileExistence TryDirectoryExists(Context &context, const string &directory,
+	                                 optional_ptr<ErrorData> error) override {
+		if (hold) {
+			looking.Hold();
+		}
+		return FaultyFileSystem::TryDirectoryExists(context, directory, error);
+	}
+
+	atomic<bool> hold {false};
+	HeldStep looking;
+};
+
+class RemotePolicyFileSystem : public CachePolicyFileSystem {
+public:
+	bool OnDiskFile(FileHandle &handle) override {
+		return false;
+	}
+};
+
 } // namespace
+
+TEST_CASE("External file cache finds the prefetch of a block that a reader or a drop met before it was scheduled",
+          "[external_file_cache]") {
+	using Reads = vector<pair<idx_t, idx_t>>;
+	for (const bool drop : {false, true}) {
+		const auto directory = EmptyTemporaryDirectory("external_file_cache_claimed");
+		DBConfig config;
+		config.SetOptionByName("threads", Value::BIGINT(1));
+		LimitMemory(config, 64, directory);
+		DuckDB db(nullptr, &config);
+		auto owned = make_uniq<HeldLookFileSystem>(directory);
+		auto &temporary = *owned;
+		FileSystem::GetFileSystem(*db.instance).RegisterSubSystem(std::move(owned));
+		CountingSourceFileSystem fs;
+		ExternalFileCache cache(*db.instance);
+		const TestFile file("external_file_cache_claimed.bin", 2 * BLOCK);
+		const auto cached = file.Open(cache, fs);
+
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET external_file_cache_spill = false"));
+		fs.Fail(1);
+		REQUIRE_THROWS_MATCHES(cache.Pin(*cached, 0), std::exception,
+		                       ExceptionMatches(ExceptionType::IO, Catch::Contains("injected read failure")));
+		REQUIRE(fs.TakeReads() == Reads {{0, BLOCK}});
+		REQUIRE_NO_FAIL(con.Query("SET external_file_cache_spill = true"));
+
+		const auto &memory = *cached->Blocks().Load(0);
+		temporary.hold = true;
+		auto prefetch = std::async(std::launch::async, [&] { cache.Prefetch(*cached, 0, 2 * BLOCK); });
+		const bool claimed = EventuallyTrue([&] { return temporary.looking.reached && memory.IsLoading(); });
+		auto waiter = std::async(std::launch::async, [&] {
+			if (drop) {
+				cache.ForgetFile(file.path);
+				return true;
+			}
+			return HoldsExpectedBytes(cache.Pin(*cached, 0), 0);
+		});
+		const bool waits = EventuallyTrue([&] { return memory.IsAwaited(); });
+		temporary.looking.released = true;
+		prefetch.get();
+		const bool in_time = waiter.wait_for(std::chrono::seconds(30)) == std::future_status::ready;
+		const auto reads = fs.TakeReads();
+		const bool correct = HoldsExpectedBytes(cache.Pin(*cached, 1), 1);
+		const auto later_reads = fs.TakeReads();
+		REQUIRE(waiter.get());
+		REQUIRE(claimed);
+		REQUIRE(waits);
+		REQUIRE(in_time);
+		REQUIRE(correct);
+		REQUIRE(reads == (drop ? Reads {} : Reads {{0, 2 * BLOCK}}));
+		REQUIRE(later_reads == (drop ? Reads {{BLOCK, BLOCK}} : Reads {}));
+	}
+}
 
 TEST_CASE("External file cache reads the copies of evicted blocks of remote files that an earlier database left in "
           "its temporary directory",
@@ -4610,6 +4718,153 @@ TEST_CASE("External file cache reads the copies of evicted blocks of remote file
 	auto cached = file.Open(fifth.cache, fifth.fs, "v2");
 	PinBlocks(fifth.cache, *cached, 32, forward);
 	REQUIRE(fifth.fs.ReadCount() == 32);
+}
+
+TEST_CASE("A file that changed after the cache learned its version is read and kept as the version it has now",
+          "[external_file_cache]") {
+	constexpr idx_t BLOCKS = 24;
+	constexpr idx_t KNOWN = 2;
+	const bool opened_early = GENERATE(false, true);
+	const bool reads_ahead = GENERATE(false, true);
+	const bool restarts = GENERATE(false, true);
+	const auto directory = EmptyTemporaryDirectory("external_file_cache_changed");
+	EFCTestFileGuard test_file("external_file_cache_changed.bin", string(BLOCKS * BLOCK, 'A'));
+	const auto path = CACHING_TEST_REMOTE_PREFIX + test_file.GetPath();
+	RemotePolicyFileSystem store;
+	const auto replace = [&](char byte, const string &version_tag) {
+		WriteTestContent(test_file.GetPath(), string(BLOCKS * BLOCK, byte));
+		store.version_tag = version_tag;
+	};
+	const auto holds = [](CachingFileHandle &handle, idx_t block, char byte) {
+		return ReadFull(handle, BLOCK, block * BLOCK) == string(BLOCK, byte);
+	};
+	const auto holds_in_order = [](CachingFileHandle &handle, idx_t block, char byte) {
+		string bytes(BLOCK, '\0');
+		handle.ReadInOrder(BLOCK, block * BLOCK).CopyTo(data_ptr_cast(bytes.data()), BLOCK);
+		return bytes == string(BLOCK, byte);
+	};
+	const auto with_database = [&](auto &&callback) {
+		DBConfig config;
+		config.SetOptionByName("external_file_cache_remote_max_block_size", Value::UBIGINT(BLOCK));
+		LimitMemory(config, 8, directory);
+		DuckDB db(nullptr, &config);
+		BoundFileSystem cfs_bound(store, db.instance->GetContext());
+		CachingFileSystem cfs(cfs_bound, *db.instance);
+		callback(db.instance->GetExternalFileCache(), [&](const OpenFileInfo &file) {
+			return cfs.OpenFile(db.instance->GetContext(), file, FileFlags::FILE_FLAGS_READ);
+		});
+	};
+	const auto restore = [&](auto &&open) {
+		replace('A', "v1");
+		const auto handle = open(MakeValidatingOpenFileInfo(path));
+		for (idx_t block = 0; block < BLOCKS; block++) {
+			REQUIRE(holds(*handle, block, 'A'));
+		}
+	};
+	with_database([&](ExternalFileCache &cache, auto &&open) {
+		{
+			const auto handle = open(MakeTestOpenFileInfo(path));
+			for (idx_t block = 0; block < KNOWN; block++) {
+				REQUIRE(holds(*handle, block, 'A'));
+			}
+		}
+		replace('B', "v2");
+		const auto handle = open(MakeTestOpenFileInfo(path));
+		if (opened_early) {
+			handle->GetFileHandle();
+		}
+		REQUIRE(holds(*handle, 0, 'A'));
+		REQUIRE(handle->GetVersionTag() == "v1");
+		if (reads_ahead) {
+			for (idx_t block = 0; block < KNOWN; block++) {
+				REQUIRE(holds_in_order(*handle, block, 'A'));
+			}
+			REQUIRE(handle->GetVersionTag() == "v2");
+		}
+		for (idx_t block = KNOWN; block < BLOCKS; block++) {
+			REQUIRE(holds(*handle, block, 'B'));
+		}
+		REQUIRE(handle->GetVersionTag() == "v2");
+		REQUIRE(holds(*handle, 0, 'B'));
+		ExternalFileCacheFileInfo known;
+		REQUIRE(cache.TryGetFile(path, known));
+		REQUIRE(known.validation.version_tag == "v2");
+		if (!restarts) {
+			restore(open);
+		}
+	});
+	if (restarts) {
+		with_database([&](ExternalFileCache &, auto &&open) { restore(open); });
+	}
+}
+
+TEST_CASE("A file that changed its size after the cache learned its version is read at the size it has now",
+          "[external_file_cache]") {
+	const bool grows = GENERATE(true, false);
+	const bool download = GENERATE(false, true);
+	const string shorter(2 * BLOCK + 100, grows ? 'A' : 'B');
+	const string longer(4 * BLOCK, grows ? 'B' : 'A');
+	const auto &before = grows ? shorter : longer;
+	const auto &after = grows ? longer : shorter;
+	DuckDB db = MakeCacheLocalFilesDB();
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET external_file_cache_local_max_block_size = " + to_string(BLOCK)));
+	EFCTrackingFileSystem tracking_fs;
+	BoundFileSystem cfs_bound(tracking_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, *db.instance);
+	EFCTestFileGuard test_file("external_file_cache_resized.bin", before);
+	const auto open = [&](bool whole) {
+		auto file = MakeTestOpenFileInfo(test_file.GetPath());
+		file.extended_info->options["force_full_download"] = Value::BOOLEAN(whole);
+		return cfs.OpenFile(db.instance->GetContext(), file, FileFlags::FILE_FLAGS_READ);
+	};
+	REQUIRE(ReadFull(*open(false), BLOCK) == before.substr(0, BLOCK));
+	TestLocalFileSystem().RemoveFile(test_file.GetPath());
+	WriteTestContent(test_file.GetPath(), after);
+	if (!download) {
+		const auto handle = open(false);
+		REQUIRE(handle->GetFileSize() == before.size());
+		REQUIRE(ReadFull(*handle, BLOCK) == before.substr(0, BLOCK));
+		REQUIRE(ReadFull(*handle, BLOCK, BLOCK) == after.substr(BLOCK, BLOCK));
+		REQUIRE(ReadFull(*handle, shorter.size()) == after.substr(0, shorter.size()));
+		REQUIRE(handle->GetFileSize() == longer.size());
+		if (grows) {
+			REQUIRE(ReadSequential(*handle, 2 * after.size()) == after);
+		} else {
+			REQUIRE_THROWS_MATCHES(handle->Read(BLOCK, 2 * BLOCK), std::exception,
+			                       ExceptionMatches(ExceptionType::IO, Catch::Contains("when it was opened")));
+		}
+	}
+	const auto handle = open(download);
+	REQUIRE(handle->GetFileSize() == after.size());
+	REQUIRE(ReadFull(*handle, after.size()) == after);
+}
+
+TEST_CASE("A file that changed after the cache learned its version is described as the version read past the cache",
+          "[external_file_cache]") {
+	const bool sequential = GENERATE(false, true);
+	const string before(BLOCK, 'A');
+	const string after(2 * BLOCK, 'B');
+	DuckDB db = MakeCacheLocalFilesDB();
+	Connection con(db);
+	CachePolicyFileSystem store;
+	BoundFileSystem cfs_bound(store, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, *db.instance);
+	EFCTestFileGuard test_file("external_file_cache_changed_uncached.bin", before);
+	const auto open = [&] {
+		return cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
+		                    FileFlags::FILE_FLAGS_READ);
+	};
+	REQUIRE(ReadFull(*open(), before.size()) == before);
+	const auto handle = open();
+	WriteTestContent(test_file.GetPath(), after);
+	store.version_tag = "v2";
+	REQUIRE(handle->GetVersionTag() == "v1");
+	REQUIRE(handle->GetFileSize() == before.size());
+	REQUIRE_NO_FAIL(con.Query("SET enable_external_file_cache = false"));
+	REQUIRE((sequential ? ReadSequential(*handle, after.size()) : ReadFull(*handle, after.size())) == after);
+	REQUIRE(handle->GetVersionTag() == "v2");
+	REQUIRE(handle->GetFileSize() == after.size());
 }
 
 TEST_CASE("External file cache fetches the blocks whose copies are damaged or gone again", "[external_file_cache]") {

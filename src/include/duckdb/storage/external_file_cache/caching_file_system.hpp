@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/enums/cache_validation_mode.hpp"
 #include "duckdb/common/file_open_flags.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -63,6 +64,7 @@ public:
 	DUCKDB_API idx_t GetFileSize();
 	DUCKDB_API timestamp_t GetLastModifiedTime();
 	DUCKDB_API string GetVersionTag();
+	DUCKDB_API CacheValidationInfo GetValidationInfo() const;
 	DUCKDB_API bool Validate() const;
 	DUCKDB_API bool CanSeek();
 	DUCKDB_API bool IsRemoteFile() const;
@@ -93,6 +95,12 @@ private:
 	bool CacheAllowed() const;
 	//! The external file cache's view of the file, registered on first use; null when reads must not use the cache
 	shared_ptr<InputFile> GetInputFile();
+	shared_ptr<FileHandle> GetSource();
+	bool OpenSource(InputFile &file);
+	void SetOpenedInfo(ExternalFileCacheFileInfo opened) DUCKDB_REQUIRES(file_handle_mutex);
+	const ExternalFileCacheFileInfo &Info() const {
+		return *info.load(std::memory_order_acquire);
+	}
 	//! Read without caching, splitting large reads of cacheable files into parallel reads of at most a piece.
 	FileBufferHandleGroup ReadUncached(idx_t nr_bytes, idx_t location);
 	//! Read into [buffer] without caching, and record the time and the freshness deadline of the response
@@ -117,13 +125,17 @@ private:
 	//! Cache validation mode for this file
 	CacheValidationMode validate;
 
-	//! The metadata of the file: from the cache when it knew the file at the open, otherwise from opening it
-	ExternalFileCacheFileInfo info;
+	ExternalFileCacheFileInfo known_info;
+	//! The metadata of the file: from the cache when it knew the file at the open, until a read needs the file itself,
+	//! otherwise from opening it
+	atomic<const ExternalFileCacheFileInfo *> info {&known_info};
+	idx_t size_at_open = 0;
 	//! Held while the file opens, so that readers of cached bytes do not wait for it
 	mutex open_mutex;
 	annotated_mutex file_handle_mutex;
 	//! File handle for the internal filesystem.
 	shared_ptr<FileHandle> file_handle DUCKDB_GUARDED_BY(file_handle_mutex);
+	optional<ExternalFileCacheFileInfo> opened_info DUCKDB_GUARDED_BY(file_handle_mutex);
 	//! The freshness deadline of the metadata, which the responses to this handle's reads tighten
 	optional<timestamp_t> cache_valid_until DUCKDB_GUARDED_BY(file_handle_mutex);
 	shared_ptr<InputFile> cached_file DUCKDB_GUARDED_BY(file_handle_mutex);

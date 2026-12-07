@@ -18,8 +18,8 @@
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/typedefs.hpp"
-#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/unique_ptr.hpp"
+#include "duckdb/storage/external_file_cache/cache_validation.hpp"
 
 namespace duckdb {
 struct CachingFileHandle;
@@ -81,9 +81,7 @@ public:
 
 private:
 	//! The version of the file the metadata belongs to: another size is another one, whatever the validators say
-	idx_t file_size;
-	timestamp_t last_modified;
-	string version_tag;
+	CacheValidationInfo version;
 };
 
 } // namespace duckdb

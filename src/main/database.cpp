@@ -536,10 +536,7 @@ shared_ptr<InputFile> DatabaseFileSystem::OpenBlockFile(const string &path) {
 		return cache.OpenFile(path, known, false, OpenFile(file, flags));
 	}
 	shared_ptr<FileHandle> handle = OpenFile(path, flags);
-	ExternalFileCacheFileInfo info;
-	info.validation = ExternalFileCacheUtil::GetValidationInfo(*handle);
-	info.can_seek = handle->CanSeek();
-	info.on_disk = handle->OnDiskFile();
+	const auto info = ExternalFileCacheUtil::GetFileInfo(*handle);
 	return cache.OpenFile(path, info, false, std::move(handle));
 }
 

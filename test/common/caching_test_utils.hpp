@@ -105,6 +105,8 @@ private:
 //! file cache tests can exercise the cache machinery on local temp files.
 DuckDB MakeCacheLocalFilesDB();
 
+bool EventuallyTrue(const std::function<bool()> &condition);
+
 //! A step in which a thread stays, without a CPU slot, until the test releases it
 struct HeldStep {
 	void Hold();
