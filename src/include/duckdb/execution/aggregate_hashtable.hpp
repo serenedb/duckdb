@@ -44,7 +44,11 @@ public:
 //! Scratch shared by mutable append probes and task-local read-only lookups.
 struct AggregateHTProbeState {
 public:
+	static constexpr idx_t BUFFER_SIZE =
+	    4 * ScratchCursor::Size(sizeof(uint64_t)) + 2 * ScratchCursor::Size(sizeof(sel_t));
+
 	AggregateHTProbeState();
+	explicit AggregateHTProbeState(ScratchCursor &cursor);
 
 	Vector hashes;
 	Vector ht_offsets;
@@ -195,6 +199,7 @@ private:
 
 	struct AggregateDictionaryState {
 		AggregateDictionaryState();
+		void InitializeBuffers();
 
 		//! The current dictionary vector id (if any)
 		string dictionary_id;
@@ -258,12 +263,18 @@ private:
 	//! Owning arena allocators that this HT has data from
 	vector<shared_ptr<ArenaAllocator>> stored_allocators;
 
+	unsafe_unique_array<data_t> state_buffer;
 	//! Append state
 	struct AggregateHTAppendState : public AggregateHTProbeState {
-		explicit AggregateHTAppendState(ArenaAllocator &allocator);
+		static constexpr idx_t BUFFER_SIZE = AggregateHTProbeState::BUFFER_SIZE +
+		                                     2 * ScratchCursor::Size(sizeof(sel_t)) +
+		                                     PartitionedTupleDataAppendState::BUFFER_SIZE;
+
+		AggregateHTAppendState(ArenaAllocator &allocator, ScratchCursor cursor);
 
 		PartitionedTupleDataAppendState partitioned_append_state;
-		PartitionedTupleDataAppendState unpartitioned_append_state;
+		unsafe_unique_array<data_t> unpartitioned_buffer;
+		unique_ptr<PartitionedTupleDataAppendState> unpartitioned_append_state;
 
 		SelectionVector new_groups;
 		optional_ptr<DataChunk> created_from;
@@ -271,7 +282,7 @@ private:
 		AggregateDictionaryState dict_state;
 
 		bool run_repeats[STANDARD_VECTOR_SIZE];
-		SelectionVector run_starts {STANDARD_VECTOR_SIZE};
+		SelectionVector run_starts;
 		sel_t row_runs[STANDARD_VECTOR_SIZE];
 		DataChunk run_groups;
 
