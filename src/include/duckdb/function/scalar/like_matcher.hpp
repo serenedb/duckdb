@@ -11,7 +11,6 @@
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/function/function.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
-#include "re2/literal_finder.h"
 #include "re2/segment_plan.h"
 
 namespace duckdb {
@@ -23,8 +22,7 @@ struct LikeSegment {
 	template <bool IGNORE_CASE>
 	bool At(const_data_ptr_t str) const {
 		if constexpr (IGNORE_CASE) {
-			return duckdb_re2::LiteralFinder::EqualIgnoreCase(const_char_ptr_cast(str), pattern.c_str(),
-			                                                  pattern.size());
+			return NeedleFinder::EqualIgnoreCase(const_char_ptr_cast(str), pattern.c_str(), pattern.size());
 		}
 		return memcmp(str, pattern.c_str(), pattern.size()) == 0;
 	}
@@ -32,15 +30,13 @@ struct LikeSegment {
 	template <bool IGNORE_CASE>
 	idx_t Find(const_data_ptr_t str, idx_t str_len) const {
 		if constexpr (IGNORE_CASE) {
-			auto begin = const_char_ptr_cast(str);
-			auto found = finder.FindIgnoreCase(pattern, begin, begin + str_len);
-			return found ? UnsafeNumericCast<idx_t>(found - begin) : DConstants::INVALID_INDEX;
+			return FindStrInStrIgnoreCase(str, str_len, const_uchar_ptr_cast(pattern.c_str()), pattern.size(), finder);
 		}
 		return FindStrInStr(str, str_len, const_uchar_ptr_cast(pattern.c_str()), pattern.size(), finder);
 	}
 
 	string pattern;
-	duckdb_re2::LiteralFinder finder;
+	NeedleFinder finder;
 };
 
 struct LikeMatcher : public FunctionData {

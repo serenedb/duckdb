@@ -781,8 +781,7 @@ public:
 	//! the way get_partition_stats numbered them when the query was planned
 	static bool PinsPartitions(const MultiFileBindData &bind_data) {
 		auto &order = bind_data.scan_order;
-		return bind_data.partitions_to_scan ||
-		       (order && (order->row_group_offset != 0 || order->leading_null_group_offset != 0));
+		return bind_data.partitions_to_scan || (order && !order->skipped_partitions.empty());
 	}
 
 	static bool PlansSample(const MultiFileGlobalState &gstate) {
@@ -950,13 +949,15 @@ public:
 		                              ? OrderColumnOf(bind_data, gstate, reader_data)
 		                              : optional_idx();
 		for (auto &partition : result.partitions) {
+			const idx_t row_start = partition.row_start.IsValid() ? partition.row_start.GetIndex() : 0;
 			if (order_column.IsValid() && partition.partition_row_group) {
 				auto storage_index = bind_data.scan_order->column_idx;
 				storage_index.SetIndex(order_column.GetIndex());
 				result.statistics.push_back({partition.partition_row_group->GetColumnStatistics(storage_index),
-				                             partition.partition_row_group->MinMaxIsExact(storage_index)});
+				                             partition.partition_row_group->MinMaxIsExact(storage_index), row_start});
 			} else {
 				result.statistics.emplace_back();
+				result.statistics.back().row_start = row_start;
 			}
 			partition.partition_row_group.reset();
 		}

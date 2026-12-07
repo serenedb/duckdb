@@ -143,17 +143,6 @@ public:
 
 private:
 	Allocator &allocator;
-	shared_ptr<ArenaAllocator> arena;
-};
-
-class ResultArena {
-public:
-	DUCKDB_API explicit ResultArena(Allocator &allocator);
-
-	DUCKDB_API ArenaAllocator &Next(Vector &result);
-
-private:
-	Allocator &allocator;
 	buffer_ptr<ArenaAllocator> arena;
 };
 

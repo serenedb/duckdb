@@ -1,0 +1,27 @@
+# name: test/sql/copy/parquet/parquet_offset_pruning.test
+# description: OFFSET pruning over a Parquet file skips exactly the row groups the offset passes
+# group: [parquet]
+
+require parquet
+
+statement ok
+COPY (SELECT i FROM range(300000) t(i)) TO '{TEST_DIR}/offset_pruning.parquet' (FORMAT parquet, ROW_GROUP_SIZE 100000)
+
+query II
+EXPLAIN SELECT i FROM read_parquet('{TEST_DIR}/offset_pruning.parquet') ORDER BY i LIMIT 3 OFFSET 150000
+----
+physical_plan	<!REGEX>:.*Offset: 50000.*
+
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/offset_pruning.parquet') ORDER BY i LIMIT 3 OFFSET 150000
+----
+150000
+150001
+150002
+
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/offset_pruning.parquet') ORDER BY i DESC LIMIT 3 OFFSET 150000
+----
+149999
+149998
+149997
