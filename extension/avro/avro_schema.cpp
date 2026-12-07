@@ -193,10 +193,8 @@ AvroType SchemaParser::Primitive(std::string_view type, const JSONNode *object) 
 			return Temporal(AvroKind::LONG, instant, AvroTimeUnit::MICROS);
 		}
 		if (logical == "timestamp-nanos") {
-			if (utc) {
-				throw NotImplementedException("Avro timestamp-nanos with adjust_to_utc not supported");
-			}
-			return Temporal(AvroKind::LONG, LogicalType::TIMESTAMP_NS, AvroTimeUnit::NANOS);
+			return Temporal(AvroKind::LONG, utc ? LogicalType::TIMESTAMP_TZ_NS : LogicalType::TIMESTAMP_NS,
+			                AvroTimeUnit::NANOS);
 		}
 		if (logical == "local-timestamp-millis") {
 			return Temporal(AvroKind::LONG, LogicalType::TIMESTAMP, AvroTimeUnit::MILLIS);
