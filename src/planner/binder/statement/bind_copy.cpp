@@ -1006,6 +1006,31 @@ const CopyFunction &Binder::BindCopyInfo(CopyInfo &info) {
 	return function;
 }
 
+static vector<Identifier> CopyToColumns(Binder &binder, const CopyInfo &info) {
+	if (!info.select_list.empty()) {
+		return info.select_list;
+	}
+	vector<Identifier> result;
+	auto entry = binder.EntryRetriever().GetEntry(AclMode::NoRights,
+	                                              EntryLookupInfo(CatalogType::TABLE_ENTRY, info.GetQualifiedName()),
+	                                              OnEntryNotFound::RETURN_NULL);
+	if (!entry || entry->type != CatalogType::TABLE_ENTRY) {
+		return result;
+	}
+	bool has_generated = false;
+	for (auto &column : entry->Cast<TableCatalogEntry>().GetColumns().Logical()) {
+		if (column.Generated()) {
+			has_generated = true;
+		} else {
+			result.push_back(column.Name());
+		}
+	}
+	if (!has_generated) {
+		result.clear();
+	}
+	return result;
+}
+
 BoundStatement Binder::Bind(CopyStatement &stmt, CopyToType copy_to_type) {
 	BindCopyFormat(*stmt.info);
 	const BinderAccessScope access_scope(context, *this);
@@ -1024,8 +1049,9 @@ BoundStatement Binder::Bind(CopyStatement &stmt, CopyToType copy_to_type) {
 
 		auto statement = make_uniq<SelectNode>();
 		statement->from_table = std::move(ref);
-		if (!stmt.info->select_list.empty()) {
-			for (auto &name : stmt.info->select_list) {
+		auto columns = CopyToColumns(*this, *stmt.info);
+		if (!columns.empty()) {
+			for (auto &name : columns) {
 				statement->select_list.push_back(make_uniq<ColumnRefExpression>(name));
 			}
 		} else {

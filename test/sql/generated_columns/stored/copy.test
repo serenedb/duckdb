@@ -1,5 +1,5 @@
 # name: test/sql/generated_columns/stored/copy.test
-# description: COPY FROM without a column list leaves stored generated columns out
+# description: COPY FROM and COPY TO without a column list leave generated columns out
 # group: [stored]
 
 statement ok
@@ -30,3 +30,25 @@ SELECT * FROM t ORDER BY a;
 4	2	21	20
 20	10	2	1
 40	20	3	2
+
+statement ok
+COPY t TO '{TEST_DIR}/generated_columns_out.csv' (HEADER);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/generated_columns_out.csv') ORDER BY a;
+----
+1	10
+2	20
+10	1
+20	2
+
+statement ok
+COPY t(b, s) TO '{TEST_DIR}/generated_columns_listed.csv' (HEADER);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/generated_columns_listed.csv') ORDER BY s;
+----
+10	2
+20	4
+1	20
+2	40
