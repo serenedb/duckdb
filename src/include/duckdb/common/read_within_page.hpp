@@ -36,7 +36,7 @@ inline const char *ReadableWithinPage(const char *data, idx_t count) {
 #if DUCKDB_READS_PAST_OBJECTS
 	if (count <= READ_WITHIN_PAGE_BYTES &&
 	    (reinterpret_cast<uintptr_t>(data) & (READ_WITHIN_PAGE_BYTES - 1)) <= READ_WITHIN_PAGE_BYTES - count) {
-		asm("" : "+r"(data));
+		asm("" : "+r"(data) : "m"(*data));
 		return data;
 	}
 #endif
