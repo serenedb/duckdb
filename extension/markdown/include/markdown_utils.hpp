@@ -124,9 +124,18 @@ std::vector<MarkdownSection> ParseSections(std::string_view markdown_str, int32_
 
 using SectionIdCounts = std::unordered_map<std::string, int32_t>;
 
-// The GitHub anchor of a heading: its slug, suffixed -1, -2, ... when an earlier
+// The id of a heading: its Pandoc slug, suffixed -1, -2, ... when an earlier
 // heading of the same document already took it
 std::string GenerateSectionId(std::string_view heading_text, SectionIdCounts &id_counts);
+
+std::string HeadingTextSlug(std::string_view heading_markdown);
+
+size_t TrailingAttributesStart(std::string_view text);
+
+inline bool IsPandocNameChar(char c) {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+	       c == ':' || c == '.';
+}
 
 // Extract specific section by ID
 // include_subsections: true = 'full' mode, false = 'minimal' mode

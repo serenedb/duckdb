@@ -1,0 +1,89 @@
+# name: test/sql/markdown/md_block_attributes_scope.test
+# description: block attributes are written where the reader reads them back, and text that looks like them stays text
+# group: [markdown]
+
+require markdown
+
+statement ok
+CREATE MACRO blk(kd, et, c, lvl, a) AS {kind: kd, element_type: et, content: c, level: lvl, encoding: 'text',
+    attributes: a::MAP(VARCHAR, VARCHAR), element_order: 0};
+
+query I
+SELECT md_blocks_to_md(parse_markdown_to_md_blocks(E'# Intro\n\n# Intro\n')) = E'# Intro\n\n# Intro {#intro-1}\n\n';
+----
+true
+
+query I
+SELECT [b.attributes['id'] FOR b IN parse_markdown_to_md_blocks(md_blocks_to_md(parse_markdown_to_md_blocks(E'# Intro\n\n# Intro\n'))) IF b.element_type = 'heading'];
+----
+[intro, intro-1]
+
+query I
+SELECT [b.content FOR b IN parse_markdown_to_md_blocks(md_blocks_to_md(parse_markdown_to_md_blocks(E'# Intro\n\n> # Intro\n'))) IF b.element_type = 'heading'];
+----
+[Intro, Intro]
+
+query I
+SELECT md_block_to_md(blk('block', 'heading', 'Some *text*', NULL, MAP{'heading_level': '1', 'id': 'some-text'})) = E'# Some *text*\n\n';
+----
+true
+
+query I
+SELECT md_block_to_md(blk('block', 'heading', '[Docs](https://x.org)', NULL, MAP{'heading_level': '1', 'id': 'docs'})) = E'# [Docs](https://x.org)\n\n';
+----
+true
+
+query I
+SELECT md_block_to_md(blk('block', 'heading', 'Some *text*', NULL, MAP{'heading_level': '1', 'id': 'other'})) = E'# Some *text* {#other}\n\n';
+----
+true
+
+query I
+SELECT md_block_to_md(blk('block', 'code', 'c', NULL, MAP{'language': 'py', 'info_string': 'py {.x}'})) = E'```py \\{.x}\nc\n```\n\n';
+----
+true
+
+query III
+SELECT b.attributes['language'], b.attributes['info_string'], b.attributes['class']
+FROM (SELECT unnest(parse_markdown_to_md_blocks(md_block_to_md(blk('block', 'code', 'c', NULL, MAP{'language': 'py', 'info_string': 'py {.x}'})))) AS b);
+----
+py	py {.x}	NULL
+
+query II
+SELECT b.content, b.attributes['class']
+FROM (SELECT unnest(parse_markdown_to_md_blocks(E'<!doctype html\n# H {.x}\n')) AS b) WHERE b.element_type = 'heading';
+----
+H	x
+
+query II
+SELECT b.element_type, replace(b.content, E'\n', '|')
+FROM (SELECT unnest(parse_markdown_to_md_blocks(E'<!DOCTYPE html\n# H {.x}\n')) AS b);
+----
+html	<!DOCTYPE html|# H {.x}
+
+query I
+SELECT md_blocks_to_md(parse_markdown_to_md_blocks(E'::: {k="v"}\nText\n:::\n\n# T {.c}\n\n```py {n="1"}\nx\n```\n')) = E'::: {k="v"}\nText\n:::\n\n# T {.c}\n\n```py {n="1"}\nx\n```\n\n';
+----
+true
+
+query II
+SELECT et, (SELECT count(*) FROM (SELECT unnest(parse_markdown_to_md_blocks(md_blocks_to_md([blk('block', et, E'::: {x="1"}\ntext\n:::', 1, MAP{})]))) AS b) WHERE b.attributes['x'] IS NOT NULL)
+FROM (VALUES ('paragraph'), ('plain'), ('div'), ('mystery')) t(et) ORDER BY et;
+----
+div	0
+mystery	0
+paragraph	0
+plain	0
+
+query III
+SELECT s.section_id, s.title, [b.attributes['id'] FOR b IN parse_markdown_to_md_blocks(E'# Intro {#start .lead}\n\n## Details\n\n::: {#box}\n## Inside\n:::\n') IF b.element_type = 'heading']
+FROM (SELECT unnest(md_extract_sections(E'# Intro {#start .lead}\n\n## Details\n\n::: {#box}\n## Inside\n:::\n')) AS s);
+----
+start	Intro	[start, details, box]
+details	Details	[start, details, box]
+box	Inside	[start, details, box]
+
+query I
+SELECT trim(md_extract_section(E'# Intro {#start}\n\ntext {#not .attrs}\n\n# Next\n'::markdown, 'start'), E'\n') = 'text {#not .attrs}';
+----
+true
