@@ -115,7 +115,7 @@ SortKeyBoundaryFilter::SortKeyBoundaryFilter(Allocator &allocator, const vector<
       comparison(comparison_cache), ties(STANDARD_VECTOR_SIZE) {
 	D_ASSERT(modifiers.size() == types.size());
 	compare_chunk.InitializeEmpty(types);
-	boundary_values.Initialize(allocator, types);
+	boundary_values.Initialize(allocator, types, 1);
 }
 
 bool SortKeyBoundaryFilter::Refresh(const SortKeyBoundary &boundary) {
