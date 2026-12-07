@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/limits.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/sorting/sort_key_boundary.hpp"
 #include "duckdb/common/types/string_heap.hpp"
@@ -41,9 +42,18 @@ protected:
 
 class GroupLimitBound {
 public:
+	static constexpr idx_t MINIMUM_COMPACTION_BATCH = 128;
+
 	GroupLimitBound(const vector<LogicalType> &group_types, const GroupLimit &group_limit);
 
 	static unique_ptr<GroupLimitBound> TryCreate(const vector<LogicalType> &group_types, const GroupLimit &group_limit);
+	static idx_t NextCompaction(idx_t limit, idx_t kept) {
+		const auto filled = MaxValue(limit, kept);
+		return filled + MinValue(MaxValue(filled, MINIMUM_COMPACTION_BATCH), NumericLimits<idx_t>::Maximum() - filled);
+	}
+	static bool CompactAtChunkEnd(idx_t limit, idx_t size) {
+		return size / 2 >= limit;
+	}
 
 	bool Ordered() const {
 		return ordered;

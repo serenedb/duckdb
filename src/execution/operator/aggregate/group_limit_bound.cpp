@@ -78,6 +78,10 @@ public:
 				compacted = true;
 			}
 		}
+		if (GroupLimitBound::CompactAtChunkEnd(limit, keys.size())) {
+			Compact();
+			compacted = true;
+		}
 		return compacted && full;
 	}
 
@@ -107,7 +111,7 @@ private:
 			full = true;
 			limit_key = keys.back();
 		}
-		next_compaction = 2 * MaxValue<idx_t>(limit, keys.size());
+		next_compaction = GroupLimitBound::NextCompaction(limit, keys.size());
 	}
 
 	idx_t width;
@@ -141,6 +145,10 @@ public:
 				compacted = true;
 			}
 		}
+		if (GroupLimitBound::CompactAtChunkEnd(limit, keys.size())) {
+			Compact();
+			compacted = true;
+		}
 		return compacted && full;
 	}
 
@@ -168,7 +176,7 @@ private:
 			full = true;
 			limit_key = keys.back();
 		}
-		next_compaction = 2 * MaxValue<idx_t>(limit, keys.size());
+		next_compaction = GroupLimitBound::NextCompaction(limit, keys.size());
 	}
 
 	Allocator &allocator;
