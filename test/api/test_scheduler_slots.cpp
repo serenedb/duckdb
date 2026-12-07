@@ -405,6 +405,40 @@ TEST_CASE("An ATTACH that waits for a detached file gives its CPU slot to the se
 	    [&]() { Run(reader, "COMMIT"); }));
 }
 
+TEST_CASE("A FORCE CHECKPOINT gives its CPU slot to the sessions it waits for", "[scheduler]") {
+	const auto path = TestCreatePath("scheduler_slots_checkpoint.db");
+	DeleteDatabase(path);
+	auto db = OpenPool(1);
+	Connection con(*db);
+	Connection writer(*db);
+	Run(con, "ATTACH '" + path + "' AS f");
+	Run(con, "CREATE TABLE f.t AS SELECT 42 AS i");
+	Run(writer, "BEGIN");
+	Run(writer, "INSERT INTO f.t VALUES (43)");
+	CHECK(RunsWhileWaiting(
+	    TaskScheduler::GetScheduler(*db->instance), [&]() { Run(con, "FORCE CHECKPOINT f"); },
+	    [&]() { Run(writer, "COMMIT"); }));
+}
+
+TEST_CASE("A transaction that begins during a FORCE CHECKPOINT gives its CPU slot to other sessions", "[scheduler]") {
+	const auto path = TestCreatePath("scheduler_slots_checkpoint_begin.db");
+	DeleteDatabase(path);
+	auto db = OpenPool(1);
+	Connection con(*db);
+	Connection writer(*db);
+	Connection reader(*db);
+	Run(con, "ATTACH '" + path + "' AS f");
+	Run(con, "CREATE TABLE f.t AS SELECT 42 AS i");
+	Run(writer, "BEGIN");
+	Run(writer, "INSERT INTO f.t VALUES (43)");
+	std::thread checkpoint([&]() { con.Query("FORCE CHECKPOINT f"); });
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	CHECK(RunsWhileWaiting(
+	    TaskScheduler::GetScheduler(*db->instance), [&]() { Run(reader, "SELECT * FROM f.t"); },
+	    [&]() { Run(writer, "COMMIT"); }));
+	checkpoint.join();
+}
+
 TEST_CASE("Waiting until an external resource is ready gives the CPU slot to other sessions", "[scheduler]") {
 	auto db = OpenPool(1);
 	Connection con(*db);
