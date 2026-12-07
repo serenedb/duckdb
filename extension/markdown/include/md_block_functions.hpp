@@ -115,7 +115,7 @@ public:
 	 */
 	static string RenderMdBlockToMarkdown(JSONTreeParser &parser, std::string_view kind, std::string_view element_type,
 	                                      std::string_view content, int32_t level, std::string_view encoding,
-	                                      const MdBlockAttributes &attributes);
+	                                      const MdBlockAttributes &attributes, bool top_level);
 
 	/**
 	 * @brief Render a list of md_blocks to Markdown string
@@ -140,7 +140,7 @@ private:
 	// Render block-level element to markdown
 	static string RenderBlockElementToMarkdown(JSONTreeParser &parser, std::string_view element_type,
 	                                           std::string_view content, int32_t level, std::string_view encoding,
-	                                           const MdBlockAttributes &attributes);
+	                                           const MdBlockAttributes &attributes, bool top_level);
 
 	// Render inline element to markdown
 	static string RenderInlineElementToMarkdown(std::string_view element_type, std::string_view content,

@@ -576,6 +576,96 @@ void MdBlockFunctions::ParsePandocTable(const JSONNode *root, vector<string> &he
 // worse for the bytes: prose containing an ordinary `*` would grow a backslash
 // that was never in the source.
 
+static bool IsPandocName(std::string_view text) {
+	return !text.empty() && std::ranges::all_of(text, markdown_utils::IsPandocNameChar);
+}
+
+static void AppendPandocValue(string &out, std::string_view value) {
+	out += '"';
+	for (const char c : value) {
+		if (c == '"' || c == '\\' || c == '{') {
+			out += '\\';
+		}
+		out += c;
+	}
+	out += '"';
+}
+
+static string RenderPandocAttributes(const MdBlockAttributes &attributes,
+                                     std::initializer_list<std::string_view> carried) {
+	string id_part;
+	string class_part;
+	string pairs;
+	for (idx_t i = 0; i < attributes.count; i++) {
+		const auto [key, value] = attributes.entries[i];
+		if (std::ranges::find(carried, key) != carried.end() || !IsPandocName(key) ||
+		    value.find_first_of("\r\n") != std::string_view::npos) {
+			continue;
+		}
+		if (key == Vocab::ATTR_ID && IsPandocName(value)) {
+			id_part = Join({"#", value});
+			continue;
+		}
+		if (key == Vocab::ATTR_CLASS) {
+			string classes;
+			bool all_names = true;
+			for (size_t pos = 0;;) {
+				pos = value.find_first_not_of(" \t\v\f", pos);
+				if (pos == std::string_view::npos) {
+					break;
+				}
+				const size_t word_end = std::min(value.find_first_of(" \t\v\f", pos), value.size());
+				const auto word = value.substr(pos, word_end - pos);
+				all_names = all_names && IsPandocName(word);
+				classes += " .";
+				classes += word;
+				pos = word_end;
+			}
+			if (all_names && !classes.empty()) {
+				class_part = std::move(classes);
+				continue;
+			}
+		}
+		pairs += ' ';
+		pairs += key;
+		pairs += '=';
+		AppendPandocValue(pairs, value);
+	}
+	string all = Join({id_part, class_part, pairs});
+	if (all.empty()) {
+		return all;
+	}
+	return Join({"{", std::string_view(all).substr(all[0] == ' ' ? 1 : 0), "}"});
+}
+
+static void AppendEscapingAttributeOpeners(string &out, std::string_view text) {
+	if (markdown_utils::TrailingAttributesStart(text) == std::string_view::npos) {
+		out += text;
+		return;
+	}
+	for (size_t i = 0; i < text.size(); i++) {
+		if (text[i] == '{' && (i == 0 || text[i - 1] == ' ' || text[i - 1] == '\t')) {
+			out += '\\';
+		}
+		out += text[i];
+	}
+}
+
+static void AppendEscapingDivFences(string &out, std::string_view text) {
+	for (size_t line_start = 0; line_start <= text.size();) {
+		if (text.substr(line_start, 3) == ":::") {
+			out += '\\';
+		}
+		const size_t eol = text.find_first_of("\r\n", line_start);
+		if (eol == std::string_view::npos) {
+			out += text.substr(line_start);
+			break;
+		}
+		out += text.substr(line_start, eol + 1 - line_start);
+		line_start = eol + 1;
+	}
+}
+
 string MdBlockFunctions::RenderInlineElementToMarkdown(std::string_view element_type, std::string_view content,
                                                        const MdBlockAttributes &attributes) {
 	if (element_type == Vocab::INLINE_LINK) {
@@ -673,7 +763,10 @@ string MdBlockFunctions::RenderInlineElementToMarkdown(std::string_view element_
 		// Footnote [^note]
 		return Join({"[^", content, "]"});
 	} else if (element_type == Vocab::INLINE_SPAN) {
-		// Generic span - just output content
+		const string rendered = RenderPandocAttributes(attributes, {});
+		if (!rendered.empty()) {
+			return Join({"[", content, "]", rendered});
+		}
 		return string(content);
 	} else if (element_type == Vocab::INLINE_GENERIC) {
 		// The inline backstop for a construct outside this vocabulary. Unlike its
@@ -709,9 +802,32 @@ string MdBlockFunctions::RenderInlineElementToMarkdown(std::string_view element_
 // acceptance, not compatibility with anything known, and the difference
 // matters if someone later reasons from its presence.
 
+static void CollapseCellLineBreaks(string &cell) {
+	const auto begin = cell.find_first_not_of("\r\n");
+	if (begin == string::npos) {
+		cell.clear();
+		return;
+	}
+	const auto end = cell.find_last_not_of("\r\n") + 1;
+	idx_t out = 0;
+	for (idx_t i = begin; i < end; i++) {
+		const char c = cell[i];
+		if (c == '\r' || c == '\n') {
+			while (i + 1 < end && (cell[i + 1] == '\r' || cell[i + 1] == '\n')) {
+				i++;
+			}
+			cell[out++] = '\n';
+		} else {
+			cell[out++] = c;
+		}
+	}
+	cell.resize(out);
+}
+
 string MdBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, std::string_view element_type,
                                                       std::string_view content, int32_t level,
-                                                      std::string_view encoding, const MdBlockAttributes &attributes) {
+                                                      std::string_view encoding, const MdBlockAttributes &attributes,
+                                                      bool top_level) {
 	string result;
 
 	if (element_type == "frontmatter" || element_type == Vocab::TYPE_METADATA) {
@@ -722,8 +838,16 @@ string MdBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, st
 		const std::string_view fence = (encoding == Vocab::ENCODING_TOML) ? "+++" : "---";
 		result = Join({fence, "\n", content, "\n", fence, "\n\n"});
 	} else if (element_type == Vocab::TYPE_HEADING) {
-		result = Join(
-		    {std::string_view("######", NumericCast<size_t>(HeadingLevel(attributes, level))), " ", content, "\n\n"});
+		string rendered;
+		if (top_level) {
+			const string id = GetAttribute(attributes, Vocab::ATTR_ID);
+			rendered = !id.empty() && id == markdown_utils::HeadingTextSlug(content)
+			               ? RenderPandocAttributes(attributes, {Vocab::ATTR_HEADING_LEVEL, Vocab::ATTR_ID})
+			               : RenderPandocAttributes(attributes, {Vocab::ATTR_HEADING_LEVEL});
+		}
+		result = Join({std::string_view("######", NumericCast<size_t>(HeadingLevel(attributes, level))), " "});
+		AppendEscapingAttributeOpeners(result, content);
+		result += Join({rendered.empty() ? "" : " ", rendered, "\n\n"});
 	} else if (element_type == Vocab::TYPE_PLAIN) {
 		// Pandoc's Plain: a text run with NO paragraph semantics, so no blank line
 		// after it. That single newline is the entire difference between a tight
@@ -740,22 +864,31 @@ string MdBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, st
 		// The first attempt put the single newline here and guarded the merge in the
 		// range renderer. That guard could not work: several branches emit and
 		// `continue` before reaching it, and the caption branch is one of them.
-		result = Join({content, "\n\n"});
+		AppendEscapingDivFences(result, content);
+		result += "\n\n";
 	} else if (element_type == Vocab::TYPE_PARAGRAPH) {
-		// Plain paragraph
-		result = Join({content, "\n\n"});
+		const string rendered = top_level ? RenderPandocAttributes(attributes, {}) : string();
+		if (!rendered.empty()) {
+			result = Join({"::: ", rendered, "\n"});
+		}
+		AppendEscapingDivFences(result, content);
+		result += rendered.empty() ? "\n\n" : "\n:::\n\n";
 	} else if (element_type == Vocab::TYPE_CODE) {
 		string info = GetAttribute(attributes, "info_string");
 		if (info.empty()) {
 			info = GetAttribute(attributes, "language");
 		}
+		const string rendered = top_level ? RenderPandocAttributes(attributes, {"language", "info_string"}) : string();
+		const char fence_char = info.find('`') == string::npos && rendered.find('`') == string::npos ? '`' : '~';
 		size_t longest_run = 0;
 		for (size_t run = 0, i = 0; i < content.size(); i++) {
-			run = content[i] == '`' ? run + 1 : 0;
+			run = content[i] == fence_char ? run + 1 : 0;
 			longest_run = MaxValue(longest_run, run);
 		}
-		const string fence(MaxValue<size_t>(3, longest_run + 1), '`');
-		result = Join({fence, info, "\n", content, "\n", fence, "\n\n"});
+		const string fence(MaxValue<size_t>(3, longest_run + 1), fence_char);
+		result = fence;
+		AppendEscapingAttributeOpeners(result, info);
+		result += Join({rendered.empty() ? "" : " ", rendered, "\n", content, "\n", fence, "\n\n"});
 	} else if (element_type == Vocab::TYPE_BLOCKQUOTE) {
 		// Block quote - add > prefix to each line.
 		// Producers emit the quote's blocks as a Pandoc array rather than as text
@@ -816,7 +949,7 @@ string MdBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, st
 			// Try standard {"headers": [...], "rows": [...]} format first
 			if (content.find("\"headers\"") != std::string_view::npos) {
 				ParseJsonTable(root, headers, rows);
-				parsed = !headers.empty();
+				parsed = !headers.empty() || !rows.empty();
 			}
 			// Try Pandoc table format if standard format didn't work
 			if (!parsed && IsPandocTableFormat(root)) {
@@ -827,7 +960,19 @@ string MdBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, st
 
 		if (parsed && (!headers.empty() || !rows.empty())) {
 			if (headers.empty()) {
-				headers.resize(rows[0].size());
+				idx_t columns = 0;
+				for (const auto &row : rows) {
+					columns = MaxValue<idx_t>(columns, row.size());
+				}
+				headers.resize(columns);
+			}
+			for (auto &header : headers) {
+				CollapseCellLineBreaks(header);
+			}
+			for (auto &row : rows) {
+				for (auto &cell : row) {
+					CollapseCellLineBreaks(cell);
+				}
 			}
 			const auto &specials = markdown_utils::TableCellSpecials();
 			markdown_utils::AppendTableRow(result, headers, specials);
@@ -884,7 +1029,8 @@ string MdBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, st
 			// Marked as a caption, as the scoped form is.
 			result = Join({"*", content, "*\n\n"});
 		} else {
-			result = Join({content, "\n\n"});
+			AppendEscapingDivFences(result, content);
+			result += "\n\n";
 		}
 	} else if (element_type == Vocab::TYPE_LINEBLOCK) {
 		// Preserved line breaks. Markdown has no line-block syntax, and a bare
@@ -966,7 +1112,8 @@ string MdBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, st
 		}
 	} else {
 		// Unknown block type - output content as paragraph
-		result = Join({content, "\n\n"});
+		AppendEscapingDivFences(result, content);
+		result += "\n\n";
 	}
 
 	return result;
@@ -978,10 +1125,11 @@ string MdBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, st
 
 string MdBlockFunctions::RenderMdBlockToMarkdown(JSONTreeParser &parser, std::string_view kind,
                                                  std::string_view element_type, std::string_view content, int32_t level,
-                                                 std::string_view encoding, const MdBlockAttributes &attributes) {
+                                                 std::string_view encoding, const MdBlockAttributes &attributes,
+                                                 bool top_level) {
 	if (kind == Vocab::KIND_BLOCK) {
 		// Delegate to block rendering
-		return RenderBlockElementToMarkdown(parser, element_type, content, level, encoding, attributes);
+		return RenderBlockElementToMarkdown(parser, element_type, content, level, encoding, attributes, top_level);
 	} else if (kind == Vocab::KIND_INLINE) {
 		// Use inline rendering
 		return RenderInlineElementToMarkdown(element_type, content, attributes);
@@ -993,7 +1141,7 @@ string MdBlockFunctions::RenderMdBlockToMarkdown(JSONTreeParser &parser, std::st
 		    element_type == Vocab::TYPE_TABLE || element_type == Vocab::TYPE_HR ||
 		    element_type == Vocab::TYPE_METADATA || element_type == "frontmatter" || element_type == Vocab::TYPE_CODE ||
 		    element_type == Vocab::TYPE_IMAGE) {
-			return RenderBlockElementToMarkdown(parser, element_type, content, level, encoding, attributes);
+			return RenderBlockElementToMarkdown(parser, element_type, content, level, encoding, attributes, top_level);
 		}
 		// Assume inline otherwise
 		return RenderInlineElementToMarkdown(element_type, content, attributes);
@@ -1498,8 +1646,8 @@ static string RenderMdBlockRange(JSONTreeParser &parser, MdBlockSpan list_childr
 			result += "\n\n";
 		}
 
-		result +=
-		    MdBlockFunctions::RenderMdBlockToMarkdown(parser, kind, element_type, content, level, encoding, attributes);
+		result += MdBlockFunctions::RenderMdBlockToMarkdown(parser, kind, element_type, content, level, encoding,
+		                                                    attributes, depth == 0);
 		last_was_inline = is_inline;
 		i = scope_end;
 	}
@@ -1764,7 +1912,7 @@ void MdBlockFunctions::RegisterMdBlockToMdFunction(ExtensionLoader &loader) {
 				    continue;
 			    }
 			    const string markdown = RenderMdBlockToMarkdown(parser, block.kind, block.element_type, block.content,
-			                                                    block.level, block.encoding, block.attributes);
+			                                                    block.level, block.encoding, block.attributes, true);
 			    out.WriteValue(string_t::Safe(markdown));
 		    }
 	    });

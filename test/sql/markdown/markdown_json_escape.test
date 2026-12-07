@@ -57,6 +57,15 @@ SELECT md_block_to_md({'kind': 'block', 'element_type': 'table', 'content':
 ----
 true
 
+# An undecoded escape (JSON `\\r`, a backslash and an 'r' in the cell) is no line break
+query I
+SELECT md_block_to_md({'kind': 'block', 'element_type': 'table', 'content':
+        '{"headers": ["a"], "rows": [["x' || chr(92) || chr(92) || 'ry"]]}', 'level': 1,
+        'encoding': 'json', 'attributes': MAP{}::MAP(VARCHAR, VARCHAR),
+        'element_order': 1}) LIKE '%<br>%';
+----
+false
+
 # Control character (0x01) in a table cell -> \u0001, not a raw byte.
 query I
 SELECT b.content

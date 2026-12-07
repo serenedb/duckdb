@@ -6,6 +6,7 @@
 #include "duckdb/common/json_document.hpp"
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/formats/byte_escaper.hpp"
+#include "utf8proc.hpp"
 #include "utf8proc_wrapper.hpp"
 #include <algorithm>
 #include <cctype>
@@ -763,43 +764,47 @@ MarkdownStats CalculateStats(std::string_view markdown_str_in, bool exact) {
 //===--------------------------------------------------------------------===//
 
 static std::string SectionSlug(std::string_view heading_text) {
-	// Convert to lowercase. StringUtil::Lower is ASCII-only and byte-safe; passing a
-	// raw `char` to ::tolower is undefined for any UTF-8 byte >= 0x80 (signed char ->
-	// negative, which is neither EOF nor a valid unsigned char). Non-ASCII bytes are mapped to '-' below
-	// either way, so this is behaviour-preserving.
-	std::string id = StringUtil::Lower(heading_text);
-
-	// Linear replacement for the three std::regex passes that previously ran
-	// on (untrusted, possibly large) heading text:
-	//   1. R"([^a-z0-9\-_])" -> "-"   (replace disallowed chars with '-')
-	//   2. R"(-+)"           -> "-"   (collapse consecutive hyphens)
-	//   3. R"(^-+|-+$)"      -> ""    (trim leading/trailing hyphens)
-	{
-		std::string out;
-		out.reserve(id.size());
-		bool prev_dash = false;
-		for (char c : id) {
-			bool keep = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
-			char oc = keep ? c : '-';
-			if (oc == '-') {
-				if (!prev_dash) {
-					out += '-';
-				}
-				prev_dash = true;
-			} else {
-				out += oc;
-				prev_dash = false;
+	std::string id;
+	bool seen_letter = false;
+	bool pending_sep = false;
+	auto bytes = reinterpret_cast<const utf8proc_uint8_t *>(heading_text.data());
+	const auto len = static_cast<utf8proc_ssize_t>(heading_text.size());
+	for (utf8proc_ssize_t i = 0; i < len;) {
+		utf8proc_int32_t cp = 0;
+		const auto n = utf8proc_iterate(bytes + i, len - i, &cp);
+		if (n <= 0) {
+			i++;
+			continue;
+		}
+		i += n;
+		cp = utf8proc_tolower(cp);
+		const auto cat = utf8proc_category(cp);
+		if (cat == UTF8PROC_CATEGORY_ZS || (cp >= 0x09 && cp <= 0x0D)) {
+			pending_sep = seen_letter;
+			continue;
+		}
+		const bool letter = cat >= UTF8PROC_CATEGORY_LU && cat <= UTF8PROC_CATEGORY_LO;
+		const bool number = cat >= UTF8PROC_CATEGORY_ND && cat <= UTF8PROC_CATEGORY_NO;
+		if (!letter && !number && cp != '_' && cp != '-' && cp != '.') {
+			continue;
+		}
+		if (!seen_letter) {
+			if (!letter) {
+				continue;
 			}
+			seen_letter = true;
 		}
-		size_t b = out.find_first_not_of('-');
-		if (b == std::string::npos) {
-			id.clear();
-		} else {
-			size_t e = out.find_last_not_of('-');
-			id = out.substr(b, e - b + 1);
+		if (pending_sep) {
+			id += '-';
+			pending_sep = false;
 		}
+		utf8proc_uint8_t buf[4];
+		const auto w = utf8proc_encode_char(cp, buf);
+		id.append(reinterpret_cast<const char *>(buf), static_cast<size_t>(w));
 	}
-
+	if (id.empty()) {
+		id = "section";
+	}
 	return id;
 }
 
@@ -924,6 +929,507 @@ static std::string_view SourceSpan(std::string_view text, const std::vector<size
 	return text.substr(begin, end - begin);
 }
 
+using AttributeMap = std::map<std::string, std::string>;
+
+static constexpr int MAX_ATTRIBUTE_OPENERS = 8;
+static constexpr size_t MAX_DIV_NESTING = 32;
+static constexpr idx_t MAX_DIV_ATTRIBUTE_COPY = 16 * 1024 * 1024;
+
+static bool ParsePandocAttributes(std::string_view s, AttributeMap &out) {
+	AttributeMap attributes;
+	std::string classes;
+	bool any = false;
+	size_t i = 0;
+	const size_t n = s.size();
+	while (true) {
+		while (i < n && (s[i] == ' ' || s[i] == '\t')) {
+			i++;
+		}
+		if (i >= n) {
+			break;
+		}
+		if (s[i] == '#' || s[i] == '.') {
+			const char sigil = s[i++];
+			const size_t start = i;
+			while (i < n && IsPandocNameChar(s[i])) {
+				i++;
+			}
+			if (i == start) {
+				return false;
+			}
+			const auto name = s.substr(start, i - start);
+			if (sigil == '#') {
+				attributes[Vocab::ATTR_ID] = name;
+			} else {
+				if (!classes.empty()) {
+					classes += ' ';
+				}
+				classes += name;
+			}
+		} else {
+			const size_t start = i;
+			while (i < n && IsPandocNameChar(s[i])) {
+				i++;
+			}
+			if (i == start || i >= n || s[i] != '=') {
+				return false;
+			}
+			std::string key(s.substr(start, i - start));
+			i++;
+			std::string value;
+			if (i < n && (s[i] == '"' || s[i] == '\'')) {
+				const char quote = s[i++];
+				bool closed = false;
+				while (i < n) {
+					const char c = s[i++];
+					if (c == '\\' && i < n && std::ispunct(static_cast<unsigned char>(s[i]))) {
+						value += s[i++];
+						continue;
+					}
+					if (c == quote) {
+						closed = true;
+						break;
+					}
+					value += c;
+				}
+				if (!closed) {
+					return false;
+				}
+			} else {
+				const size_t value_start = i;
+				while (i < n && s[i] != ' ' && s[i] != '\t') {
+					i++;
+				}
+				value = s.substr(value_start, i - value_start);
+			}
+			attributes[std::move(key)] = std::move(value);
+		}
+		any = true;
+		if (i < n && s[i] != ' ' && s[i] != '\t') {
+			return false;
+		}
+	}
+	if (!any) {
+		return false;
+	}
+	if (!classes.empty()) {
+		attributes[Vocab::ATTR_CLASS] = std::move(classes);
+	}
+	out = std::move(attributes);
+	return true;
+}
+
+static size_t FindTrailingAttributes(std::string_view text, AttributeMap &attributes) {
+	size_t end = text.size();
+	while (end > 0 && (text[end - 1] == ' ' || text[end - 1] == '\t' || text[end - 1] == '\r')) {
+		end--;
+	}
+	if (end == 0 || text[end - 1] != '}') {
+		return std::string_view::npos;
+	}
+	size_t pos = end - 1;
+	for (int tries = 0; pos > 0 && tries < MAX_ATTRIBUTE_OPENERS;) {
+		pos = text.rfind('{', pos - 1);
+		if (pos == std::string_view::npos) {
+			return pos;
+		}
+		if (pos == 0 || text[pos - 1] == ' ' || text[pos - 1] == '\t') {
+			tries++;
+			if (ParsePandocAttributes(text.substr(pos + 1, end - pos - 2), attributes)) {
+				return pos;
+			}
+		}
+	}
+	return std::string_view::npos;
+}
+
+static size_t TextBefore(std::string_view text, size_t opener) {
+	while (opener > 0 && (text[opener - 1] == ' ' || text[opener - 1] == '\t')) {
+		opener--;
+	}
+	return opener;
+}
+
+size_t TrailingAttributesStart(std::string_view text) {
+	AttributeMap attributes;
+	return FindTrailingAttributes(text, attributes);
+}
+
+std::string HeadingTextSlug(std::string_view heading_markdown) {
+	if (heading_markdown.find_first_of("\\`*_[]!<&\r\n") == std::string_view::npos) {
+		return SectionSlug(heading_markdown);
+	}
+	std::string source;
+	source.reserve(heading_markdown.size() + 3);
+	source.append("# ").append(heading_markdown).push_back('\n');
+	const CmarkArenaScope arena;
+	cmark_node *doc = ParseCmark(arena, source);
+	cmark_node *heading = doc ? cmark_node_first_child(doc) : nullptr;
+	if (heading && cmark_node_get_type(heading) == CMARK_NODE_HEADING) {
+		return SectionSlug(RenderNodeContent(heading));
+	}
+	return SectionSlug(heading_markdown);
+}
+
+static constexpr std::string_view HTML_BLOCK_TAGS[] = {
+    "address",  "article",    "aside",  "base",    "basefont", "blockquote", "body",     "caption",  "center",
+    "col",      "colgroup",   "dd",     "details", "dialog",   "dir",        "div",      "dl",       "dt",
+    "fieldset", "figcaption", "figure", "footer",  "form",     "frame",      "frameset", "h1",       "h2",
+    "h3",       "h4",         "h5",     "h6",      "head",     "header",     "hr",       "html",     "iframe",
+    "legend",   "li",         "link",   "main",    "menu",     "menuitem",   "nav",      "noframes", "ol",
+    "optgroup", "option",     "p",      "param",   "section",  "source",     "summary",  "table",    "tbody",
+    "td",       "tfoot",      "th",     "thead",   "title",    "tr",         "track",    "ul"};
+static_assert(std::ranges::is_sorted(HTML_BLOCK_TAGS));
+
+static constexpr std::string_view HTML_RAW_TAGS[] = {"script", "pre", "style", "textarea"};
+
+static bool IsHtmlSpace(char c) {
+	return c == ' ' || c == '\t' || c == '\v' || c == '\f' || c == '\r' || c == '\n';
+}
+
+static bool StartsWithNoCase(std::string_view text, std::string_view prefix) {
+	return text.size() >= prefix.size() && StringUtil::CIEquals(text.substr(0, prefix.size()), prefix);
+}
+
+static std::string_view HtmlBlockEndMarker(std::string_view tag) {
+	for (const auto name : HTML_RAW_TAGS) {
+		if (StartsWithNoCase(tag.substr(1), name) &&
+		    (tag.size() == name.size() + 1 || IsHtmlSpace(tag[name.size() + 1]) || tag[name.size() + 1] == '>')) {
+			return "</";
+		}
+	}
+	if (tag.starts_with("<!--")) {
+		return "-->";
+	}
+	if (tag.starts_with("<?")) {
+		return "?>";
+	}
+	if (tag.size() > 2 && tag[1] == '!' && tag[2] >= 'A' && tag[2] <= 'Z') {
+		return ">";
+	}
+	if (StartsWithNoCase(tag, "<![CDATA[")) {
+		return "]]>";
+	}
+	return {};
+}
+
+static bool OpensHtmlBlockType6(std::string_view tag) {
+	size_t i = 1;
+	if (i < tag.size() && tag[i] == '/') {
+		i++;
+	}
+	const size_t start = i;
+	char name[16];
+	while (i < tag.size() && std::isalnum(static_cast<unsigned char>(tag[i]))) {
+		if (i - start == sizeof(name)) {
+			return false;
+		}
+		name[i - start] = static_cast<char>(std::tolower(static_cast<unsigned char>(tag[i])));
+		i++;
+	}
+	const bool ends = i == tag.size() || IsHtmlSpace(tag[i]) || tag[i] == '>' || tag.substr(i, 2) == "/>";
+	return ends && std::ranges::binary_search(HTML_BLOCK_TAGS, std::string_view(name, i - start));
+}
+
+static bool HtmlBlockEnds(std::string_view text, std::string_view marker) {
+	if (marker != "</") {
+		return text.find(marker) != std::string_view::npos;
+	}
+	for (size_t at = text.find("</"); at != std::string_view::npos; at = text.find("</", at + 2)) {
+		const auto rest = text.substr(at + 2);
+		for (const auto name : HTML_RAW_TAGS) {
+			if (rest.size() > name.size() && rest[name.size()] == '>' && StartsWithNoCase(rest, name)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static bool IsBlankLine(std::string_view line) {
+	return line.find_first_not_of(" \t\r") == std::string_view::npos;
+}
+
+static bool IsOnlyMarker(std::string_view line, size_t from, char marker, size_t min) {
+	size_t count = 0;
+	for (size_t i = from; i < line.size(); i++) {
+		if (line[i] == marker) {
+			count++;
+		} else if (line[i] != ' ' && line[i] != '\t' && line[i] != '\r') {
+			return false;
+		}
+	}
+	return count >= min;
+}
+
+static bool OpensContainer(std::string_view line, size_t indent) {
+	if (indent >= 4 || indent >= line.size()) {
+		return false;
+	}
+	const auto marker_end = [&](size_t i) {
+		return i == line.size() || line[i] == ' ' || line[i] == '\t' || line[i] == '\r';
+	};
+	const char c = line[indent];
+	if (c == '>' || ((c == '-' || c == '*' || c == '+') && marker_end(indent + 1))) {
+		return true;
+	}
+	size_t d = indent;
+	while (d < line.size() && d - indent < 9 && line[d] >= '0' && line[d] <= '9') {
+		d++;
+	}
+	if (d > indent && d < line.size() && (line[d] == '.' || line[d] == ')') && marker_end(d + 1)) {
+		return true;
+	}
+	return line.find('|') != std::string_view::npos && line.find('-') != std::string_view::npos &&
+	       line.find_first_not_of("|:- \t\r") == std::string_view::npos;
+}
+
+static bool IsColonFence(std::string_view line, std::string_view &rest) {
+	size_t i = 0;
+	while (i < line.size() && line[i] == ':') {
+		i++;
+	}
+	if (i < 3) {
+		return false;
+	}
+	rest = line.substr(i);
+	const size_t first = rest.find_first_not_of(" \t\r");
+	rest = first == std::string_view::npos ? std::string_view()
+	                                       : rest.substr(first, rest.find_last_not_of(" \t\r") - first + 1);
+	return true;
+}
+
+struct DivRange {
+	int open_line;
+	int close_line;
+	AttributeMap attributes;
+};
+
+struct LineAttributes {
+	std::unordered_map<int, AttributeMap> blocks;
+	std::vector<DivRange> divs;
+
+	bool Empty() const {
+		return blocks.empty() && divs.empty();
+	}
+
+	void ApplyOwn(int start_line, AttributeMap &attributes) const {
+		const auto own = blocks.find(start_line);
+		if (own != blocks.end()) {
+			for (const auto &[key, value] : own->second) {
+				attributes[key] = value;
+			}
+		}
+	}
+};
+
+class LineAttributeScanner {
+public:
+	explicit LineAttributeScanner(LineAttributes &found) : found(found) {
+	}
+
+	void Line(std::string_view line, size_t offset) {
+		line_no++;
+		line_blanked = false;
+		Scan(line, offset);
+		prev_blank = IsBlankLine(line);
+		prev_blanked = line_blanked;
+	}
+
+	std::vector<std::pair<size_t, size_t>> blanks;
+
+private:
+	struct OpenDiv {
+		int line;
+		size_t offset;
+		size_t length;
+		AttributeMap attributes;
+	};
+
+	void Blank(size_t offset, size_t length) {
+		if (length > 0) {
+			blanks.emplace_back(offset, length);
+		}
+	}
+
+	void Scan(std::string_view line, size_t offset) {
+		const bool prev_para = in_para;
+		in_para = false;
+		size_t indent = 0;
+		while (indent < line.size() && indent < 4 && line[indent] == ' ') {
+			indent++;
+		}
+		if (indent < 4 && indent < line.size() && (line[indent] == '`' || line[indent] == '~') && !in_html) {
+			const char c = line[indent];
+			size_t run = 0;
+			while (indent + run < line.size() && line[indent + run] == c) {
+				run++;
+			}
+			if (run >= 3) {
+				const auto after = line.substr(indent + run);
+				if (fence_char == 0) {
+					if (c != '`' || after.find('`') == std::string_view::npos) {
+						fence_char = c;
+						fence_len = run;
+						AttributeMap attributes;
+						const size_t opener =
+						    indent == 0 ? FindTrailingAttributes(after, attributes) : std::string_view::npos;
+						if (opener != std::string_view::npos) {
+							const size_t keep = TextBefore(after, opener);
+							Blank(offset + indent + run + keep, after.size() - keep);
+							found.blocks[line_no] = std::move(attributes);
+						}
+						return;
+					}
+				} else if (c == fence_char && run >= fence_len && IsBlankLine(after)) {
+					fence_char = 0;
+					return;
+				}
+			}
+		}
+		if (fence_char != 0) {
+			return;
+		}
+		if (in_html) {
+			in_html = html_end.empty() ? !IsBlankLine(line) : !HtmlBlockEnds(line, html_end);
+			return;
+		}
+		if (indent < 4 && indent < line.size() && line[indent] == '<') {
+			const auto tag = line.substr(indent);
+			const auto end = HtmlBlockEndMarker(tag);
+			if (!end.empty() || !prev_para || OpensHtmlBlockType6(tag)) {
+				html_end = end;
+				in_html = html_end.empty() || !HtmlBlockEnds(tag, html_end);
+				return;
+			}
+		}
+		if (indent == 0 && !line.empty() && line[0] == '#') {
+			size_t hashes = 0;
+			while (hashes < line.size() && line[hashes] == '#') {
+				hashes++;
+			}
+			if (hashes <= 6 && hashes < line.size() && (line[hashes] == ' ' || line[hashes] == '\t')) {
+				const auto text = line.substr(hashes);
+				AttributeMap attributes;
+				const size_t opener = FindTrailingAttributes(text, attributes);
+				if (opener != std::string_view::npos) {
+					const size_t keep = TextBefore(text, opener);
+					Blank(offset + hashes + keep, text.size() - keep);
+					found.blocks[line_no] = std::move(attributes);
+				}
+			}
+			return;
+		}
+		std::string_view rest;
+		if (indent == 0 && IsColonFence(line, rest)) {
+			if (rest.empty()) {
+				if (skipped_divs > 0) {
+					skipped_divs--;
+				} else if (!open_divs.empty()) {
+					auto &div = open_divs.back();
+					Blank(div.offset, div.length);
+					Blank(offset, line.size());
+					line_blanked = true;
+					if (div.line == line_no - 1) {
+						prev_blanked = true;
+					}
+					found.divs.push_back({div.line, line_no, std::move(div.attributes)});
+					open_divs.pop_back();
+				}
+			} else if (rest.size() >= 2 && rest.front() == '{' && rest.back() == '}') {
+				const bool after_break =
+				    prev_blank || prev_blanked || (!open_divs.empty() && open_divs.back().line == line_no - 1);
+				AttributeMap attributes;
+				if (after_break && ParsePandocAttributes(rest.substr(1, rest.size() - 2), attributes)) {
+					if (open_divs.size() < MAX_DIV_NESTING && skipped_divs == 0) {
+						open_divs.push_back({line_no, offset, line.size(), std::move(attributes)});
+					} else {
+						skipped_divs++;
+					}
+				}
+			}
+		}
+		const bool after_blank = prev_blank || prev_blanked;
+		if (OpensContainer(line, indent)) {
+			in_container = true;
+		} else if (indent == 0 && after_blank && !IsBlankLine(line)) {
+			in_container = false;
+		}
+		const bool not_text = in_container || (indent >= 4 && !prev_para) || IsOnlyMarker(line, indent, '*', 3) ||
+		                      IsOnlyMarker(line, indent, '_', 3) || IsOnlyMarker(line, indent, '-', 1) ||
+		                      IsOnlyMarker(line, indent, '=', 1);
+		in_para =
+		    !not_text && !line_blanked && !IsBlankLine(line) && (open_divs.empty() || open_divs.back().line != line_no);
+	}
+
+	LineAttributes &found;
+	std::vector<OpenDiv> open_divs;
+	int line_no = 0;
+	bool line_blanked = false;
+	bool prev_blank = true;
+	bool prev_blanked = false;
+	char fence_char = 0;
+	size_t fence_len = 0;
+	bool in_html = false;
+	std::string_view html_end;
+	size_t skipped_divs = 0;
+	bool in_para = false;
+	bool in_container = false;
+};
+
+static std::string_view ExtractLineAttributes(std::string_view body, LineAttributes &found, std::string &edited) {
+	if (body.find('{') == std::string_view::npos) {
+		return body;
+	}
+	LineAttributeScanner scanner(found);
+	for (size_t start = 0;;) {
+		const size_t eol = body.find_first_of("\r\n", start);
+		scanner.Line(body.substr(start, (eol == std::string_view::npos ? body.size() : eol) - start), start);
+		if (eol == std::string_view::npos) {
+			break;
+		}
+		start = eol + (body.compare(eol, 2, "\r\n") == 0 ? 2 : 1);
+	}
+	std::ranges::sort(found.divs, {}, &DivRange::open_line);
+	if (scanner.blanks.empty()) {
+		return body;
+	}
+	edited.assign(body);
+	for (const auto &[offset, length] : scanner.blanks) {
+		std::fill_n(edited.begin() + static_cast<std::ptrdiff_t>(offset), length, ' ');
+	}
+	return edited;
+}
+
+class DivAttributeCopier {
+public:
+	explicit DivAttributeCopier(const std::vector<DivRange> &divs) : divs(divs) {
+	}
+
+	void Apply(int start_line, AttributeMap &attributes) {
+		while (next < divs.size() && divs[next].open_line < start_line) {
+			open.push_back(&divs[next++]);
+		}
+		std::erase_if(open, [start_line](const DivRange *div) { return div->close_line <= start_line; });
+		for (const auto *div : open) {
+			for (const auto &[key, value] : div->attributes) {
+				copied += key.size() + value.size();
+				if (copied > MAX_DIV_ATTRIBUTE_COPY) {
+					throw InvalidInputException("Markdown div attributes copied onto blocks exceed %d bytes",
+					                            MAX_DIV_ATTRIBUTE_COPY);
+				}
+				attributes[key] = value;
+			}
+		}
+	}
+
+private:
+	const std::vector<DivRange> &divs;
+	std::vector<const DivRange *> open;
+	size_t next = 0;
+	idx_t copied = 0;
+};
+
 std::vector<MarkdownSection> ExtractSections(std::string_view markdown_str, int32_t min_level, int32_t max_level,
                                              bool include_content, const std::string &content_mode,
                                              idx_t max_content_length) {
@@ -945,8 +1451,10 @@ std::vector<MarkdownSection> ExtractSections(std::string_view markdown_str, int3
 	// Default max_content_length for smart mode
 	idx_t effective_max_length = max_content_length > 0 ? max_content_length : 2000;
 
+	LineAttributes line_attributes;
+	std::string edited;
 	const CmarkArenaScope arena;
-	cmark_node *doc = ParseCmark(arena, content);
+	cmark_node *doc = ParseCmark(arena, ExtractLineAttributes(content, line_attributes, edited));
 	if (!doc) {
 		throw std::runtime_error("Failed to parse markdown document");
 	}
@@ -981,9 +1489,21 @@ std::vector<MarkdownSection> ExtractSections(std::string_view markdown_str, int3
 	std::vector<std::string> heading_ids;
 	heading_titles.reserve(heading_nodes.size());
 	heading_ids.reserve(heading_nodes.size());
+	DivAttributeCopier div_attributes(line_attributes.divs);
 	for (const auto heading : heading_nodes) {
 		heading_titles.push_back(RenderNodeContent(heading));
 		heading_ids.push_back(GenerateSectionId(heading_titles.back(), id_counts));
+		if (line_attributes.Empty() || cmark_node_parent(heading) != doc) {
+			continue;
+		}
+		const int start_line = cmark_node_get_start_line(heading);
+		AttributeMap attributes;
+		div_attributes.Apply(start_line, attributes);
+		line_attributes.ApplyOwn(start_line, attributes);
+		const auto id = attributes.find(Vocab::ATTR_ID);
+		if (id != attributes.end()) {
+			heading_ids.back() = id->second;
+		}
 	}
 	std::vector<size_t> open_sections;
 
@@ -1310,14 +1830,27 @@ bool NeedsMarkdownEscape(std::string_view text) {
 	return false;
 }
 
+static constexpr ByteSet ESCAPED_TEXT_SPECIALS {"\\`*[]_<#>\n"};
+
 std::string EscapeMarkdownText(std::string_view content, bool at_line_start) {
 	std::string out;
 	out.resize_and_overwrite(2 * content.size(), [&](char *data, size_t) {
-		const char *end = RewriteSpecials(data, content, MARKDOWN_SPECIALS, [&](char *&cursor, idx_t at) {
-			if (MarkdownEscapesAt(content, at, at_line_start)) {
+		idx_t line_begin = at_line_start ? 0 : DConstants::INVALID_INDEX;
+		const char *end = RewriteSpecials(data, content, ESCAPED_TEXT_SPECIALS, [&](char *&cursor, idx_t at) {
+			const char c = content[at];
+			if (c == '\n') {
+				*cursor++ = c;
+				auto next = at + 1;
+				while (next < content.size() && (content[next] == ' ' || content[next] == '\t')) {
+					next++;
+				}
+				line_begin = next;
+				return next;
+			}
+			if (c == '#' || c == '>' ? at == line_begin : MarkdownEscapesAt(content, at, at_line_start)) {
 				*cursor++ = '\\';
 			}
-			*cursor++ = content[at];
+			*cursor++ = c;
 			return at + 1;
 		});
 		return static_cast<size_t>(end - data);
@@ -1850,7 +2383,9 @@ std::vector<MarkdownBlock> ParseBlocks(std::string_view markdown_str, bool with_
 	}
 
 	// Strip frontmatter before parsing with cmark
-	const std::string_view body = StripFrontmatter(markdown_str);
+	LineAttributes line_attributes;
+	std::string edited;
+	const std::string_view body = ExtractLineAttributes(StripFrontmatter(markdown_str), line_attributes, edited);
 
 	const CmarkArenaScope arena;
 	cmark_node *doc = ParseCmark(arena, body, CMARK_OPT_DEFAULT, GetCmarkExtensions().table);
@@ -1860,8 +2395,20 @@ std::vector<MarkdownBlock> ParseBlocks(std::string_view markdown_str, bool with_
 	}
 
 	SectionIdCounts id_counts;
+	DivAttributeCopier div_attributes(line_attributes.divs);
 	for (cmark_node *child = cmark_node_first_child(doc); child; child = cmark_node_next(child)) {
+		const size_t first = blocks.size();
 		EmitBlock(child, 1, block_order, blocks, id_counts, 0, false);
+		if (line_attributes.Empty() || first == blocks.size()) {
+			continue;
+		}
+		const int start_line = cmark_node_get_start_line(child);
+		auto &attributes = blocks[first].attributes;
+		div_attributes.Apply(start_line, attributes);
+		const auto type = cmark_node_get_type(child);
+		if (type == CMARK_NODE_HEADING || type == CMARK_NODE_CODE_BLOCK) {
+			line_attributes.ApplyOwn(start_line, attributes);
+		}
 	}
 
 	return blocks;
