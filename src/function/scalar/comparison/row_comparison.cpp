@@ -40,6 +40,9 @@ struct RowComparisonData final : public FunctionData {
 
 void CompareVectors(ExpressionType type, const Vector &left, const Vector &right, Vector &result) {
 	switch (type) {
+	case ExpressionType::COMPARE_EQUAL:
+		VectorOperations::Equals(left, right, result);
+		break;
 	case ExpressionType::COMPARE_LESSTHAN:
 		VectorOperations::LessThan(left, right, result);
 		break;
@@ -70,8 +73,13 @@ bool EvaluatesForFree(const Expression &expr) {
 }
 
 struct RowComparisonState final : public FunctionLocalState {
-	RowComparisonState(ClientContext &context, const BoundFunctionExpression &expr) : tied_rows(STANDARD_VECTOR_SIZE) {
-		const vector<LogicalType> types(2, LogicalType::BOOLEAN);
+	RowComparisonState(ClientContext &context, const BoundFunctionExpression &expr)
+	    : type(expr.BindInfo()->Cast<RowComparisonData>().type),
+	      strict(type == ExpressionType::COMPARE_LESSTHAN || type == ExpressionType::COMPARE_LESSTHANOREQUALTO
+	                 ? ExpressionType::COMPARE_LESSTHAN
+	                 : ExpressionType::COMPARE_GREATERTHAN),
+	      tied_rows(STANDARD_VECTOR_SIZE) {
+		const vector<LogicalType> types(3, LogicalType::BOOLEAN);
 		scratch.Initialize(context, types);
 		const auto &children = expr.GetChildren();
 		const auto width = children.size() / 2;
@@ -86,10 +94,27 @@ struct RowComparisonState final : public FunctionLocalState {
 		return make_uniq<RowComparisonState>(state.GetContext(), expr);
 	}
 
+	const ExpressionType type;
+	const ExpressionType strict;
 	DataChunk scratch;
 	SelectionVector tied_rows;
 	vector<bool> dense;
 };
+
+template <class FUN>
+void ForEachNull(const Vector &compared, idx_t count, const uint64_t *among, FUN &&fun) {
+	const auto valid = FlatVector::Validity(compared).GetData();
+	if (!valid) {
+		return;
+	}
+	for (idx_t word = 0; word * 64 < count; word++) {
+		auto nulls = ~valid[word];
+		nulls &= among ? among[word] : ValidityMask::EntryWithValidBits(MinValue<idx_t>(64, count - word * 64));
+		for (; nulls != 0; nulls &= nulls - 1) {
+			fun(word * 64 + CountZeros<uint64_t>::Trailing(nulls));
+		}
+	}
+}
 
 void PackComparison(const Vector &compared, idx_t count, uint64_t *holds, uint64_t *valid) {
 	const auto words = (count + 63) / 64;
@@ -141,26 +166,21 @@ void ComparePair(RowComparisonState &lstate, ExpressionType type, const Vector &
 	}
 }
 
-bool CompareRows(DataChunk &args, ExpressionState &state, uint64_t *holds, uint64_t *nulls) {
-	const auto type = state.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<RowComparisonData>().type;
-	const auto strict = type == ExpressionType::COMPARE_LESSTHAN || type == ExpressionType::COMPARE_LESSTHANOREQUALTO
-	                        ? ExpressionType::COMPARE_LESSTHAN
-	                        : ExpressionType::COMPARE_GREATERTHAN;
+void CompareRows(DataChunk &args, ExpressionState &state, uint64_t *holds, uint64_t *nulls) {
 	const auto width = args.ColumnCount() / 2;
 	D_ASSERT(width != 0);
 	const auto count = args.size();
 	const auto words = (count + 63) / 64;
 	auto &lstate = ExecuteFunctionState::GetFunctionState(state)->Cast<RowComparisonState>();
 	auto &executor = *state.root.executor;
-	uint64_t tied[ROW_MASK_WORDS];
-	uint64_t ordered[ROW_MASK_WORDS];
-	uint64_t equal[ROW_MASK_WORDS];
-	uint64_t valid[ROW_MASK_WORDS];
+	alignas(64) uint64_t tied[ROW_MASK_WORDS];
+	alignas(64) uint64_t ordered[ROW_MASK_WORDS];
+	alignas(64) uint64_t equal[ROW_MASK_WORDS];
+	alignas(64) uint64_t valid[ROW_MASK_WORDS];
 	std::fill_n(tied, words, ~uint64_t(0));
 	if (count % 64 != 0) {
 		tied[words - 1] = (uint64_t(1) << (count % 64)) - 1;
 	}
-	auto constant = true;
 	for (idx_t pair = 0;; pair++) {
 		const auto last = pair + 1 == width;
 		auto &left = args.data[pair];
@@ -169,7 +189,8 @@ bool CompareRows(DataChunk &args, ExpressionState &state, uint64_t *holds, uint6
 		if (lstate.dense[pair]) {
 			executor.ExecuteArgument(state, pair, nullptr, count, left);
 			executor.ExecuteArgument(state, width + pair, nullptr, count, right);
-			ComparePair(lstate, last ? type : strict, left, right, count, ordered, last ? nullptr : equal, valid);
+			ComparePair(lstate, last ? lstate.type : lstate.strict, left, right, count, ordered, last ? nullptr : equal,
+			            valid);
 			for (idx_t word = 0; word < words; word++) {
 				const auto rows = tied[word];
 				holds[word] |= rows & valid[word] & ordered[word];
@@ -181,7 +202,8 @@ bool CompareRows(DataChunk &args, ExpressionState &state, uint64_t *holds, uint6
 			const auto tied_count = lstate.tied_rows.SelectMask(tied, count);
 			executor.ExecuteArgument(state, pair, &lstate.tied_rows, tied_count, left);
 			executor.ExecuteArgument(state, width + pair, &lstate.tied_rows, tied_count, right);
-			ComparePair(lstate, last ? type : strict, left, right, tied_count, ordered, last ? nullptr : equal, valid);
+			ComparePair(lstate, last ? lstate.type : lstate.strict, left, right, tied_count, ordered,
+			            last ? nullptr : equal, valid);
 			std::fill_n(tied, words, uint64_t(0));
 			for (idx_t i = 0; i < tied_count; i++) {
 				const auto row = lstate.tied_rows.get_index(i);
@@ -197,35 +219,128 @@ bool CompareRows(DataChunk &args, ExpressionState &state, uint64_t *holds, uint6
 				}
 			}
 		}
-		constant = constant && left.GetVectorType() == VectorType::CONSTANT_VECTOR &&
-		           right.GetVectorType() == VectorType::CONSTANT_VECTOR;
 		if (!any_tied) {
 			break;
 		}
 	}
-	return constant;
+}
+
+const Vector &CompareFlat(RowComparisonState &lstate, idx_t column, ExpressionType type, const Vector &left,
+                          const Vector &right, idx_t count) {
+	auto &compared = lstate.scratch.data[column];
+	lstate.scratch.ResetColumn(column);
+	CompareVectors(type, left, right, compared);
+	if (compared.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+		const auto null = ConstantVector::IsNull(compared);
+		const auto value = !null && ConstantVector::GetData<bool>(compared)[0];
+		lstate.scratch.ResetColumn(column);
+		FlatVector::SetSize(compared, count);
+		std::fill_n(FlatVector::GetDataMutable<bool>(compared), count, value);
+		if (null) {
+			FlatVector::ValidityMutable(compared).SetAllInvalid(count);
+		}
+	}
+	return compared;
 }
 
 void RowComparisonFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	uint64_t holds[ROW_MASK_WORDS] {};
-	uint64_t nulls[ROW_MASK_WORDS] {};
-	const auto constant = CompareRows(args, state, holds, nulls);
+	const auto width = args.ColumnCount() / 2;
+	D_ASSERT(width != 0);
 	const auto count = args.size();
-	if (constant) {
-		result.SetVectorType(VectorType::CONSTANT_VECTOR);
-		ConstantVector::GetData<bool>(result)[0] = holds[0] & 1;
-		ConstantVector::SetNull(result, (nulls[0] & 1) != 0);
-		FlatVector::SetSize(result, count);
+	auto &lstate = ExecuteFunctionState::GetFunctionState(state)->Cast<RowComparisonState>();
+	auto &executor = *state.root.executor;
+	auto &tied_result = lstate.scratch.data[2];
+	idx_t pair = 0;
+	for (;; pair++) {
+		auto &left = args.data[pair];
+		auto &right = args.data[width + pair];
+		executor.ExecuteArgument(state, pair, nullptr, count, left);
+		executor.ExecuteArgument(state, width + pair, nullptr, count, right);
+		if (pair + 1 == width) {
+			CompareVectors(lstate.type, left, right, result);
+			return;
+		}
+		lstate.scratch.ResetColumn(2);
+		VectorOperations::Equals(left, right, tied_result);
+		if (tied_result.GetVectorType() != VectorType::CONSTANT_VECTOR || ConstantVector::IsNull(tied_result) ||
+		    !ConstantVector::GetData<bool>(tied_result)[0]) {
+			break;
+		}
+	}
+	CompareVectors(lstate.strict, args.data[pair], args.data[width + pair], result);
+	if (result.GetVectorType() == VectorType::CONSTANT_VECTOR) {
 		return;
 	}
-	FlatVector::SetSize(result, count);
-	auto data = FlatVector::GetDataMutable<bool>(result);
+	const auto data = FlatVector::GetDataMutable(result);
+	const auto tied = FlatVector::GetDataMutable(tied_result);
+	ForEachNull(result, count, nullptr, [&](idx_t row) { tied[row] = 0; });
+	uint8_t any_tied = 0;
 	for (idx_t row = 0; row < count; row++) {
-		data[row] = (holds[row / 64] >> (row % 64)) & 1;
+		any_tied |= tied[row];
 	}
-	for (idx_t word = 0; word * 64 < count; word++) {
-		for (auto bits = nulls[word]; bits != 0; bits &= bits - 1) {
-			FlatVector::SetNull(result, word * 64 + CountZeros<uint64_t>::Trailing(bits), true);
+	auto &validity = FlatVector::ValidityMutable(result);
+	auto owned = false;
+	const auto set_null = [&](idx_t row) {
+		if (!owned) {
+			if (validity.CanHaveNull()) {
+				validity.Copy(validity, count);
+			}
+			owned = true;
+		}
+		validity.SetInvalid(row);
+		tied[row] = 0;
+	};
+	alignas(64) uint64_t tied_mask[ROW_MASK_WORDS];
+	while (any_tied) {
+		pair++;
+		const auto last = pair + 1 == width;
+		const auto lazy = !lstate.dense[pair];
+		auto &left = args.data[pair];
+		auto &right = args.data[width + pair];
+		auto rows = count;
+		if (lazy) {
+			PackComparison(tied_result, count, tied_mask, nullptr);
+			rows = lstate.tied_rows.SelectMask(tied_mask, count);
+		}
+		const auto sel = lazy ? &lstate.tied_rows : nullptr;
+		executor.ExecuteArgument(state, pair, sel, rows, left);
+		executor.ExecuteArgument(state, width + pair, sel, rows, right);
+		const auto &ordered_result = CompareFlat(lstate, 0, last ? lstate.type : lstate.strict, left, right, rows);
+		const auto ordered = FlatVector::GetData(ordered_result);
+		const auto equal =
+		    last ? nullptr
+		         : FlatVector::GetData(CompareFlat(lstate, 1, ExpressionType::COMPARE_EQUAL, left, right, rows));
+		any_tied = 0;
+		if (lazy) {
+			const auto selected = lstate.tied_rows.data();
+			ForEachNull(ordered_result, rows, nullptr, [&](idx_t i) { set_null(selected[i]); });
+			if (last) {
+				for (idx_t i = 0; i < rows; i++) {
+					data[selected[i]] = ordered[i];
+				}
+				return;
+			}
+			for (idx_t i = 0; i < rows; i++) {
+				const auto row = selected[i];
+				data[row] = ordered[i];
+				tied[row] &= equal[i];
+				any_tied |= tied[row];
+			}
+			continue;
+		}
+		if (FlatVector::Validity(ordered_result).CanHaveNull()) {
+			PackComparison(tied_result, count, tied_mask, nullptr);
+			ForEachNull(ordered_result, count, tied_mask, set_null);
+		}
+		for (idx_t row = 0; row < count; row++) {
+			data[row] |= tied[row] & ordered[row];
+		}
+		if (last) {
+			return;
+		}
+		for (idx_t row = 0; row < count; row++) {
+			tied[row] &= equal[row];
+			any_tied |= tied[row];
 		}
 	}
 }
@@ -233,14 +348,14 @@ void RowComparisonFunction(DataChunk &args, ExpressionState &state, Vector &resu
 idx_t RowComparisonSelect(DataChunk &args, ExpressionState &state, optional_ptr<const SelectionVector> sel,
                           optional_ptr<SelectionVector> true_sel, optional_ptr<SelectionVector> false_sel) {
 	D_ASSERT(true_sel);
-	uint64_t holds[ROW_MASK_WORDS] {};
-	uint64_t nulls[ROW_MASK_WORDS] {};
+	alignas(64) uint64_t holds[ROW_MASK_WORDS] {};
+	alignas(64) uint64_t nulls[ROW_MASK_WORDS] {};
 	CompareRows(args, state, holds, nulls);
 	const auto count = args.size();
 	if (!false_sel) {
 		return true_sel->SelectMask(holds, count, sel.get());
 	}
-	uint64_t fails[ROW_MASK_WORDS];
+	alignas(64) uint64_t fails[ROW_MASK_WORDS];
 	for (idx_t word = 0; word * 64 < count; word++) {
 		fails[word] = ~holds[word];
 	}
