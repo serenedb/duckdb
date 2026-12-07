@@ -190,11 +190,21 @@ struct RegexLocalState : public FunctionLocalState {
 		D_ASSERT(info.constant_pattern);
 	}
 
+	RE2::SequentialMatcher &Matcher(int nsubmatch) {
+		if (!matcher || matcher_submatches != nsubmatch) {
+			matcher = make_uniq<RE2::SequentialMatcher>(constant_pattern, nsubmatch);
+			matcher_submatches = nsubmatch;
+		}
+		return *matcher;
+	}
+
 	RE2 constant_pattern;
 	//! Used by regexp_extract_all to pre-allocate the args
 	RegexStringPieceArgs group_buffer;
 	std::string rewrite;
 	std::string replaced;
+	unique_ptr<RE2::SequentialMatcher> matcher;
+	int matcher_submatches = 0;
 };
 
 class RegexPatternCache {
