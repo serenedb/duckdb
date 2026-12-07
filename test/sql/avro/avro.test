@@ -100,6 +100,34 @@ from read_avro(['data/avro/userdata1.avro', 'data/avro/users.avro'])
 ----
 schema mismatch in glob
 
+# files can be given together with the options to open them with
+query II
+select count(*), sum(id) from read_avro([{'filename': 'data/avro/userdata1.avro', 'file_size': 93561}, {'filename': 'data/avro/userdata2.avro'}]);
+----
+1998	1000991
+
+# the options reach the file system: the external file cache rejects an invalid one
+statement error
+select count(*) from read_avro([{'filename': 'data/avro/userdata1.avro', 'validate_external_file_cache': 'notabool'}]);
+----
+<REGEX>:.*file option "validate_external_file_cache".*BOOLEAN.*
+
+# the single-file function takes its file the same way
+query I
+select count(*) from read_single_avro_file('data/avro/userdata1.avro');
+----
+1000
+
+query I
+select count(*) from read_single_avro_file({'filename': 'data/avro/userdata1.avro', 'validate_external_file_cache': false});
+----
+1000
+
+statement error
+select count(*) from read_single_avro_file({'filename': 'data/avro/userdata1.avro', 'validate_external_file_cache': 'notabool'});
+----
+<REGEX>:.*file option "validate_external_file_cache".*BOOLEAN.*
+
 # example from readme
 query III
 FROM read_avro('data/avro/users.avro')

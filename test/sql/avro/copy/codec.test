@@ -53,6 +53,28 @@ SELECT count(*) FROM (SELECT * FROM src EXCEPT SELECT * FROM read_avro('{TEST_DI
 ----
 0
 
+# Enough rows that a block decompresses past the initial buffer.
+foreach codec deflate snappy zstandard
+
+statement ok
+COPY (select i a, ('row_' || i::VARCHAR) b from range(100000) t(i)) TO '{TEST_DIR}/codec_large_{codec}.avro' (FORMAT AVRO, CODEC '{codec}');
+
+query II
+select count(*), sum(a) from read_avro('{TEST_DIR}/codec_large_{codec}.avro');
+----
+100000	4999950000
+
+query I
+select count(*) from (
+	select a, b from read_avro('{TEST_DIR}/codec_large_{codec}.avro')
+	except
+	select i a, ('row_' || i::VARCHAR) b from range(100000) t(i)
+);
+----
+0
+
+endloop
+
 # Case-insensitive codec name.
 statement ok
 COPY (select 1 a) TO '{TEST_DIR}/codec_ci.avro' (FORMAT AVRO, CODEC 'DEFLATE');
