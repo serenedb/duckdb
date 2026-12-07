@@ -377,7 +377,7 @@ protected:
 	}
 
 private:
-	void AllocateBlock(idx_t payload_size);
+	void AllocatePage(const PageHeader &page_hdr);
 	//! Also rebases decoders, since pinning can move block.
 	void PinBlock();
 	void RebaseDecoders();

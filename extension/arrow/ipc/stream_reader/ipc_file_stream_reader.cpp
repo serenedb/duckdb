@@ -964,6 +964,9 @@ ArrowIpcMessageType IPCFileStreamReader::ReadNextMessage() {
 			throw UnexpectedToken(message_prefix.continuation_token);
 		}
 	} catch (SerializationException &e) {
+		if (host && host->End().IsValid() && message_start > host->End().GetIndex()) {
+			throw IOException("Arrow IPC stream is truncated, it ends inside a message");
+		}
 		// A stream may stop at a message boundary, but a pipe has no size to compare against
 		if (SequentialOffset() > message_start || message_start < file_reader->FileSize()) {
 			throw IOException("Arrow IPC stream is truncated, it ends inside a message prefix");

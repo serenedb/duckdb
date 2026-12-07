@@ -1,0 +1,10 @@
+# name: test/sql/copy/parquet/page_larger_than_its_body.test
+# description: A page whose uncompressed size is more than its compressed body can hold fails before its block is allocated
+# group: [parquet]
+
+require parquet
+
+statement error
+SELECT * FROM '{DATA_DIR}/parquet-testing/broken/zstd_page_larger_than_its_body.parquet'
+----
+header inconsistency, uncompressed_page_size 2147483647 is more than a page body of 16 bytes can hold

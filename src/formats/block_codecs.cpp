@@ -32,6 +32,8 @@ namespace {
 
 constexpr idx_t MIN_GROWN_BYTES = 64 * 1024;
 constexpr idx_t ZSTD_MAX_EXPANSION = 128 * 1024 / 4;
+constexpr idx_t LZ4_MAX_EXPANSION = 255;
+constexpr idx_t DEFLATE_MAX_EXPANSION = 1032;
 constexpr idx_t DEFLATE_FLUSH_BYTES = 16;
 constexpr int GZIP_WINDOW_BITS = MAX_WBITS + 16;
 constexpr int DEFLATE_MEMORY_LEVEL = 8;
@@ -132,6 +134,33 @@ data_ptr_t GrowAllocatedData(Allocator &allocator, AllocatedData &data, idx_t us
 		}
 	}
 	return data.get();
+}
+
+optional_idx MaxDecompressedSize(BlockCodec codec, idx_t compressed_size) {
+	idx_t expansion;
+	switch (codec) {
+	case BlockCodec::SNAPPY:
+		return SnappyMaxUncompressedLength(compressed_size);
+	case BlockCodec::ZSTD:
+		expansion = ZSTD_MAX_EXPANSION;
+		break;
+	case BlockCodec::LZ4:
+	case BlockCodec::LZ4_FRAME:
+	case BlockCodec::LZ4_HADOOP:
+		expansion = LZ4_MAX_EXPANSION;
+		break;
+	case BlockCodec::DEFLATE:
+	case BlockCodec::GZIP:
+	case BlockCodec::ZLIB:
+		expansion = DEFLATE_MAX_EXPANSION;
+		break;
+	default:
+		return optional_idx();
+	}
+	if (compressed_size > NumericLimits<idx_t>::Maximum() / expansion) {
+		return optional_idx();
+	}
+	return compressed_size * expansion;
 }
 
 bool TryGetZstdFrame(const_data_ptr_t data, idx_t size, ZstdFrame &frame) {
