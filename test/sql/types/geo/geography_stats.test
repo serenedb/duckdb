@@ -323,7 +323,7 @@ SELECT s.extent.x_min, s.extent.x_max FROM (SELECT stats(g::GEOMETRY) s FROM t_w
 query II
 EXPLAIN SELECT count(*) FROM t_wrap WHERE g::GEOGRAPHY('OGC:CRS84') && 'POINT(0 15)'::GEOGRAPHY('OGC:CRS84');
 ----
-physical_plan	<REGEX>:[\s\S]*Empty Result[\s\S]*
+physical_plan	<REGEX>:[\s\S]*EMPTY_RESULT[\s\S]*
 
 query I
 SELECT count(*) FROM t_wrap WHERE g::GEOGRAPHY('OGC:CRS84') && 'POINT(180 15)'::GEOGRAPHY('OGC:CRS84');

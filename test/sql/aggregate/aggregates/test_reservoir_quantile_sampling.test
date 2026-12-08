@@ -50,7 +50,7 @@ true
 query II
 EXPLAIN SELECT reservoir_quantile(x, 0.5) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM range(10) t(x);
 ----
-physical_plan	<REGEX>:.*Streaming Window.*
+physical_plan	<REGEX>:.*STREAMING_WINDOW.*
 
 query II
 SELECT r = (SELECT reservoir_quantile(x, 0.5, 20) FROM range(2000) t(x)), l = (SELECT reservoir_quantile(x, [0.25, 0.75], 20) FROM range(2000) t(x))
