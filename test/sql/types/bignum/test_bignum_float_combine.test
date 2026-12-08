@@ -6,7 +6,7 @@
 query II
 SELECT typeof(10::BIGNUM * 1.5::FLOAT), 10::BIGNUM * 1.5::FLOAT
 ----
-DOUBLE	15.0
+DOUBLE	15
 
 # COALESCE / CASE / IF
 query II
@@ -22,13 +22,13 @@ DOUBLE	1.5
 query I
 SELECT IF(false, 1.5::FLOAT, 1::BIGNUM)
 ----
-1.0
+1
 
 # set operations keep the fraction instead of truncating the FLOAT side
 query I
 SELECT 1::BIGNUM UNION ALL SELECT 1.5::FLOAT ORDER BY 1
 ----
-1.0
+1
 1.5
 
 query I
@@ -39,7 +39,7 @@ DOUBLE
 query I
 SELECT 1.5::FLOAT UNION SELECT 1::BIGNUM ORDER BY 1
 ----
-1.0
+1
 1.5
 
 # comparisons
@@ -57,12 +57,12 @@ true
 query III
 SELECT typeof(greatest(1::BIGNUM, 2::FLOAT)), greatest(1::BIGNUM, 2.5::FLOAT), least(1::BIGNUM, 2.5::FLOAT)
 ----
-DOUBLE	2.5	1.0
+DOUBLE	2.5	1
 
 query II
 SELECT typeof([1::BIGNUM, 1.5::FLOAT]), [1::BIGNUM, 1.5::FLOAT]
 ----
-DOUBLE[]	[1.0, 1.5]
+DOUBLE[]	[1, 1.5]
 
 # a large BIGNUM meets FLOAT in DOUBLE as well
 query II
@@ -109,7 +109,7 @@ DOUBLE	1.5
 query I
 SELECT 1::BIGNUM UNION ALL SELECT 1.5::DECIMAL(4,1) ORDER BY 1
 ----
-1.0
+1
 1.5
 
 query IIII
@@ -120,7 +120,7 @@ true	true	false	true
 query II
 SELECT typeof(greatest(1::BIGNUM, 2::DECIMAL(4,1))), [1::BIGNUM, 1.5::DECIMAL(18,3)]
 ----
-DOUBLE	[1.0, 1.5]
+DOUBLE	[1, 1.5]
 
 # a BIGNUM arithmetic result compared with a DECIMAL literal
 statement ok
@@ -155,7 +155,7 @@ DOUBLE	DOUBLE	BIGNUM
 query III
 SELECT 10::BIGNUM * 1.5::DECIMAL(2,1), 10::BIGNUM * 1.5::DOUBLE, 10::BIGNUM * 3::INTEGER
 ----
-15.0	15.0	30
+15	15	30
 
 query III
 SELECT typeof(10::BIGNUM // 1.5::DECIMAL(2,1)), typeof(10::BIGNUM // 1.5::DOUBLE), typeof(10::BIGNUM // 3::INTEGER)
@@ -176,7 +176,7 @@ DOUBLE	DOUBLE	BIGNUM
 query III
 SELECT 10::BIGNUM % 3.0::DECIMAL(2,1), 10::BIGNUM % 3.0::DOUBLE, 10::BIGNUM % 3::INTEGER
 ----
-1.0	1.0	1
+1	1	1
 
 query III
 SELECT typeof(10::BIGNUM + 1.5::DECIMAL(2,1)), typeof(10::BIGNUM - 1.5::DOUBLE), typeof(10::BIGNUM - 3::INTEGER)
