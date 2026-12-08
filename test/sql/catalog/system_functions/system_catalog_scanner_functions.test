@@ -89,60 +89,60 @@ foreach function duckdb_indexes duckdb_sequences duckdb_functions duckdb_trigger
 query II
 EXPLAIN SELECT database_name FROM {function}() WHERE schema_name = 's1';
 ----
-physical_plan	<REGEX>:.*Filters:.*schema_name.*s1.*
+physical_plan	<REGEX>:.*Column Filter:.*schema_name.*s1.*
 
 query II
 EXPLAIN SELECT database_name FROM {function}() WHERE database_name = 'db1';
 ----
-physical_plan	<REGEX>:.*Filters:.*database_name.*db1.*
+physical_plan	<REGEX>:.*Column Filter:.*database_name.*db1.*
 
 query II
 EXPLAIN SELECT database_name FROM {function}() WHERE lower(schema_name) = 's1';
 ----
-physical_plan	<REGEX>:.*Filters:.*lower\(schema_name\).*s1.*
+physical_plan	<REGEX>:.*Column Filter:.*lower\(schema_name\).*s1.*
 
 endloop
 
 query II
 EXPLAIN SELECT schema_name FROM duckdb_indexes() WHERE index_name = 'i1';
 ----
-physical_plan	<REGEX>:.*Filters:.*index_name.*i1.*
+physical_plan	<REGEX>:.*Column Filter:.*index_name.*i1.*
 
 query II
 EXPLAIN SELECT schema_name FROM duckdb_sequences() WHERE sequence_name = 'seq1';
 ----
-physical_plan	<REGEX>:.*Filters:.*sequence_name.*seq1.*
+physical_plan	<REGEX>:.*Column Filter:.*sequence_name.*seq1.*
 
 query II
 EXPLAIN SELECT schema_name FROM duckdb_functions() WHERE function_name = 'm1';
 ----
-physical_plan	<REGEX>:.*Filters:.*function_name.*m1.*
+physical_plan	<REGEX>:.*Column Filter:.*function_name.*m1.*
 
 # non-identity predicates stay above the scan
 query II
 EXPLAIN SELECT index_name FROM duckdb_indexes() WHERE is_unique;
 ----
-physical_plan	<!REGEX>:.*Filters:.*
+physical_plan	<!REGEX>:.*Column Filter:.*
 
 query II
 EXPLAIN SELECT sequence_name FROM duckdb_sequences() WHERE comment = 'x';
 ----
-physical_plan	<!REGEX>:.*Filters:.*
+physical_plan	<!REGEX>:.*Column Filter:.*
 
 query II
 EXPLAIN SELECT function_name FROM duckdb_functions() WHERE comment = 'x';
 ----
-physical_plan	<!REGEX>:.*Filters:.*
+physical_plan	<!REGEX>:.*Column Filter:.*
 
 query II
 EXPLAIN SELECT trigger_name FROM duckdb_triggers() WHERE comment = 'x';
 ----
-physical_plan	<!REGEX>:.*Filters:.*
+physical_plan	<!REGEX>:.*Column Filter:.*
 
 query II
 EXPLAIN SELECT schema_name FROM duckdb_schemas() WHERE comment = 'x';
 ----
-physical_plan	<!REGEX>:.*Filters:.*
+physical_plan	<!REGEX>:.*Column Filter:.*
 
 # ------------------------------------------------------------------------------------------------
 # 2. Look-alike columns are not identity columns of the scanned entry and stay above the scan
@@ -152,12 +152,12 @@ physical_plan	<!REGEX>:.*Filters:.*
 query II
 EXPLAIN SELECT index_name FROM duckdb_indexes() WHERE table_name = 't1';
 ----
-physical_plan	<!REGEX>:.*Filters:.*
+physical_plan	<!REGEX>:.*Column Filter:.*
 
 query II
 EXPLAIN SELECT index_name FROM duckdb_indexes() WHERE table_oid = 0;
 ----
-physical_plan	<!REGEX>:.*Filters:.*
+physical_plan	<!REGEX>:.*Column Filter:.*
 
 query III
 SELECT database_name, schema_name, index_name FROM duckdb_indexes() WHERE table_name = 't1' ORDER BY ALL;
@@ -169,17 +169,17 @@ db2	s1	i1
 query II
 EXPLAIN SELECT trigger_name FROM duckdb_triggers() WHERE table_name = 't1';
 ----
-physical_plan	<!REGEX>:.*Filters:.*
+physical_plan	<!REGEX>:.*Column Filter:.*
 
 query II
 EXPLAIN SELECT trigger_name FROM duckdb_triggers() WHERE trigger_name = 'trg_db1';
 ----
-physical_plan	<!REGEX>:.*Filters:.*
+physical_plan	<!REGEX>:.*Column Filter:.*
 
 query II
 EXPLAIN SELECT trigger_name FROM duckdb_triggers() WHERE trigger_oid = 0;
 ----
-physical_plan	<!REGEX>:.*Filters:.*
+physical_plan	<!REGEX>:.*Column Filter:.*
 
 query III
 SELECT database_name, schema_name, trigger_name FROM duckdb_triggers() WHERE table_name = 't1' ORDER BY ALL;
@@ -196,7 +196,7 @@ db1
 query II
 EXPLAIN SELECT function_name FROM duckdb_functions() WHERE database_oid = '0';
 ----
-physical_plan	<!REGEX>:.*Filters:.*
+physical_plan	<!REGEX>:.*Column Filter:.*
 
 query I
 SELECT count(*) > 0 FROM duckdb_functions() WHERE database_oid = (SELECT database_oid FROM duckdb_functions() WHERE database_name = 'db1' LIMIT 1);
@@ -369,7 +369,7 @@ true
 query II
 EXPLAIN SELECT row_number() OVER () AS ord, * FROM duckdb_functions() WHERE database_name = 'db1';
 ----
-physical_plan	<REGEX>:.*Filters: database_name = 'db1'.*
+physical_plan	<REGEX>:.*Column Filter: database_name = 'db1'.*
 
 statement ok
 CREATE TABLE pruned_duckdb_functions AS SELECT row_number() OVER () AS ord, * FROM duckdb_functions() WHERE database_name IN ('db1', 'db2');
@@ -396,7 +396,7 @@ SET VARIABLE s2_oid = (SELECT oid FROM duckdb_schemas() WHERE database_name = 'd
 query II
 EXPLAIN SELECT schema_name FROM duckdb_schemas() WHERE oid = getvariable('s2_oid');
 ----
-physical_plan	<REGEX>:.*Filters:.*oid = \d+.*
+physical_plan	<REGEX>:.*Column Filter:.*oid = \d+.*
 
 query II
 SELECT database_name, schema_name FROM duckdb_schemas() WHERE oid = getvariable('s2_oid');
@@ -469,7 +469,7 @@ foreach function duckdb_indexes duckdb_sequences duckdb_functions duckdb_trigger
 query II
 EXPLAIN SELECT database_name FROM {function}() WHERE schema_name::INTEGER = 1;
 ----
-physical_plan	<!REGEX>:.*Filters:.*
+physical_plan	<!REGEX>:.*Column Filter:.*
 
 endloop
 
@@ -507,7 +507,7 @@ SELECT count(*) FROM pg_catalog.pg_proc WHERE proname = 'm1';
 query II
 EXPLAIN ANALYZE SELECT proname FROM pg_catalog.pg_proc WHERE proname = 'm1';
 ----
-analyzed_plan	<REGEX>:.*Filters: function_name = 'm1'.*Entries Scanned: 4/.*
+analyzed_plan	<REGEX>:.*Column Filter: function_name = 'm1'.*Entries Scanned: 4/.*
 
 query I
 SELECT count(*) FROM pg_catalog.pg_class WHERE relname = 'i1';

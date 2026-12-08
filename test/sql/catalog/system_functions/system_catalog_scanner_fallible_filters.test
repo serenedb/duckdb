@@ -68,17 +68,17 @@ foreach function duckdb_tables duckdb_views duckdb_columns
 query II
 EXPLAIN SELECT database_name FROM {function}() WHERE schema_name::INTEGER = 1;
 ----
-physical_plan	<REGEX>:.*Filter.*CAST\(schema_name AS INTEGER\) = 1.*
+physical_plan	<REGEX>:.*FILTER.*CAST\(schema_name AS INTEGER\) = 1.*
 
 query II
 EXPLAIN SELECT database_name FROM {function}() WHERE schema_name::INTEGER = 1;
 ----
-physical_plan	<!REGEX>:.*Filters:.*
+physical_plan	<!REGEX>:.*Column Filter:.*
 
 query II
 EXPLAIN SELECT database_name FROM {function}() WHERE TRY_CAST(schema_name AS INTEGER) = 1;
 ----
-physical_plan	<REGEX>:.*Filters:.*schema_name.*
+physical_plan	<REGEX>:.*Column Filter:.*schema_name.*
 
 endloop
 

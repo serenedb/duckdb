@@ -261,28 +261,28 @@ SELECT count(*) FROM duckdb_tables() WHERE table_name = uuid()::VARCHAR;
 query II
 EXPLAIN SELECT schema_name FROM duckdb_tables() WHERE table_name = 't1';
 ----
-physical_plan	<REGEX>:.*Filters:.*table_name.*t1.*
+physical_plan	<REGEX>:.*Column Filter:.*table_name.*t1.*
 
 query II
 EXPLAIN SELECT schema_name FROM duckdb_tables() WHERE lower(table_name) = 't1';
 ----
-physical_plan	<REGEX>:.*Filters:.*lower\(table_name\).*t1.*
+physical_plan	<REGEX>:.*Column Filter:.*lower\(table_name\).*t1.*
 
 query II
 EXPLAIN SELECT column_name FROM duckdb_columns() WHERE schema_name = 's1';
 ----
-physical_plan	<REGEX>:.*Filters:.*schema_name.*s1.*
+physical_plan	<REGEX>:.*Column Filter:.*schema_name.*s1.*
 
 query II
 EXPLAIN SELECT column_name FROM duckdb_columns() WHERE table_name = 't1';
 ----
-physical_plan	<REGEX>:.*Filters:.*table_name.*t1.*
+physical_plan	<REGEX>:.*Column Filter:.*table_name.*t1.*
 
 # a non-identity predicate is not
 query II
 EXPLAIN SELECT table_name FROM duckdb_columns() WHERE column_name = 'i';
 ----
-physical_plan	<!REGEX>:.*Filters:.*
+physical_plan	<!REGEX>:.*Column Filter:.*
 
 # ------------------------------------------------------------------------------------------------
 # 6. EXPLAIN ANALYZE: entry counters
