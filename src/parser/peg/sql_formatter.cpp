@@ -579,7 +579,7 @@ string SQLFormatter::FormatMultiline(const string &sql, const vector<MatcherToke
 			    "XMLTABLE",   "XMLEXISTS", "BIGINT",        "BIT",         "BOOLEAN", "CHAR",          "CHARACTER",
 			    "DEC",        "DECIMAL",   "FLOAT",         "INT",         "INTEGER", "INTERVAL",      "MAP",
 			    "NATIONAL",   "NCHAR",     "NUMERIC",       "PRECISION",   "REAL",    "SMALLINT",      "STRUCT",
-			    "TIME",       "TIMESTAMP", "VARCHAR",
+			    "TIME",       "TIMESTAMP", "TUPLE",         "VARCHAR",
 			};
 			const StaticStringSet no_space_before_paren(NO_SPACE_BEFORE_PAREN);
 			if (prev_was_keyword && !no_space_before_paren.Contains(prev_keyword) && !at_line_start) {
