@@ -3,6 +3,7 @@ add_library_unity(
   OBJECT
   pushdown_aggregate.cpp
   pushdown_cross_product.cpp
+  pushdown_expression_get.cpp
   pushdown_filter.cpp
   pushdown_filter_join.cpp
   pushdown_get.cpp

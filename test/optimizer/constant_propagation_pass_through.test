@@ -1,5 +1,5 @@
 # name: test/optimizer/constant_propagation_pass_through.test
-# description: Constant propagation keeps the columns a projection passes through, so the projection stays removable
+# description: Constant propagation keeps the columns a projection passes through, so the projection stays removable, and a filter pushed onto a one-row VALUES folds over its constants
 # group: [optimizer]
 
 statement ok
@@ -53,3 +53,38 @@ query I
 WITH params AS (SELECT 7 AS a), passed AS (SELECT a FROM params) SELECT count(*) FROM t JOIN passed p ON t.g = p.a;
 ----
 1
+
+query II
+EXPLAIN SELECT count(*) FROM (VALUES (2, 1)) a(k, v) LEFT JOIN t ON t.g = a.k WHERE a.v = 0;
+----
+logical_opt	<REGEX>:.*EMPTY_RESULT.*
+
+query I
+SELECT count(*) FROM (VALUES (2, 1)) a(k, v) LEFT JOIN t ON t.g = a.k WHERE a.v = 0;
+----
+0
+
+query II
+EXPLAIN SELECT count(*) FROM (VALUES (2, 1)) a(k, v) LEFT JOIN t ON t.g = a.k WHERE a.v = 1;
+----
+logical_opt	<!REGEX>:.*FILTER.*
+
+query I
+SELECT count(*) FROM (VALUES (2, 1)) a(k, v) LEFT JOIN t ON t.g = a.k WHERE a.v = 1;
+----
+1
+
+query II
+EXPLAIN SELECT count(*) FROM (VALUES (2, 1), (3, 0)) a(k, v) LEFT JOIN t ON t.g = a.k WHERE a.v = 0;
+----
+logical_opt	<REGEX>:.*FILTER.*
+
+query I
+SELECT count(*) FROM (VALUES (2, 1), (3, 0)) a(k, v) LEFT JOIN t ON t.g = a.k WHERE a.v = 0;
+----
+1
+
+statement error
+SELECT count(*) FROM (VALUES ('abc', 1)) a(s, v) LEFT JOIN t ON t.g = a.v WHERE CAST(a.s AS INTEGER) = 0;
+----
+Could not convert string 'abc' to INT32

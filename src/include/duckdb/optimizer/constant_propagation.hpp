@@ -22,6 +22,7 @@ public:
 	explicit ConstantPropagation(ClientContext &context);
 
 	void Optimize(LogicalOperator &op);
+	void RewriteFilters(LogicalOperator &child, vector<unique_ptr<Expression>> &filters);
 
 private:
 	using ConstantMap = column_binding_map_t<Value>;
