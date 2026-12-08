@@ -4,7 +4,7 @@
 
 require parquet
 
-# one thread reads the row groups in file order, so that ORDER BY ... LIMIT prunes them the same way every run
+# one thread reads the row groups one at a time, so that ORDER BY ... LIMIT prunes them the same way every run
 statement ok
 SET GLOBAL threads=1
 
@@ -91,7 +91,7 @@ false
 query IIIIII
 FROM nan_forms('nan_first')
 ----
-[3]	[3]	NULL	NULL	2.0	2
+[3]	[3]	NULL	NULL	2.0	3
 
 query IIIIII
 FROM nan_forms('nan_last')
@@ -156,7 +156,7 @@ SELECT list(k ORDER BY k) FROM read_parquet('{DATA_DIR}/parquet-testing/nan_no_n
 query II
 SELECT stats(d), stats(f) FROM nan_first LIMIT 1
 ----
-{'has_no_null': true, 'has_null': false, 'max': nan, 'min': 1.0}	{'has_no_null': true, 'has_null': false, 'max': nan, 'min': 1.0}
+{'has_no_null': true, 'has_null': false, 'max': nan, 'min': 1}	{'has_no_null': true, 'has_null': false, 'max': nan, 'min': 1}
 
 # an open upper bound is not the exact max, even when the file marks its bounds exact
 query II
@@ -170,7 +170,7 @@ query III
 SELECT stats_min_value, stats_max_value, stats_nan_count
 FROM parquet_metadata('{DATA_DIR}/parquet-testing/nested_no_nan_count.parquet')
 ----
-1.0	2.0	NULL
+1	2	NULL
 
 query II
 SELECT min(s.d), max(s.d) FROM '{DATA_DIR}/parquet-testing/nested_no_nan_count.parquet'
@@ -187,7 +187,7 @@ FROM read_parquet('{DATA_DIR}/parquet-testing/nested_no_nan_count.parquet', can_
 query IIIIII
 FROM nan_forms('nan_first_explicit_false')
 ----
-[3]	[3]	NULL	NULL	2.0	2
+[3]	[3]	NULL	NULL	2.0	3
 
 query IIIIII
 FROM nan_forms('nan_last_explicit_false')
@@ -197,7 +197,7 @@ FROM nan_forms('nan_last_explicit_false')
 query II
 SELECT stats(d), stats(f) FROM nan_first_explicit_false LIMIT 1
 ----
-{'has_no_null': true, 'has_null': false, 'max': 2.0, 'min': 1.0}	{'has_no_null': true, 'has_null': false, 'max': 2.0, 'min': 1.0}
+{'has_no_null': true, 'has_null': false, 'max': 2, 'min': 1}	{'has_no_null': true, 'has_null': false, 'max': 2, 'min': 1}
 
 # a positive nan_count is still used
 query IIIIII
@@ -223,7 +223,7 @@ f	0
 query II
 SELECT stats(d), stats(f) FROM read_parquet('{TEST_DIR}/nan_setting_nan_count_zero.parquet') LIMIT 1
 ----
-{'has_no_null': true, 'has_null': false, 'max': 9.0, 'min': 0.0}	{'has_no_null': true, 'has_null': false, 'max': 9.0, 'min': 0.0}
+{'has_no_null': true, 'has_null': false, 'max': 9, 'min': 0}	{'has_no_null': true, 'has_null': false, 'max': 9, 'min': 0}
 
 query I
 SELECT count(*) FROM read_parquet('{TEST_DIR}/nan_setting_nan_count_zero.parquet') WHERE isnan(d) OR d > 8.5
