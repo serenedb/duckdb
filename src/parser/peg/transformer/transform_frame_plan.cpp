@@ -35,43 +35,58 @@ static bool IsDynamicChild(const TransformChildPlan &child) {
 	return child.kind != TransformChildKind::REQUIRED && child.kind != TransformChildKind::OPTIONAL;
 }
 
+namespace {
+
 //! The items of a dynamic (list or repeat) child, in grammar order
-static vector<reference<ParseResult>> PlannedDynamicItems(ListParseResult &list_pr, const TransformChildPlan &child) {
-	vector<reference<ParseResult>> items;
-	switch (child.kind) {
-	case TransformChildKind::LIST:
-		return PEGTransformerFactory::ExtractParseResultsFromList(PlannedChild(list_pr, child));
-	case TransformChildKind::OPTIONAL_LIST: {
-		auto content = PlannedOptionalChild(list_pr, child);
-		if (content) {
-			return PEGTransformerFactory::ExtractParseResultsFromList(*content);
+struct PlannedDynamicItems {
+	PlannedDynamicItems() = default;
+	PlannedDynamicItems(ListParseResult &list_pr, const TransformChildPlan &child) {
+		switch (child.kind) {
+		case TransformChildKind::LIST:
+			SetList(PlannedChild(list_pr, child));
+			break;
+		case TransformChildKind::OPTIONAL_LIST: {
+			auto content = PlannedOptionalChild(list_pr, child);
+			if (content) {
+				SetList(*content);
+			}
+			break;
 		}
-		return items;
-	}
-	case TransformChildKind::REPEAT: {
-		auto repeat_children = PlannedChild(list_pr, child).Cast<RepeatParseResult>().GetChildren();
-		items.reserve(repeat_children.size());
-		for (idx_t i = 0; i < repeat_children.size(); i++) {
-			items.push_back(repeat_children[i]);
+		case TransformChildKind::REPEAT:
+			repeat = PlannedChild(list_pr, child).Cast<RepeatParseResult>().GetChildren();
+			count = repeat.size();
+			break;
+		case TransformChildKind::OPTIONAL_REPEAT: {
+			auto content = PlannedOptionalChild(list_pr, child);
+			if (content) {
+				repeat = content->Cast<RepeatParseResult>().GetChildren();
+				count = repeat.size();
+			}
+			break;
 		}
-		return items;
-	}
-	case TransformChildKind::OPTIONAL_REPEAT: {
-		auto content = PlannedOptionalChild(list_pr, child);
-		if (!content) {
-			return items;
+		default:
+			throw InternalException("Unexpected dynamic transformer child kind");
 		}
-		auto repeat_children = content->Cast<RepeatParseResult>().GetChildren();
-		items.reserve(repeat_children.size());
-		for (idx_t i = 0; i < repeat_children.size(); i++) {
-			items.push_back(repeat_children[i]);
+	}
+
+	void SetList(ParseResult &list_p) {
+		list = list_p;
+		count = PEGTransformerFactory::CountParseResultsFromList(list_p);
+	}
+
+	ParseResult &Get(idx_t index) const {
+		if (list) {
+			return PEGTransformerFactory::GetParseResultFromList(*list, index);
 		}
-		return items;
+		return repeat[index].get();
 	}
-	default:
-		throw InternalException("Unexpected dynamic transformer child kind");
-	}
-}
+
+	optional_ptr<ParseResult> list;
+	unsafe_array_ptr<reference<ParseResult>> repeat {nullptr, 0};
+	idx_t count = 0;
+};
+
+} // namespace
 
 void PEGTransformerFactory::InitializePlannedTrampoline(PEGTransformer &transformer,
                                                         GeneratedTransformProcess &process) {
@@ -84,8 +99,7 @@ void PEGTransformerFactory::InitializePlannedTrampoline(PEGTransformer &transfor
 	// the dynamic child decides how many slots the frame needs: the plan counts it as one slot, and its items take
 	// one each. Kept in idx_t, added before the one is taken off: with no items, size() - 1 wraps in size_t, which
 	// is 32 bits wide on some platforms.
-	vector<reference<ParseResult>> dynamic_items;
-	idx_t dynamic_item_count = 0;
+	PlannedDynamicItems dynamic_items;
 	idx_t slot_count = plan.fixed_slots;
 	if (plan.has_dynamic) {
 		for (idx_t i = 0; i < plan.child_count; i++) {
@@ -94,9 +108,9 @@ void PEGTransformerFactory::InitializePlannedTrampoline(PEGTransformer &transfor
 				break;
 			}
 		}
-		dynamic_item_count = dynamic_items.size();
-		slot_count = slot_count + dynamic_item_count - 1;
+		slot_count = slot_count + dynamic_items.count - 1;
 	}
+	auto dynamic_item_count = dynamic_items.count;
 	process.ReserveChildSlots(slot_count);
 	// children are pushed last-first, so the first child in grammar order is transformed first
 	for (idx_t i = 0; i < plan.child_count; i++) {
@@ -118,7 +132,7 @@ void PEGTransformerFactory::InitializePlannedTrampoline(PEGTransformer &transfor
 		}
 		default:
 			for (idx_t item_idx = dynamic_item_count; item_idx > 0; item_idx--) {
-				process.PushChild({transformer.GetRule(child.rule), dynamic_items[item_idx - 1].get()},
+				process.PushChild({transformer.GetRule(child.rule), dynamic_items.Get(item_idx - 1)},
 				                  slot + item_idx - 1);
 			}
 			break;
