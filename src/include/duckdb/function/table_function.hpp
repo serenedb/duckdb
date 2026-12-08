@@ -313,6 +313,7 @@ struct GetPartitionStatsInput {
 	const BoundTableFunction &table_function;
 	optional_ptr<const FunctionData> bind_data;
 	bool row_groups = false;
+	bool keep_layout = false;
 	optional_idx max_row_groups;
 };
 

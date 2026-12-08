@@ -407,6 +407,13 @@ void DuckTransaction::SetModifications(DatabaseModificationType type) {
 	}
 }
 
+void DuckTransaction::KeepRowIds() {
+	lock_guard<mutex> guard(lock_keys_lock);
+	if (!vacuum_lock) {
+		vacuum_lock = GetTransactionManager().SharedVacuumLock();
+	}
+}
+
 unique_ptr<StorageLockKey> DuckTransaction::TryGetCheckpointLock() {
 	lock_guard<mutex> guard(lock_keys_lock);
 	if (!checkpoint_lock) {

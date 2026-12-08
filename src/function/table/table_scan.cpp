@@ -1324,6 +1324,9 @@ vector<PartitionStatistics> TableScanGetPartitionStats(ClientContext &context, G
 	    storage.GetRowGroupCountWithoutLoading(context) > input.max_row_groups.GetIndex()) {
 		return {};
 	}
+	if (input.keep_layout) {
+		DuckTransaction::Get(context, storage.GetAttached()).KeepRowIds();
+	}
 	return storage.GetPartitionStats(context);
 }
 
