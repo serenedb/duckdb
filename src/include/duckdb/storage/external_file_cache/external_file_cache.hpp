@@ -612,8 +612,9 @@ public:
 	//! concurrently, and never become cache blocks
 	void ReadInto(InputFile &file, idx_t offset, data_ptr_t target, idx_t size);
 
-	//! Whether external file reads go through the cache; turning it off drops the blocks of backed files, while current
-	//! pins keep their bytes
+	//! Whether external file reads go through the cache; turning it off forgets the files no open file holds and drops
+	//! the blocks of backed files, while current pins keep their bytes, and an open checks a file it still knows
+	//! against the file before it trusts it again
 	void SetEnabled(bool enabled);
 	bool IsEnabled() const {
 		return enabled.load(std::memory_order_relaxed);
@@ -659,6 +660,7 @@ private:
 		shared_ptr<ExternalFileCacheBlocks> blocks;
 		//! Whether the version is still being written: only its writer uses the blocks
 		bool writing = false;
+		bool unconfirmed = false;
 	};
 	//! Who is told of a fetch: the log that names the bytes it read, and the query that asked for them and counts them
 	struct FetchReport {
