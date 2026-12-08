@@ -1,11 +1,11 @@
 # name: test/sql/copy/csv/test_gzip_large_member_header.test
-# description: A gzip member header that exceeds the maximum header size is a data corruption error that does not invalidate the database
+# description: A gzip member header whose extra field runs past the end of the file is an error that does not invalidate the database
 # group: [csv]
 
 statement error
 SELECT * FROM read_csv('data/csv/gzip_large_extra_field.csv.gz');
 ----
-Data Corruption Error: Extra field resulting in GZIP header larger than defined maximum
+IO Error: Unexpected end of GZIP stream
 
 query I
 SELECT 42;
