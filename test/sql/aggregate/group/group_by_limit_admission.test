@@ -11,27 +11,27 @@ CREATE TABLE t AS SELECT i, (i % 1000) * 1000000007 AS g, (i % 7)::VARCHAR AS s,
 query II
 EXPLAIN SELECT g, count(*) FROM t GROUP BY g LIMIT 10
 ----
-physical_plan	<REGEX>:.*Top Key Filter[^╭]*Limit: 10 .*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER[^╭]*Limit: 10 .*
 
 query II
 EXPLAIN SELECT DISTINCT s FROM t LIMIT 3
 ----
-physical_plan	<REGEX>:.*Limited Distinct.*
+physical_plan	<REGEX>:.*LIMITED_DISTINCT.*
 
 query II
 EXPLAIN SELECT g, count(*) FROM t GROUP BY g LIMIT 5 OFFSET 3
 ----
-physical_plan	<REGEX>:.*Top Key Filter[^╭]*Limit: 8 .*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER[^╭]*Limit: 8 .*
 
 query II
 EXPLAIN SELECT g, count(*) FROM t GROUP BY g HAVING count(*) > 0 LIMIT 10
 ----
-physical_plan	<!REGEX>:.*Top Key Filter.*
+physical_plan	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT g, count(DISTINCT s) FROM t GROUP BY g LIMIT 10
 ----
-physical_plan	<REGEX>:.*Top Key Filter[^╭]*Limit: 10 .*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER[^╭]*Limit: 10 .*
 
 query II
 SELECT count(*), bool_and(cd = 7) FROM (SELECT g, count(DISTINCT s) AS cd FROM t GROUP BY g LIMIT 10)
@@ -41,12 +41,12 @@ SELECT count(*), bool_and(cd = 7) FROM (SELECT g, count(DISTINCT s) AS cd FROM t
 query II
 EXPLAIN SELECT g, count(*) FROM t GROUP BY g ORDER BY g LIMIT 10
 ----
-physical_plan	<REGEX>:.*Top Key Filter[^╭]*Limit: 10 .*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER[^╭]*Limit: 10 .*
 
 query II
 EXPLAIN SELECT g, count(*) FROM t GROUP BY g ORDER BY count(*) DESC, g LIMIT 10
 ----
-physical_plan	<!REGEX>:.*Top Key Filter.*
+physical_plan	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 SELECT count(*), bool_and(c = 2000 AND sm = (SELECT sum(i) FROM t WHERE t.g = r.g)) FROM (SELECT g, count(*) AS c, sum(i) AS sm FROM t GROUP BY g LIMIT 10) r
@@ -186,7 +186,7 @@ CREATE TABLE w AS SELECT i // 7 AS a, (1000 + i % 50)::INTEGER AS b FROM range(2
 query II
 EXPLAIN SELECT a, b, count(*) FROM w GROUP BY a, b ORDER BY a, b LIMIT 4
 ----
-physical_plan	<REGEX>:.*__internal_compress_integral.*Top Key Filter[^╭]*Limit: 4 [^╭]*Dynamic Filter: true.*
+physical_plan	<REGEX>:.*__internal_compress_integral.*TOP_KEY_FILTER[^╭]*Limit: 4 [^╭]*Dynamic Filter: true.*
 
 query III
 SELECT a, b, count(*) FROM w GROUP BY a, b ORDER BY a, b LIMIT 4
@@ -219,7 +219,7 @@ CREATE TABLE days AS SELECT DATE '2024-01-01' + (i // 10000)::INTEGER AS day, i 
 query II
 EXPLAIN SELECT day, count(*) FROM days GROUP BY day ORDER BY day DESC LIMIT 3
 ----
-physical_plan	<REGEX>:.*Top Key Filter[^╭]*DESC NULLS LAST.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER[^╭]*DESC NULLS LAST.*
 
 query II
 SELECT day, count(*) FROM days GROUP BY day ORDER BY day DESC LIMIT 3
@@ -315,7 +315,7 @@ CREATE TABLE skewed AS SELECT CASE WHEN i % 10 = 0 THEN i ELSE 0 END AS k FROM r
 query II
 EXPLAIN SELECT k, count(*) FROM skewed GROUP BY k LIMIT 10
 ----
-physical_plan	<REGEX>:.*Top Key Filter[^╭]*DESC NULLS LAST[^╭]*Dynamic Filter: true.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER[^╭]*DESC NULLS LAST[^╭]*Dynamic Filter: true.*
 
 query II
 SELECT count(*), bool_and(c = (SELECT count(*) FROM skewed s WHERE s.k = r.k)) FROM (SELECT k, count(*) AS c FROM skewed GROUP BY k LIMIT 10) r
@@ -325,7 +325,7 @@ SELECT count(*), bool_and(c = (SELECT count(*) FROM skewed s WHERE s.k = r.k)) F
 query II
 EXPLAIN SELECT k, count(*) FROM d GROUP BY k LIMIT 10
 ----
-physical_plan	<REGEX>:.*Top Key Filter[^╭]*ASC NULLS LAST[^╭]*Dynamic Filter: true.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER[^╭]*ASC NULLS LAST[^╭]*Dynamic Filter: true.*
 
 statement ok
 CREATE TABLE fallback AS SELECT i % 2 = 0 AS b, CASE WHEN i < 122880 THEN NULL ELSE i % 1000 END AS k FROM range(3 * 122880) r(i)
@@ -367,7 +367,7 @@ ROLLBACK
 query II
 EXPLAIN WITH RECURSIVE q(i, x) AS (SELECT 0, range FROM range(10000) UNION ALL SELECT i + 1, x + 100000 * c FROM (SELECT i, x, count(*) AS c FROM q GROUP BY i, x ORDER BY x LIMIT 100) t WHERE i < 3) SELECT i, count(*), min(x), max(x) FROM q GROUP BY i ORDER BY i
 ----
-physical_plan	<REGEX>:.*Top Key Filter[^╭]*Limit: 100 .*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER[^╭]*Limit: 100 .*
 
 query IIII
 WITH RECURSIVE q(i, x) AS (SELECT 0, range FROM range(10000) UNION ALL SELECT i + 1, x + 100000 * c FROM (SELECT i, x, count(*) AS c FROM q GROUP BY i, x ORDER BY x LIMIT 100) t WHERE i < 3) SELECT i, count(*), min(x), max(x) FROM q GROUP BY i ORDER BY i
