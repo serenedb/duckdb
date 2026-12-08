@@ -16,7 +16,7 @@ EXPLAIN (ANALYZE, FORMAT JSON)
 SELECT p.s.nested.a FROM read_parquet('{TEST_DIR}/join_filter_struct_projection.parquet') p
 JOIN (VALUES (4500::BIGINT), (4502::BIGINT)) q(x) ON p.s.nested.a = q.x;
 ----
-analyzed_plan	<REGEX>:.*"Function": "READ_PARQUET",.*"Projections": "s.nested.a",.*"Dynamic Filters":.*"row_groups_scanned": 1,.*
+analyzed_plan	<REGEX>:.*"Function": "READ_PARQUET",.*"Projections": "s.nested.a",.*"Dynamic Column Filter":.*"row_groups_scanned": 1,.*
 
 # Retaining the substruct must not require the sibling field.
 query II
@@ -24,7 +24,7 @@ EXPLAIN (ANALYZE, FORMAT JSON)
 SELECT p.s.nested FROM read_parquet('{TEST_DIR}/join_filter_struct_projection.parquet') p
 JOIN (VALUES (4500::BIGINT), (4502::BIGINT)) q(x) ON p.s.nested.a = q.x;
 ----
-analyzed_plan	<REGEX>:.*"Function": "READ_PARQUET",.*"Projections": "s.nested",.*"Dynamic Filters":.*"row_groups_scanned": 1,.*
+analyzed_plan	<REGEX>:.*"Function": "READ_PARQUET",.*"Projections": "s.nested",.*"Dynamic Column Filter":.*"row_groups_scanned": 1,.*
 
 # A retained parent needs both residual extractions.
 query II
@@ -32,7 +32,7 @@ EXPLAIN (ANALYZE, FORMAT JSON)
 SELECT p.s FROM read_parquet('{TEST_DIR}/join_filter_struct_projection.parquet') p
 JOIN (VALUES (4500::BIGINT), (4502::BIGINT)) q(x) ON p.s.nested.a = q.x;
 ----
-analyzed_plan	<REGEX>:.*"Function": "READ_PARQUET",.*"Projections": "s",.*"Dynamic Filters":.*"row_groups_scanned": 1,.*
+analyzed_plan	<REGEX>:.*"Function": "READ_PARQUET",.*"Projections": "s",.*"Dynamic Column Filter":.*"row_groups_scanned": 1,.*
 
 query T rowsort
 SELECT p.s FROM read_parquet('{TEST_DIR}/join_filter_struct_projection.parquet') p
@@ -46,7 +46,7 @@ EXPLAIN (ANALYZE, FORMAT JSON)
 SELECT p.s.nested FROM read_parquet('{TEST_DIR}/join_filter_struct_projection.parquet') p
 JOIN (VALUES (4500::INTEGER), (4502::INTEGER)) q(x) ON TRY_CAST(p.s.nested.a AS INTEGER) = q.x;
 ----
-analyzed_plan	<REGEX>:.*"Function": "READ_PARQUET",.*"Projections": "s.nested",.*"Dynamic Filters":.*"row_groups_scanned": 1,.*
+analyzed_plan	<REGEX>:.*"Function": "READ_PARQUET",.*"Projections": "s.nested",.*"Dynamic Column Filter":.*"row_groups_scanned": 1,.*
 
 # The original cast must still fail on the smallest positive TINYINT overflow.
 statement ok

@@ -13,7 +13,7 @@ query II
 EXPLAIN (FORMAT JSON) WITH c AS MATERIALIZED (SELECT * FROM t WHERE x>10)
 SELECT x, y FROM c WHERE y=42;
 ----
-logical_opt	<REGEX>:(?s).*"name": "SEQ_SCAN"[^}]*"Filters":[^}]*\(y = 42\).*
+logical_opt	<REGEX>:(?s).*"name": "SEQ_SCAN"[^}]*"Column Filter":[^}]*\(y = 42\).*
 
 query II
 WITH c AS MATERIALIZED (SELECT * FROM t WHERE x>10) SELECT x, y FROM c WHERE y=42;
@@ -25,7 +25,7 @@ query II
 EXPLAIN (FORMAT JSON) WITH c AS MATERIALIZED (SELECT * FROM t WHERE x>10)
 SELECT x FROM c WHERE x>20;
 ----
-logical_opt	<REGEX>:(?s).*"name": "SEQ_SCAN"[^}]*"Filters": "\(x > 20\)".*
+logical_opt	<REGEX>:(?s).*"name": "SEQ_SCAN"[^}]*"Column Filter": "\(x > 20\)".*
 
 query I
 WITH c AS MATERIALIZED (SELECT * FROM t WHERE x>10) SELECT count(*) FROM c WHERE x>20;
@@ -77,7 +77,7 @@ query II
 EXPLAIN (FORMAT JSON) WITH c AS MATERIALIZED (SELECT * FROM t WHERE x IN (1,3,5))
 SELECT x FROM c WHERE x>2;
 ----
-logical_opt	<REGEX>:(?s).*"name": "SEQ_SCAN"[^}]*"Filters":[^}]*\(x > 2\).*
+logical_opt	<REGEX>:(?s).*"name": "SEQ_SCAN"[^}]*"Column Filter":[^}]*\(x > 2\).*
 
 query I rowsort
 WITH c AS MATERIALIZED (SELECT * FROM t WHERE x IN (1,3,5)) SELECT x FROM c WHERE x>2;

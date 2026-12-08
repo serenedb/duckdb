@@ -50,7 +50,7 @@ query II
 EXPLAIN SELECT o.o_orderkey, o.o_custkey, l.l_orderkey, l.l_partkey
 FROM orders o JOIN lineitem l ON o.o_orderkey = l.l_orderkey OR o.o_custkey = l.l_partkey;
 ----
-physical_plan	<!REGEX>:.*Blockwise Nl Join.*
+physical_plan	<!REGEX>:.*BLOCKWISE_NL_JOIN.*
 
 query IIII rowsort
 SELECT o.o_orderkey, o.o_custkey, l.l_orderkey, l.l_partkey
@@ -170,7 +170,7 @@ query II
 EXPLAIN SELECT o.o_orderkey, o.o_custkey, l.l_orderkey, l.l_partkey
 FROM orders o JOIN lineitem l ON o.o_orderkey IS NOT DISTINCT FROM l.l_orderkey OR o.o_custkey IS NOT DISTINCT FROM l.l_partkey;
 ----
-physical_plan	<!REGEX>:.*Blockwise Nl Join.*
+physical_plan	<!REGEX>:.*BLOCKWISE_NL_JOIN.*
 
 query IIII rowsort
 SELECT o.o_orderkey, o.o_custkey, l.l_orderkey, l.l_partkey
@@ -219,7 +219,7 @@ query II
 EXPLAIN SELECT o.o_orderkey, o.o_custkey, l.l_orderkey, l.l_partkey
 FROM orders o JOIN lineitem l ON o.o_orderkey = l.l_orderkey OR o.o_custkey IS NOT DISTINCT FROM l.l_partkey;
 ----
-physical_plan	<!REGEX>:.*Blockwise Nl Join.*
+physical_plan	<!REGEX>:.*BLOCKWISE_NL_JOIN.*
 
 query IIII rowsort
 SELECT o.o_orderkey, o.o_custkey, l.l_orderkey, l.l_partkey
@@ -295,14 +295,14 @@ ON o.o_orderkey + 100 = l.l_orderkey
    OR o.o_custkey + 1000 = l.l_partkey
    OR SUBSTRING(o.o_comment, 1, 2) = SUBSTRING(l.l_comment, 1, 2);
 ----
-physical_plan	<REGEX>:.*Blockwise Nl Join.*
+physical_plan	<REGEX>:.*BLOCKWISE_NL_JOIN.*
 
 query II
 EXPLAIN SELECT o.o_orderkey, o.o_custkey, l.l_orderkey, l.l_partkey
 FROM orders o JOIN lineitem l
 ON o.o_orderkey = l.l_orderkey OR random() > 10;
 ----
-physical_plan	<REGEX>:.*Blockwise Nl Join.*
+physical_plan	<REGEX>:.*BLOCKWISE_NL_JOIN.*
 
 # Stable Row Identity tests
 

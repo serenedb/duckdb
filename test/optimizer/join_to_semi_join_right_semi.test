@@ -30,7 +30,7 @@ query II
 EXPLAIN (ANALYZE, FORMAT JSON) WITH l AS MATERIALIZED (SELECT x FROM bounds WHERE keep)
 SELECT count(*) FROM (SELECT DISTINCT l.x FROM l, many WHERE l.x > many.x);
 ----
-analyzed_plan	<REGEX>:(?s).*"Join Type": "INNER".*"Table": "[^"]*[.]many"[^}]*"Dynamic Filters": "[^"]*< 1[^"]*".*
+analyzed_plan	<REGEX>:(?s).*"Join Type": "INNER".*"Table": "[^"]*[.]many"[^}]*"Dynamic Column Filter": "[^"]*< 1[^"]*".*
 
 query I
 WITH l AS MATERIALIZED (SELECT x FROM bounds WHERE keep)
@@ -52,7 +52,7 @@ query II
 EXPLAIN (ANALYZE, FORMAT JSON) WITH l AS MATERIALIZED (SELECT x FROM bounds WHERE keep)
 SELECT count(*) FROM (SELECT DISTINCT l.x FROM l, many WHERE l.x > many.x);
 ----
-analyzed_plan	<REGEX>:(?s).*"Join Type": "RIGHT_SEMI".*"Table": "[^"]*[.]many"[^}]*"Dynamic Filters": "[^"]*< 1[^"]*".*
+analyzed_plan	<REGEX>:(?s).*"Join Type": "RIGHT_SEMI".*"Table": "[^"]*[.]many"[^}]*"Dynamic Column Filter": "[^"]*< 1[^"]*".*
 
 query I
 WITH l AS MATERIALIZED (SELECT x FROM bounds WHERE keep)

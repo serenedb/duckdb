@@ -46,12 +46,12 @@ foreach join_type INNER LEFT RIGHT FULL SEMI ANTI
 query TT
 EXPLAIN SELECT * FROM lhs l {join_type} JOIN rhs r ON match_16(l.x, r.keys);
 ----
-physical_plan	<REGEX>:.*Hash Join.*
+physical_plan	<REGEX>:.*HASH_JOIN.*
 
 query TT
 EXPLAIN SELECT * FROM lhs l {join_type} JOIN rhs r ON match_17(l.x, r.keys);
 ----
-physical_plan	<REGEX>:.*Blockwise Nl Join.*
+physical_plan	<REGEX>:.*BLOCKWISE_NL_JOIN.*
 
 statement ok
 SET disabled_optimizers = 'disjunctive_join_rewriter';

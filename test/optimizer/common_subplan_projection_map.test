@@ -80,7 +80,7 @@ JOIN (
     GROUP BY customer_id
 ) y USING (customer_id);
 ----
-physical_plan	<REGEX>:.*__common_subplan.*CTE Scan.*CTE Scan.*
+physical_plan	<REGEX>:.*__common_subplan.*CTE_SCAN.*CTE_SCAN.*
 
 # The repeated view is also materialized when the approximate join order algorithm is used
 statement ok
@@ -105,7 +105,7 @@ FROM approx_orders o
 LEFT JOIN approx_item i USING (customer_id)
 LEFT JOIN (SELECT customer_id, count(*) AS n FROM approx_orders GROUP BY customer_id) y USING (customer_id);
 ----
-physical_plan	<REGEX>:.*__common_subplan.*CTE Scan.*CTE Scan.*
+physical_plan	<REGEX>:.*__common_subplan.*CTE_SCAN.*CTE_SCAN.*
 
 statement ok
 RESET approximate_join_order_threshold;

@@ -101,7 +101,7 @@ EXPLAIN ANALYZE
 SELECT count(*) FROM filter_dependencies_pruned.t
 JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE a < b;
 ----
-analyzed_plan	<REGEX>:.*Dynamic Filters:.*Row Groups Scanned: 1 / 4.*
+analyzed_plan	<REGEX>:.*Dynamic Column Filter:.*Row Groups Scanned: 1 / 4.*
 
 query I
 SELECT count(*) FROM filter_dependencies_pruned.t

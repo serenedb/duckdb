@@ -11,7 +11,7 @@ INSERT INTO rhs VALUES (1, 20), (1, 21), (2, 40), (3, NULL), (5, 25);
 query II
 EXPLAIN SELECT l.id, r.id FROM lhs l FULL JOIN rhs r ON l.id = r.id WHERE l.la <= 25;
 ----
-physical_plan	<REGEX>:.*Filters:.*la <= 25.*
+physical_plan	<REGEX>:.*Column Filter:.*la <= 25.*
 
 query III
 SELECT l.id, r.id, r.ra FROM lhs l FULL JOIN rhs r ON l.id = r.id WHERE l.la <= 25 ORDER BY 1, 2, 3;
@@ -23,7 +23,7 @@ SELECT l.id, r.id, r.ra FROM lhs l FULL JOIN rhs r ON l.id = r.id WHERE l.la <= 
 query II
 EXPLAIN SELECT l.id, r.id FROM lhs l FULL JOIN rhs r ON l.id = r.id WHERE r.ra <= 25;
 ----
-physical_plan	<REGEX>:.*Filters:.*ra <= 25.*
+physical_plan	<REGEX>:.*Column Filter:.*ra <= 25.*
 
 query III
 SELECT l.id, r.id, r.ra FROM lhs l FULL JOIN rhs r ON l.id = r.id WHERE r.ra <= 25 ORDER BY 1, 2, 3;
@@ -72,13 +72,13 @@ SET disabled_optimizers = 'outer_join_simplification';
 query II
 EXPLAIN SELECT l.id, r.id FROM lhs l FULL JOIN rhs r ON l.id = r.id WHERE l.la <= 25;
 ----
-physical_plan	<REGEX>:.*la IS NOT NULL.*Join Type: FULL.*Filters:.*la <= 25.*
+physical_plan	<REGEX>:.*la IS NOT NULL.*Join Type: FULL.*Column Filter:.*la <= 25.*
 
 query II
 EXPLAIN SELECT l.k, r.id
 FROM (SELECT la AS a, id AS k FROM lhs) l FULL JOIN rhs r ON l.k = r.id WHERE 25 >= l.a;
 ----
-physical_plan	<REGEX>:.*Join Type: FULL.*Filters:.*la <= 25.*
+physical_plan	<REGEX>:.*Join Type: FULL.*Column Filter:.*la <= 25.*
 
 # Removing the last match must not leave a new unmatched row from the other input.
 query III
@@ -131,7 +131,7 @@ WHERE l.la <= 25 AND l.la <> 20 ORDER BY 1, 2;
 query II
 EXPLAIN SELECT l.id, r.id FROM lhs l FULL JOIN rhs r ON l.id < 3 WHERE r.ra <= 25;
 ----
-physical_plan	<REGEX>:.*Join Type: FULL.*Filters:.*ra <= 25.*
+physical_plan	<REGEX>:.*Join Type: FULL.*Column Filter:.*ra <= 25.*
 
 query III
 SELECT l.id, r.id, r.ra FROM lhs l FULL JOIN rhs r ON l.id < 3
@@ -176,7 +176,7 @@ query II
 EXPLAIN SELECT l.id, r.id FROM lhs l FULL JOIN match_rhs r ON l.id = r.id
 WHERE l.la <= 25 AND CASE WHEN l.id IS NULL THEN (r.ra * 1000)::TINYINT ELSE 0 END = 0;
 ----
-physical_plan	<!REGEX>:.*Filters:.*la <= 25.*
+physical_plan	<!REGEX>:.*Column Filter:.*la <= 25.*
 
 query II
 SELECT l.id, r.id FROM lhs l FULL JOIN match_rhs r ON l.id = r.id
@@ -191,13 +191,13 @@ query II
 EXPLAIN SELECT l.id, r.id FROM lhs l FULL JOIN rhs r ON l.id = r.id AND random() < 0.5
 WHERE l.la <= 25;
 ----
-physical_plan	<!REGEX>:.*Filters:.*la <= 25.*
+physical_plan	<!REGEX>:.*Column Filter:.*la <= 25.*
 
 query II
 EXPLAIN SELECT l.id, r.id FROM lhs l FULL JOIN rhs r ON l.id = r.id
 WHERE l.la <= 25 AND random() < 0.5;
 ----
-physical_plan	<!REGEX>:.*Filters:.*la <= 25.*
+physical_plan	<!REGEX>:.*Column Filter:.*la <= 25.*
 
 # Keep runtime join filters from removing the invalid row before the cast.
 statement ok
@@ -255,7 +255,7 @@ SET disabled_optimizers = 'outer_join_simplification';
 query II
 EXPLAIN SELECT a FROM (SELECT la::BIGINT AS a FROM lhs GROUP BY la::BIGINT) l WHERE a <= 25;
 ----
-physical_plan	<REGEX>:.*Filters:.*CAST\(la AS BIGINT\) <= 25.*
+physical_plan	<REGEX>:.*Column Filter:.*CAST\(la AS BIGINT\) <= 25.*
 
 # CTE filter pushing also reaches FULL-join pushdown.
 query II
@@ -264,7 +264,7 @@ EXPLAIN WITH cte AS MATERIALIZED (
 )
 SELECT * FROM cte WHERE la <= 25;
 ----
-physical_plan	<REGEX>:.*Filters:.*la <= 25.*
+physical_plan	<REGEX>:.*Column Filter:.*la <= 25.*
 
 statement ok
 RESET disabled_optimizers;

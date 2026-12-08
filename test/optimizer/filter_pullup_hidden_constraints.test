@@ -23,7 +23,7 @@ SELECT count(*)
 FROM (SELECT k FROM source_keys WHERE k = hidden AND hidden IN (2, 80, 150)) p
 JOIN target_keys t ON p.k = t.k;
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*target_keys"[^}]*"Filters": [^}]*k IN \(2, 80, 150\).*
+physical_plan	<REGEX>:.*"Table": "[^"]*target_keys"[^}]*"Column Filter": [^}]*k IN \(2, 80, 150\).*
 
 query II
 EXPLAIN (FORMAT JSON)
@@ -31,7 +31,7 @@ SELECT count(*)
 FROM (SELECT k FROM source_keys WHERE k = hidden AND hidden <> 7) p
 JOIN target_keys t ON p.k = t.k;
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*target_keys"[^}]*"Filters": [^}]*k != 7.*
+physical_plan	<REGEX>:.*"Table": "[^"]*target_keys"[^}]*"Column Filter": [^}]*k != 7.*
 
 # Hidden-key constraints compose through grouping and common UNION branches.
 query I
@@ -61,7 +61,7 @@ FROM (
 	) b GROUP BY k
 ) p JOIN target_keys t USING (k);
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*target_keys"[^}]*"Filters": [^}]*k IN \(2, 80, 150\).*
+physical_plan	<REGEX>:.*"Table": "[^"]*target_keys"[^}]*"Column Filter": [^}]*k IN \(2, 80, 150\).*
 
 # An outer predicate can use the visible equality implied by the hidden bridge.
 query I
@@ -89,7 +89,7 @@ FROM (
 JOIN target_keys t ON p.k = t.k
 WHERE p.z <> 7;
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*target_keys"[^}]*"Filters": [^}]*k != 7.*
+physical_plan	<REGEX>:.*"Table": "[^"]*target_keys"[^}]*"Column Filter": [^}]*k != 7.*
 
 # Reordered and repeated outputs retain their original bindings.
 query III rowsort
@@ -154,7 +154,7 @@ FROM (
 ) p JOIN bigint_targets t ON p.k = t.k
 WHERE p.z <> 2;
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*bigint_targets"[^}]*"Filters": [^}]*k != 2.*
+physical_plan	<REGEX>:.*"Table": "[^"]*bigint_targets"[^}]*"Column Filter": [^}]*k != 2.*
 
 # A Boolean-only projection keeps its output shape when its operands are hidden.
 statement ok

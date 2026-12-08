@@ -64,38 +64,38 @@ SET disabled_optimizers = '';
 query II
 EXPLAIN SELECT k1, count(*) FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 # a derived order key over a DISTINCT in a subquery (the DISTINCT is an aggregate by the time the rule runs): the key
 # is materialised below the filter and the outer projections still resolve
 query II
 EXPLAIN SELECT * FROM (SELECT DISTINCT k1 FROM t) ORDER BY k1 + 1 LIMIT 3
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1 + 1 AS x FROM (SELECT DISTINCT k1 FROM t) ORDER BY x LIMIT 3
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 # UNION (a distinct over a set operation)
 query II
 EXPLAIN SELECT k1 FROM t UNION SELECT k1 + 1 FROM t ORDER BY k1 DESC NULLS FIRST LIMIT 3
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 # a key reached through a projection expression that is not order-preserving by itself (a DOUBLE cast) is
 # substituted and materialised
 query II
 EXPLAIN SELECT k, c FROM (SELECT k1::DOUBLE k, count(*) c FROM t GROUP BY k1) ORDER BY k LIMIT 3
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 # a first key that is neither numeric nor VARCHAR gets the filter without a scan dynamic filter
 query II
 EXPLAIN SELECT b, count(*) FROM ty GROUP BY b ORDER BY b LIMIT 1
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT b, count(*) FROM ty GROUP BY b ORDER BY b LIMIT 1
@@ -105,7 +105,7 @@ logical_opt	<!REGEX>:.*Dynamic Filter.*
 query II
 EXPLAIN SELECT l, count(*) FROM ty GROUP BY l ORDER BY l DESC LIMIT 2
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT l, count(*) FROM ty GROUP BY l ORDER BY l DESC LIMIT 2
@@ -118,7 +118,7 @@ logical_opt	<!REGEX>:.*Dynamic Filter.*
 query II
 EXPLAIN SELECT k, count(*), sum(v) FROM w GROUP BY k LIMIT 3
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*Dynamic Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*Dynamic Filter.*
 
 # ---------------------------------------------------------------------------------------------------------------
 # TOGGLE: disabling the rule removes the filter, its scan dynamic filter and the Top-N over the LIMIT
@@ -130,17 +130,17 @@ SET disabled_optimizers = 'group_by_top_key';
 query II
 EXPLAIN SELECT k, count(*), sum(v) FROM w GROUP BY k LIMIT 3
 ----
-logical_opt	<!REGEX>:.*(Top Key Filter|Dynamic Filter).*
+logical_opt	<!REGEX>:.*(TOP_KEY_FILTER|Dynamic Filter).*
 
 query II
 EXPLAIN SELECT k, count(*), sum(v) FROM w GROUP BY k LIMIT 3
 ----
-logical_opt	<!REGEX>:.*Top N.*
+logical_opt	<!REGEX>:.*TOP_N.*
 
 query II
 EXPLAIN SELECT * FROM (SELECT DISTINCT k1 FROM t) ORDER BY k1 + 1 LIMIT 3
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 statement ok
 SET disabled_optimizers = '';
@@ -153,7 +153,7 @@ SET disabled_optimizers = '';
 query II
 EXPLAIN SELECT k1, count(*) c FROM t GROUP BY k1 ORDER BY k1 LIMIT 5000000
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 SELECT count(*), sum(c) FROM (SELECT k1, count(*) c FROM t GROUP BY k1 ORDER BY k1 LIMIT 5000000)
@@ -165,7 +165,7 @@ SELECT count(*), sum(c) FROM (SELECT k1, count(*) c FROM t GROUP BY k1 ORDER BY 
 query II
 EXPLAIN SELECT k1, count(*) c, sum(count(*)) OVER () tot FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query III
 SELECT k1, count(*) c, sum(count(*)) OVER () tot FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
@@ -179,7 +179,7 @@ SELECT k1, count(*) c, sum(count(*)) OVER () tot FROM t GROUP BY k1 ORDER BY k1 
 query II
 EXPLAIN SELECT * FROM (SELECT k1, count(*) c FROM t GROUP BY k1) WHERE c = 4 ORDER BY k1 LIMIT 3
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 SELECT * FROM (SELECT k1, count(*) c FROM t GROUP BY k1) WHERE c = 4 ORDER BY k1 LIMIT 3
@@ -192,7 +192,7 @@ SELECT * FROM (SELECT k1, count(*) c FROM t GROUP BY k1) WHERE c = 4 ORDER BY k1
 query II
 EXPLAIN SELECT count(*) c FROM t ORDER BY c LIMIT 3
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query I
 SELECT count(*) c FROM t ORDER BY c LIMIT 3
@@ -208,12 +208,12 @@ SELECT count(*) c FROM t ORDER BY c LIMIT 3
 query II
 EXPLAIN SELECT k1, k2 FROM t GROUP BY GROUPING SETS ((k1), (k2)) ORDER BY k2 NULLS FIRST, k1 LIMIT 4
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, k2 FROM t GROUP BY GROUPING SETS ((k1, k2)) ORDER BY k2 NULLS FIRST, k1 LIMIT 4
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query IT
 SELECT k1, k2 FROM t GROUP BY GROUPING SETS ((k1), (k2)) ORDER BY k2 NULLS FIRST, k1 LIMIT 4
@@ -229,12 +229,12 @@ SET disabled_optimizers = 'grouping_sets';
 query II
 EXPLAIN SELECT k1, k2, count(*) FROM t GROUP BY GROUPING SETS ((k1), (k2)) ORDER BY k2 NULLS FIRST, k1 LIMIT 4
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, k2, count(*) FROM t GROUP BY GROUPING SETS ((k1, k2)) ORDER BY k2 NULLS FIRST, k1 LIMIT 4
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query ITI
 SELECT k1, k2, count(*) FROM t GROUP BY GROUPING SETS ((k1), (k2)) ORDER BY k2 NULLS FIRST, k1 LIMIT 4
@@ -251,17 +251,17 @@ SET disabled_optimizers = '';
 query II
 EXPLAIN SELECT k1, k2, count(*) FROM t GROUP BY GROUPING SETS ((k1), (k2)) ORDER BY k1 DESC NULLS FIRST, k2 LIMIT 4
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, k2, count(*) FROM t GROUP BY GROUPING SETS ((k1, k2)) ORDER BY k1 DESC NULLS FIRST, k2 LIMIT 4
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, k2, count(*) FROM t GROUP BY GROUPING SETS ((k1), (k1, k2)) ORDER BY k1, k2 LIMIT 4
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query III
 SELECT k1, k2, count(*) FROM t GROUP BY GROUPING SETS ((k1), (k1, k2)) ORDER BY k1, k2 LIMIT 4
@@ -275,7 +275,7 @@ SELECT k1, k2, count(*) FROM t GROUP BY GROUPING SETS ((k1), (k1, k2)) ORDER BY 
 query II
 EXPLAIN SELECT k1, GROUPING(k1), count(*) FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query III
 SELECT k1, GROUPING(k1), count(*) FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
@@ -289,12 +289,12 @@ SELECT k1, GROUPING(k1), count(*) FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
 query II
 EXPLAIN SELECT k1 + (random() > 2)::INTEGER g, count(*) FROM t GROUP BY 1 ORDER BY 1 LIMIT 3
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1 + 0 g, count(*) FROM t GROUP BY 1 ORDER BY 1 LIMIT 3
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 SELECT k1 + (random() > 2)::INTEGER g, count(*) FROM t GROUP BY 1 ORDER BY 1 LIMIT 3
@@ -307,7 +307,7 @@ SELECT k1 + (random() > 2)::INTEGER g, count(*) FROM t GROUP BY 1 ORDER BY 1 LIM
 query II
 EXPLAIN SELECT k, c FROM (SELECT k1 + (random() > 2)::INTEGER k, count(*) c FROM t GROUP BY k1) ORDER BY k LIMIT 3
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 SELECT k, c FROM (SELECT k1 + (random() > 2)::INTEGER k, count(*) c FROM t GROUP BY k1) ORDER BY k LIMIT 3
@@ -322,24 +322,24 @@ SELECT k, c FROM (SELECT k1 + (random() > 2)::INTEGER k, count(*) c FROM t GROUP
 query II
 EXPLAIN SELECT k1, sum(v)::TINYINT FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1::TINYINT k, count(*) c FROM t WHERE k1 < 100 GROUP BY k1 ORDER BY k LIMIT 3
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 # an ORDER BY expression that can throw after the key prefix (with one group key the suffix would be dropped as
 # redundant before this rule runs); a plain aggregate after the key keeps the filter
 query II
 EXPLAIN SELECT k1, k2, sum(v) FROM t GROUP BY k1, k2 ORDER BY k1, sum(v)::TINYINT, k2 LIMIT 3
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, k2, sum(v) FROM t GROUP BY k1, k2 ORDER BY k1, sum(v) DESC, k2 LIMIT 3
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 # an aggregate function that can throw. The groups after the bound are finalized before the Top-N drops them, and a
 # sum of DECIMAL(38,0) that lost its cancelling rows to the filter overflows the result width (see RESULT below).
@@ -347,17 +347,17 @@ logical_opt	<REGEX>:.*Top Key Filter.*
 query II
 EXPLAIN SELECT k, sum(v) FROM decimal_cancellation GROUP BY k ORDER BY k LIMIT 1
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT h, sum(h) FROM ty GROUP BY h ORDER BY h LIMIT 3
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, string_agg(k2) FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 # the binned histograms, with and without an aggregate ORDER BY: the update throws on a NULL bin list or entry of the
 # row that initializes a group, and the finalize when a bin is the key of the "other values" bucket. A BOOLEAN bin
@@ -365,69 +365,69 @@ logical_opt	<!REGEX>:.*Top Key Filter.*
 query II
 EXPLAIN SELECT k, histogram_exact(v, [1]) FROM cancellation GROUP BY k ORDER BY k LIMIT 1
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k, histogram(v, [1] ORDER BY other_key) FROM cancellation GROUP BY k ORDER BY k LIMIT 1
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k, histogram(v = 1, [true]) FROM cancellation GROUP BY k ORDER BY k LIMIT 1
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k, histogram_exact(v = 1, [true] ORDER BY other_key) FROM cancellation GROUP BY k ORDER BY k LIMIT 1
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 # aggregates with a state of their own that cannot throw keep the filter (the unbinned histogram is rewritten into a
 # map_from_entries projection, which can throw, and is declined for that)
 query II
 EXPLAIN SELECT k, approx_count_distinct(v), arg_max(v, other_key), list(v) FROM cancellation GROUP BY k ORDER BY k LIMIT 1
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 # a volatile expression that the aggregate evaluates (an argument, a FILTER, a group key that is not the ORDER BY
 # key): the filter below the aggregate would evaluate it for fewer rows. The sibling without the volatile term fires
 query II
 EXPLAIN SELECT k1, sum((random() > 2)::INTEGER) FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, count(*) FILTER (WHERE random() > 2) FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, count(*) FROM t GROUP BY k1, (random() > 2)::INTEGER ORDER BY k1 LIMIT 3
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, sum((v > 2)::INTEGER), count(*) FILTER (WHERE v > 2) FROM t GROUP BY k1, (v > 2)::INTEGER ORDER BY k1 LIMIT 3
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 # the statistics prove the sum of a DECIMAL(38,0) column safe, so it keeps the filter
 query II
 EXPLAIN SELECT k, sum(v) FROM small_decimal GROUP BY k ORDER BY k LIMIT 1
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 # aggregates that cannot throw (count, min, max, the sum of an INTEGER column, also with a FILTER clause) and
 # a throwing argument expression (it sees input rows, not partial aggregates)
 query II
 EXPLAIN SELECT k1, count(*), min(v), max(v), sum(v), sum(v) FILTER (WHERE v % 2 = 0) FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, count(v::TINYINT), max(v::TINYINT) FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 # ---------------------------------------------------------------------------------------------------------------
 # RESULT: the same rows with the rule disabled and enabled
@@ -687,37 +687,37 @@ SELECT k, count(*), sum(v) FROM w GROUP BY k LIMIT 3
 query II
 EXPLAIN SELECT k1, count(*) FROM t WHERE v::VARCHAR = 'x' GROUP BY k1 ORDER BY k1 LIMIT 3
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT an, count(*) FROM ty GROUP BY an ORDER BY an LIMIT 3
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT s, count(*) FROM ty GROUP BY s ORDER BY s DESC LIMIT 2
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT d, count(*) FROM ty GROUP BY d ORDER BY d DESC LIMIT 3
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT h, count(*) FROM ty GROUP BY h ORDER BY h LIMIT 3
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT u, count(*) FROM ty GROUP BY u ORDER BY u DESC LIMIT 2
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k, other_key, sum(v) FROM cancellation GROUP BY k, other_key ORDER BY k, sum(v) DESC, other_key LIMIT 1
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 # ---------------------------------------------------------------------------------------------------------------
 # The filter is conservative: its output is a superset of the rows of the groups that are returned
@@ -734,7 +734,7 @@ SET threads = 1;
 query II
 EXPLAIN ANALYZE SELECT k, count(*), sum(v) FROM descending GROUP BY k ORDER BY k LIMIT 1
 ----
-analyzed_plan	<REGEX>:.*Top N[^╭]* 1 row .*Hash Group By[^╭]* 20,000 rows.*Top Key Filter[^╭]*Limit: 1 [^╭]* 20,000 rows.*
+analyzed_plan	<REGEX>:.*TOP_N[^╭]* 1 row .*HASH_GROUP_BY[^╭]* 20,000 rows.*TOP_KEY_FILTER[^╭]*Limit: 1 [^╭]* 20,000 rows.*
 
 query III
 SELECT k, count(*), sum(v) FROM descending GROUP BY k ORDER BY k LIMIT 1
@@ -746,7 +746,7 @@ SELECT k, count(*), sum(v) FROM descending GROUP BY k ORDER BY k LIMIT 1
 query II
 EXPLAIN ANALYZE SELECT k, count(*), sum(v) FROM descending GROUP BY k ORDER BY k DESC LIMIT 1
 ----
-analyzed_plan	<!REGEX>:.*Top Key Filter[^╭]*Limit: 1 [^╭]* 20,000 rows.*
+analyzed_plan	<!REGEX>:.*TOP_KEY_FILTER[^╭]*Limit: 1 [^╭]* 20,000 rows.*
 
 query III
 SELECT k, count(*), sum(v) FROM descending GROUP BY k ORDER BY k DESC LIMIT 1
@@ -765,14 +765,14 @@ require exact_vector_size 2048
 query II
 EXPLAIN ANALYZE SELECT (i // 2048) % 20 AS k, sum(i) FROM range(3000000) r(i) GROUP BY k ORDER BY k LIMIT 1
 ----
-analyzed_plan	<REGEX>:.*Hash Group By[^╭]* 1 row .*Top Key Filter[^╭]*Limit: 1 [^╭]* 151,552 rows.*
+analyzed_plan	<REGEX>:.*HASH_GROUP_BY[^╭]* 1 row .*TOP_KEY_FILTER[^╭]*Limit: 1 [^╭]* 151,552 rows.*
 
 # more passing chunks than the window holds, 123 of the 2,442 chunks pass (251,904 rows). Counting the passing
 # chunks only, the filter would switch itself off after 100 of them and pass the 1.1 million rows after that
 query II
 EXPLAIN ANALYZE SELECT (i // 2048) % 20 AS k, sum(i) FROM range(5000000) r(i) GROUP BY k ORDER BY k LIMIT 1
 ----
-analyzed_plan	<REGEX>:.*Hash Group By[^╭]* 1 row .*Top Key Filter[^╭]*Limit: 1 [^╭]* 251,904 rows.*
+analyzed_plan	<REGEX>:.*HASH_GROUP_BY[^╭]* 1 row .*TOP_KEY_FILTER[^╭]*Limit: 1 [^╭]* 251,904 rows.*
 
 query II
 SELECT (i // 2048) % 20 AS k, sum(i) FROM range(5000000) r(i) GROUP BY k ORDER BY k LIMIT 1
@@ -782,7 +782,7 @@ SELECT (i // 2048) % 20 AS k, sum(i) FROM range(5000000) r(i) GROUP BY k ORDER B
 query II
 EXPLAIN ANALYZE SELECT (i // 2048) % 20 AS k, sum(i) FROM range(1000000) r(i) GROUP BY k ORDER BY k LIMIT 1
 ----
-analyzed_plan	<REGEX>:.*Hash Group By[^╭]* 1 row .*Top Key Filter[^╭]*Limit: 1 [^╭]* 51,200 rows.*
+analyzed_plan	<REGEX>:.*HASH_GROUP_BY[^╭]* 1 row .*TOP_KEY_FILTER[^╭]*Limit: 1 [^╭]* 51,200 rows.*
 
 query II
 SELECT (i // 2048) % 20 AS k, sum(i) FROM range(3000000) r(i) GROUP BY k ORDER BY k LIMIT 1

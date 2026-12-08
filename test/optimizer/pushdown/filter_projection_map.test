@@ -27,7 +27,7 @@ FROM selective_join;
 query II
 EXPLAIN (FORMAT JSON) FROM selective_join;
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*\.a"[^}]*"Filters": "\(v = 42\)".*
+physical_plan	<REGEX>:.*"Table": "[^"]*\.a"[^}]*"Column Filter": "\(v = 42\)".*
 
 # Preserve projected values, duplicate columns, NULLs, and row multiplicity.
 statement ok

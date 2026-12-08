@@ -43,7 +43,7 @@ WHERE (l.k1, l.c, l.s) IN (SELECT (k1, count(*), sum(v)) FROM t GROUP BY k1)
 query II
 EXPLAIN SELECT k1, count(*) c, sum(v) s FROM t GROUP BY k1 LIMIT 3
 ----
-physical_plan	<!REGEX>:.*Top N.*
+physical_plan	<!REGEX>:.*TOP_N.*
 
 statement ok
 SET disabled_optimizers = '';
@@ -56,12 +56,12 @@ SELECT * FROM (SELECT k1, count(*) c, sum(v) s FROM t GROUP BY k1 LIMIT 3) ORDER
 query II
 EXPLAIN SELECT k1, count(*) c, sum(v) s FROM t GROUP BY k1 LIMIT 3
 ----
-physical_plan	<REGEX>:.*Top N.*
+physical_plan	<REGEX>:.*TOP_N.*
 
 query II
 EXPLAIN SELECT k1, count(*) c, sum(v) s FROM t GROUP BY k1 LIMIT 3
 ----
-physical_plan	<!REGEX>:.*Streaming Limit.*
+physical_plan	<!REGEX>:.*STREAMING_LIMIT.*
 
 # 2. LIMIT with OFFSET (keys ranked 3..5) warns about the missing ORDER BY, with and without the rule: its results
 # are in group_by_top_key_limit_guards.test, the warning in group_by_top_key_limit_offset_warning.test
@@ -88,7 +88,7 @@ SELECT count(*) FROM (SELECT k1, count(*) c FROM t GROUP BY k1 LIMIT 0)
 query II
 EXPLAIN SELECT k1, count(*) c FROM t GROUP BY k1 LIMIT 0
 ----
-physical_plan	<!REGEX>:.*Top N.*
+physical_plan	<!REGEX>:.*TOP_N.*
 
 # 5. n larger than the number of groups: every group, exact aggregates
 query III nosort s05
@@ -103,7 +103,7 @@ SELECT * FROM (SELECT k1, count(*) c, sum(v) s FROM t GROUP BY k1 LIMIT 100) ORD
 query II
 EXPLAIN SELECT k1, count(*) c FROM t GROUP BY k1 HAVING count(*) > 20 LIMIT 3
 ----
-physical_plan	<!REGEX>:.*Top N.*
+physical_plan	<!REGEX>:.*TOP_N.*
 
 query I
 SELECT count(*) FROM (SELECT k1, count(*) c FROM t GROUP BY k1 HAVING count(*) > 20 LIMIT 3)
@@ -114,7 +114,7 @@ SELECT count(*) FROM (SELECT k1, count(*) c FROM t GROUP BY k1 HAVING count(*) >
 query II
 EXPLAIN SELECT k1 + 1 k, count(*) c FROM t GROUP BY k1 + 1 LIMIT 3
 ----
-physical_plan	<!REGEX>:.*Top N.*
+physical_plan	<!REGEX>:.*TOP_N.*
 
 query I
 SELECT count(*) FROM (SELECT k1 + 1 k, count(*) c FROM t GROUP BY k1 + 1 LIMIT 3)
@@ -125,17 +125,17 @@ SELECT count(*) FROM (SELECT k1 + 1 k, count(*) c FROM t GROUP BY k1 + 1 LIMIT 3
 query II
 EXPLAIN SELECT DISTINCT k1 FROM t LIMIT 3
 ----
-physical_plan	<REGEX>:.*Limited Distinct.*
+physical_plan	<REGEX>:.*LIMITED_DISTINCT.*
 
 query II
 EXPLAIN SELECT k1 FROM t GROUP BY k1 LIMIT 3
 ----
-physical_plan	<REGEX>:.*Limited Distinct.*
+physical_plan	<REGEX>:.*LIMITED_DISTINCT.*
 
 query II
 EXPLAIN SELECT DISTINCT k1 FROM t LIMIT 3
 ----
-physical_plan	<!REGEX>:.*Top N.*
+physical_plan	<!REGEX>:.*TOP_N.*
 
 query I
 SELECT count(*) FROM (SELECT DISTINCT k1 FROM t LIMIT 3)
@@ -146,7 +146,7 @@ SELECT count(*) FROM (SELECT DISTINCT k1 FROM t LIMIT 3)
 query II
 EXPLAIN SELECT k1, count(*) c FROM t GROUP BY k1 LIMIT (SELECT 3)
 ----
-physical_plan	<!REGEX>:.*Top N.*
+physical_plan	<!REGEX>:.*TOP_N.*
 
 query I
 SELECT count(*) FROM (SELECT k1, count(*) c FROM t GROUP BY k1 LIMIT (SELECT 3))
@@ -171,7 +171,7 @@ EXECUTE p(25)
 query II
 EXPLAIN SELECT k1, k2, count(*) c FROM t GROUP BY ROLLUP (k1, k2) LIMIT 3
 ----
-physical_plan	<!REGEX>:.*Top N.*
+physical_plan	<!REGEX>:.*TOP_N.*
 
 query I
 SELECT count(*) FROM (SELECT k1, k2, count(*) c FROM t GROUP BY ROLLUP (k1, k2) LIMIT 3)
@@ -211,7 +211,7 @@ SELECT count(*) FROM (SELECT b, k1, count(*) c FROM t GROUP BY b, k1 LIMIT 3) WH
 query II
 EXPLAIN SELECT b, k1, count(*) c FROM t GROUP BY b, k1 LIMIT 3
 ----
-physical_plan	<REGEX>:.*Top N.*
+physical_plan	<REGEX>:.*TOP_N.*
 
 # a DATE first key is numeric internally and is the order key: the three groups of the first date
 query I
@@ -250,7 +250,7 @@ SET disabled_optimizers = 'group_by_top_key';
 query II
 EXPLAIN SELECT k1, count(*) c, sum(v) s FROM t GROUP BY k1 LIMIT 3
 ----
-physical_plan	<!REGEX>:.*Top N.*
+physical_plan	<!REGEX>:.*TOP_N.*
 
 statement ok
 SET disabled_optimizers = ''
