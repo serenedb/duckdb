@@ -9,26 +9,10 @@
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/optional_ptr.hpp"
-#include "duckdb/common/unordered_map.hpp"
-#include "duckdb/common/arena_containers/arena_unordered_map.hpp"
 #include "duckdb/common/arena_containers/arena_vector.hpp"
 
 namespace duckdb {
-class Matcher;
 class ParseResult;
-
-struct ParserPackratKey {
-	idx_t matcher_id;
-	idx_t token_index;
-
-	bool operator==(const ParserPackratKey &other) const {
-		return matcher_id == other.matcher_id && token_index == other.token_index;
-	}
-};
-
-struct ParserPackratKeyHash {
-	size_t operator()(const ParserPackratKey &key) const;
-};
 
 struct ParserPackratEntry {
 	bool success = false;
@@ -39,26 +23,51 @@ struct ParserPackratEntry {
 
 class ParserPackratCache {
 public:
-	explicit ParserPackratCache(ArenaAllocator &arena);
-	//! Index keys within a known input interval; other keys retain the unbounded map behavior.
-	ParserPackratCache(ArenaAllocator &arena, idx_t token_start, idx_t token_limit);
-	~ParserPackratCache();
+	ParserPackratCache(ArenaAllocator &arena, idx_t first_token, idx_t slot_count);
 
-	optional_ptr<const ParserPackratEntry> Lookup(const Matcher &matcher, idx_t token_index) const;
-	void Store(const Matcher &matcher, idx_t token_index, ParserPackratEntry entry);
+	optional_ptr<const ParserPackratEntry> Lookup(idx_t slot, idx_t token_index) const {
+		if (token_index < first_token || slot >= slot_count) {
+			return nullptr;
+		}
+		auto offset = token_index - first_token;
+		auto row = offset / BLOCK_TOKENS;
+		if (row >= row_count) {
+			return nullptr;
+		}
+		auto block = blocks[row * slot_count + slot];
+		auto index = offset % BLOCK_TOKENS;
+		if (!block || !((block->cached >> index) & 1)) {
+			return nullptr;
+		}
+		return block->Entry(index);
+	}
+	void Store(idx_t slot, idx_t token_index, const ParserPackratEntry &entry);
 
 private:
-	struct Node;
-	bool IsIndexed(idx_t token_index) const {
-		return token_index >= token_start && token_index < token_limit;
-	}
+	static constexpr idx_t BLOCK_TOKENS = 32;
+
+	struct Block {
+		Block() : cached(0) {
+		}
+
+		uint32_t cached;
+		alignas(ParserPackratEntry) data_t entries[BLOCK_TOKENS * sizeof(ParserPackratEntry)];
+
+		ParserPackratEntry &Entry(idx_t index) {
+			return reinterpret_cast<ParserPackratEntry *>(entries)[index];
+		}
+		const ParserPackratEntry &Entry(idx_t index) const {
+			return reinterpret_cast<const ParserPackratEntry *>(entries)[index];
+		}
+	};
+	static_assert(BLOCK_TOKENS == 32, "Block::cached holds one bit per token");
 
 private:
 	ArenaAllocator &arena;
-	arena_vector<optional_ptr<Node>> token_entries;
-	arena_unordered_map<ParserPackratKey, ParserPackratEntry, ParserPackratKeyHash> entries;
-	idx_t token_start;
-	idx_t token_limit;
+	arena_vector<optional_ptr<Block>> blocks;
+	idx_t first_token;
+	idx_t slot_count;
+	idx_t row_count = 0;
 };
 
 } // namespace duckdb

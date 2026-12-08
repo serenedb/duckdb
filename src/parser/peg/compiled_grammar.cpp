@@ -165,6 +165,7 @@ CompiledGrammar CompiledGrammar::Compile(ParsedGrammar &grammar) {
 	auto &top_level_statement_matcher = factory.GetMatcher("TopLevelStatement");
 	ComputeFirstSets(program_matcher, keyword_helper->GetLiteralTable());
 	allocator.InitializeListChains();
+	allocator.AssignPackratSlots();
 
 	return CompiledGrammar(std::move(allocator), std::move(keyword_helper), std::move(tokenizer), std::move(rules),
 	                       program_matcher, top_level_statement_matcher);

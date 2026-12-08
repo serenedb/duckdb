@@ -117,6 +117,13 @@ Matcher &MatcherAllocator::Allocate(unique_ptr<Matcher> matcher) {
 	return result;
 }
 
+void MatcherAllocator::AssignPackratSlots() {
+	packrat_slot_count = 0;
+	for (auto &matcher : matchers) {
+		matcher->packrat_slot = matcher->IsPackratMemoized() ? optional_idx(packrat_slot_count++) : optional_idx();
+	}
+}
+
 static bool CanGroupList(const ListMatcher &list) {
 	if (!list.IsCollapsible() || list.suppress_suggestions || list.matchers.empty() || !list.first_set.computed ||
 	    list.first_set.nullable || !list.first_set.table) {

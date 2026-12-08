@@ -390,6 +390,9 @@ public:
 	optional_idx GetPackratId() const {
 		return packrat_id;
 	}
+	optional_idx GetPackratSlot() const {
+		return packrat_slot;
+	}
 	void SetPackratMemoized() {
 		packrat_memoized = true;
 	}
@@ -428,6 +431,7 @@ protected:
 	bool packrat_memoized = false;
 	bool collapsible = false;
 	optional_idx packrat_id;
+	optional_idx packrat_slot;
 	optional_ptr<const CompiledGrammarRule> rule;
 	string name;
 	string label;
@@ -474,10 +478,15 @@ public:
 
 	Matcher &Allocate(unique_ptr<Matcher> matcher);
 	void InitializeListChains();
+	void AssignPackratSlots();
+	idx_t PackratSlotCount() const {
+		return packrat_slot_count;
+	}
 
 private:
 	vector<unique_ptr<Matcher>> matchers;
 	vector<unique_ptr<ListMatchChain>> list_chains;
+	idx_t packrat_slot_count = 0;
 };
 
 //! The arenas of a parse (parse results, matcher frames, packrat entries, transform results) start with room for
