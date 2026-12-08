@@ -306,9 +306,6 @@ void DoUpdateSetQualify(unique_ptr<ParsedExpression> &expr, const string &table_
 		}
 		break;
 	}
-	case ExpressionClass::SUBQUERY: {
-		throw BinderException("DO UPDATE SET clause cannot contain a subquery");
-	}
 	default:
 		break;
 	}
