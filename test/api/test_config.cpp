@@ -860,7 +860,7 @@ TEST_CASE("Database names that differ only in case", "[api]") {
 	REQUIRE(CHECK_COLUMN(result, 1, {4}));
 	for (auto &statement : {
 	         "CREATE SCHEMA APP.other",
-	         "SET search_path = 'app.main,APP.other'",
+	         "SET search_path = app.main, APP.other",
 	     }) {
 		INFO(statement);
 		REQUIRE_NO_FAIL(con.Query(statement));
