@@ -4,6 +4,7 @@
 #include "duckdb/common/sorting/topn_heap.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/optimizer/expression_heuristics.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -185,12 +186,8 @@ bool TryGetForwardedColumn(const Expression &expr, ColumnBinding &result) {
 }
 
 bool IsCompressedColumn(const Expression &expr) {
-	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
-		return false;
-	}
-	auto &function = expr.Cast<BoundFunctionExpression>();
-	return StringUtil::StartsWith(function.Function().GetName().GetIdentifierName(), "__internal_compress_") &&
-	       !function.GetChildren().empty() && IsInputColumn(*function.GetChildren()[0]);
+	auto input = CMUtils::GetWrappedInput(expr);
+	return input && CMUtils::CompressesInput(expr) && IsInputColumn(*input);
 }
 
 optional_ptr<const Expression> ProjectedExpression(const LogicalOperator &input, const Expression &key) {
@@ -350,12 +347,8 @@ unique_ptr<Expression> FindDecompression(const LogicalOperator &above, const Exp
 		return nullptr;
 	}
 	for (auto &expr : above.expressions) {
-		if (expr->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
-			continue;
-		}
-		auto &function = expr->Cast<BoundFunctionExpression>();
-		if (StringUtil::StartsWith(function.Function().GetName().GetIdentifierName(), "__internal_decompress_") &&
-		    !function.GetChildren().empty() && function.GetChildren()[0]->Equals(column)) {
+		auto input = CMUtils::GetWrappedInput(*expr);
+		if (input && !CMUtils::CompressesInput(*expr) && input->Equals(column)) {
 			return expr->Copy();
 		}
 	}
