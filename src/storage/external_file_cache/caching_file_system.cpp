@@ -292,7 +292,7 @@ string CachingFileHandle::GetPath() const {
 }
 
 idx_t CachingFileHandle::GetFileSize() {
-	return info.validation.file_size;
+	return info.validation.file_size.GetIndex();
 }
 
 timestamp_t CachingFileHandle::GetLastModifiedTime() {
@@ -301,6 +301,10 @@ timestamp_t CachingFileHandle::GetLastModifiedTime() {
 
 string CachingFileHandle::GetVersionTag() {
 	return info.validation.version_tag;
+}
+
+const CacheValidationInfo &CachingFileHandle::GetValidationInfo() const {
+	return info.validation;
 }
 
 bool CachingFileHandle::Validate() const {

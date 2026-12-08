@@ -511,7 +511,7 @@ shared_ptr<InputFile> DatabaseFileSystem::OpenBlockFile(const string &path) {
 		OpenFileInfo file(path);
 		file.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
 		auto &options = file.extended_info->options;
-		options.emplace("file_size", Value::UBIGINT(known.validation.file_size));
+		options.emplace("file_size", Value::UBIGINT(known.validation.file_size.GetIndex()));
 		options.emplace("etag", Value(known.validation.version_tag));
 		options.emplace("last_modified", Value::TIMESTAMP(known.validation.last_modified));
 		return cache.OpenFile(path, known, false, OpenFile(file, flags));

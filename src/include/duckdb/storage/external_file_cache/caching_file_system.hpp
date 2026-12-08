@@ -70,6 +70,7 @@ public:
 	DUCKDB_API idx_t GetFileSize();
 	DUCKDB_API timestamp_t GetLastModifiedTime();
 	DUCKDB_API string GetVersionTag();
+	DUCKDB_API const CacheValidationInfo &GetValidationInfo() const;
 	DUCKDB_API bool Validate() const;
 	DUCKDB_API bool CanSeek();
 	DUCKDB_API bool IsRemoteFile() const;

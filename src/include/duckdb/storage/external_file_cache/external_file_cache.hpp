@@ -55,6 +55,7 @@ public:
 	}
 	FilePin(BufferHandle handle_p, idx_t size_p)
 	    : handle(std::move(handle_p)), data(handle.GetDataMutable()), size(size_p) {
+		D_ASSERT(size <= handle.GetFileBuffer().Size());
 	}
 	[[gnu::always_inline]] FilePin(BufferHandle handle_p, data_ptr_t data_p, idx_t size_p)
 	    : handle(std::move(handle_p)), data(data_p), size(size_p) {

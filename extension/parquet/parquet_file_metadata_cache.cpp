@@ -23,7 +23,7 @@ ParquetFileMetadataCache::ParquetFileMetadataCache(unique_ptr<ParquetFooterView>
                                                    string encryption_key_hash_p, idx_t footer_size)
     : footer(std::move(footer_p)), metadata(&footer->root), geo_metadata(std::move(geo_metadata)),
       crypto_metadata(encrypted ? &footer->crypto : nullptr), encryption_key_hash(std::move(encryption_key_hash_p)),
-      footer_size(footer_size), last_modified(handle.GetLastModifiedTime()), version_tag(handle.GetVersionTag()) {
+      footer_size(footer_size), validation(handle.GetValidationInfo()) {
 }
 
 string ParquetFileMetadataCache::ObjectType() {
@@ -46,7 +46,7 @@ optional_idx ParquetFileMetadataCache::GetEstimatedCacheMemory() const {
 	memory += footer->crypto_bytes.len;
 
 	memory += encryption_key_hash.size();
-	memory += version_tag.size();
+	memory += validation.version_tag.size();
 
 	return memory;
 }
@@ -77,8 +77,7 @@ string ParquetFileMetadataCache::CreateEncryptionKeyHash(const ParquetEncryption
 }
 
 bool ParquetFileMetadataCache::IsValid(CachingFileHandle &new_handle) const {
-	return CacheValidation::IsValid(new_handle.Validate(), version_tag, last_modified, new_handle.GetVersionTag(),
-	                                new_handle.GetLastModifiedTime());
+	return !new_handle.Validate() || CacheValidation::IsValid(validation, new_handle.GetValidationInfo());
 }
 
 ParquetCacheValidity ParquetFileMetadataCache::IsValid(const OpenFileInfo &info, ClientContext &context) const {
@@ -94,17 +93,16 @@ ParquetCacheValidity ParquetFileMetadataCache::IsValid(const OpenFileInfo &info,
 	}
 
 	const auto &extended_info = *info.extended_info;
-	timestamp_t new_last_modified;
-	if (!extended_info.TryGetOption("last_modified", new_last_modified)) {
+	CacheValidationInfo current;
+	if (!extended_info.TryGetOption("last_modified", current.last_modified)) {
 		return ParquetCacheValidity::UNKNOWN;
 	}
-	string new_etag;
-	extended_info.TryGetOption("etag", new_etag);
-
-	if (CacheValidation::IsValid(/*validate=*/true, version_tag, last_modified, new_etag, new_last_modified)) {
-		return ParquetCacheValidity::VALID;
+	extended_info.TryGetOption("etag", current.version_tag);
+	idx_t file_size;
+	if (extended_info.TryGetOption("file_size", file_size)) {
+		current.file_size = file_size;
 	}
-	return ParquetCacheValidity::INVALID;
+	return CacheValidation::IsValid(validation, current) ? ParquetCacheValidity::VALID : ParquetCacheValidity::INVALID;
 }
 
 } // namespace duckdb

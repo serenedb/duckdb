@@ -47,6 +47,19 @@ bool IsMissing(const BlockMemory *memory) {
 	return !memory || (IsDropped(*memory) && !memory->IsLoading());
 }
 
+//! A pin of the first [size] bytes of the block [memory], which its caller pinned loaded
+[[gnu::always_inline]] inline FilePin PinOf(BlockMemory &memory, idx_t size) {
+	D_ASSERT(size <= memory.GetLoadedBuffer()->Size());
+	return FilePin(BufferHandle(memory, memory.GetLoadedBuffer()), memory.GetLoadedData(), size);
+}
+
+//! The info of a file that holds no bytes yet and has no validators
+ExternalFileCacheFileInfo EmptyFileInfo() {
+	ExternalFileCacheFileInfo info;
+	info.validation.file_size = 0;
+	return info;
+}
+
 //! Gives back the claims in [claimed], clearing them
 void ReleaseClaims(std::span<optional_ptr<BlockMemory>> claimed) {
 	for (auto &memory : claimed) {
@@ -101,7 +114,7 @@ BlockCopyName CopyNameOf(const string &path, const CacheValidationInfo &validati
 	state.AddString(path);
 	add(validation.version_tag.size());
 	state.AddString(validation.version_tag);
-	add(validation.file_size);
+	add(validation.file_size.GetIndex());
 	add(block_size);
 	add(block);
 	const auto digest = state.Finalize();
@@ -189,7 +202,7 @@ ExternalFileCacheSlot &ExternalFileCacheBlocks::Get(idx_t block) {
 
 InputFile::InputFile(ExternalFileCache &cache_p, string path_p, bool unbacked_p, ExternalFileCacheFileInfo info_p,
                      shared_ptr<FileHandle> source_p, shared_ptr<ExternalFileCacheBlocks> blocks_p)
-    : cache(&cache_p), path(std::move(path_p)), size(info_p.validation.file_size), unbacked(unbacked_p),
+    : cache(&cache_p), path(std::move(path_p)), size(info_p.validation.file_size.GetIndex()), unbacked(unbacked_p),
       info(std::move(info_p)), source(std::move(source_p)), blocks(std::move(blocks_p)) {
 }
 
@@ -666,7 +679,8 @@ optional<ExternalFileCache::FileRecord> ExternalFileCache::NewVersion(FileRecord
 		sweep = true;
 		sweep_at = NumericLimits<idx_t>::Maximum();
 	}
-	record = FileRecord {info, make_shared_ptr<ExternalFileCacheBlocks>(block_size, info.validation.file_size)};
+	record =
+	    FileRecord {info, make_shared_ptr<ExternalFileCacheBlocks>(block_size, info.validation.file_size.GetIndex())};
 	return replaced;
 }
 
@@ -748,12 +762,12 @@ void ExternalFileCache::ForbidReuse(InputFile &file) {
 }
 
 shared_ptr<InputFile> ExternalFileCache::CreateUnbackedFile(const string &path) {
-	return make_shared_ptr<InputFile>(*this, path, true, ExternalFileCacheFileInfo(), nullptr,
+	return make_shared_ptr<InputFile>(*this, path, true, EmptyFileInfo(), nullptr,
 	                                  make_shared_ptr<ExternalFileCacheBlocks>(DEFAULT_BLOCK_SIZE, 0));
 }
 
 shared_ptr<InputFile> ExternalFileCache::CreateWrittenFile(const string &path) {
-	const ExternalFileCacheFileInfo info;
+	const auto info = EmptyFileInfo();
 	FileRecord created;
 	optional<FileRecord> replaced;
 	bool sweep = false;
@@ -840,7 +854,7 @@ void ExternalFileCache::ForgetDirectory(const string &directory) {
 		buffer_manager.Unpin(*memory);
 		return false;
 	}
-	result = FilePin(BufferHandle(*memory, memory->GetLoadedBuffer()), memory->GetLoadedData(), size);
+	result = PinOf(*memory, size);
 	return true;
 }
 
@@ -1007,7 +1021,7 @@ FilePin ExternalFileCache::PinCopy(InputFile &file, idx_t offset, idx_t size) {
 	auto &memory = handle->GetMemory();
 	while (true) {
 		if (memory.TryPinLoaded()) {
-			return FilePin(BufferHandle(memory, memory.GetLoadedBuffer()), memory.GetLoadedData(), size);
+			return PinOf(memory, size);
 		}
 		if (!memory.TryClaim()) {
 			WaitForLoad(memory);
@@ -1068,6 +1082,7 @@ void ExternalFileCache::Fetch(InputFile &file, idx_t first_block, std::span<opti
 			targets.push_back({nullptr, block_bytes});
 			continue;
 		}
+		D_ASSERT(block_bytes <= loads[i]->buffer->Size());
 		auto data = loads[i]->buffer->GetDataMutable();
 		UnpoisonPastEnd(data + block_bytes, claimed[i]->GetMemoryUsage() - block_bytes);
 		targets.push_back({data, block_bytes});
@@ -1641,7 +1656,7 @@ vector<CachedFileInformation> ExternalFileCache::GetCachedFileInformation() cons
 	{
 		annotated_lock_guard<annotated_mutex> guard(file_lock);
 		for (auto &file : files) {
-			named.push_back({file.first, file.second.info.validation.file_size, file.second.blocks});
+			named.push_back({file.first, file.second.info.validation.file_size.GetIndex(), file.second.blocks});
 		}
 	}
 	vector<CachedFileInformation> result;

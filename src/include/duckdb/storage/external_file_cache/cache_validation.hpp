@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/optional.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/typedefs.hpp"
@@ -32,13 +33,13 @@ struct CacheValidationInfo {
 	//! Unset means the storage backend does not provide expiry information.
 	//! Positive/negative infinity mean always valid/invalid.
 	optional<timestamp_t> cache_valid_until;
-	idx_t file_size = 0;
+	//! File size. Unset if the storage backend does not provide one.
+	optional_idx file_size;
 };
 
 struct CacheValidation {
-	DUCKDB_API static bool IsValid(bool validate, const string &cached_version_tag, timestamp_t cached_last_modified,
-	                               const string &current_version_tag, timestamp_t current_last_modified);
-	//! Variant that can also validate files without validators using the freshness deadline and file size
+	//! Whether what was cached of the version [cached] is that of the version [current]: another file size is another
+	//! version whatever the validators say, and a file without validators is valid within the freshness deadline
 	DUCKDB_API static bool IsValid(const CacheValidationInfo &cached, const CacheValidationInfo &current);
 	//! Whether the version tag/last modified time provide any cache validation metadata
 	DUCKDB_API static bool HasValidationMetadata(const CacheValidationInfo &info);

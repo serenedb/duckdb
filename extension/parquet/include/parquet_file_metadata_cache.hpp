@@ -10,6 +10,7 @@
 #include <string>
 
 #include "duckdb.hpp"
+#include "duckdb/storage/external_file_cache/cache_validation.hpp"
 #include "duckdb/storage/external_file_cache/external_file_cache.hpp"
 #include "duckdb/storage/object_cache.hpp"
 #include "parquet_geometry.hpp"
@@ -87,8 +88,7 @@ public:
 	ParquetCacheValidity IsValid(const OpenFileInfo &info, ClientContext &context) const;
 
 private:
-	timestamp_t last_modified;
-	string version_tag;
+	CacheValidationInfo validation;
 };
 
 } // namespace duckdb

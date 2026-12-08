@@ -7,6 +7,7 @@
 #include "duckdb/common/fault_points.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/memory_file_system.hpp"
+#include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/common/serializer/buffered_file_writer.hpp"
@@ -135,6 +136,42 @@ public:
 private:
 	annotated_mutex lock;
 	vector<pair<idx_t, idx_t>> reads DUCKDB_GUARDED_BY(lock);
+};
+
+//! A store that answers the same validators for every version of a file, in its stats and in its listings
+class UnchangedValidatorsFileSystem : public SimpleTrackingFileSystem {
+public:
+	explicit UnchangedValidatorsFileSystem(bool has_tag_p) : has_tag(has_tag_p) {
+	}
+
+	FileMetadata Stats(FileHandle &handle) override {
+		auto metadata = SimpleTrackingFileSystem::Stats(handle);
+		metadata.version_tag = VersionTag();
+		metadata.last_modification_time = LastModified();
+		return metadata;
+	}
+
+protected:
+	unique_ptr<MultiFileList> GlobFilesExtended(const string &path, const FileGlobInput &input,
+	                                            optional_ptr<FileOpener> opener) override {
+		auto files = SimpleTrackingFileSystem::GlobFilesExtended(path, input, opener)->GetAllFiles();
+		for (auto &file : files) {
+			auto &options = file.extended_info->options;
+			options["etag"] = Value(VersionTag());
+			options["last_modified"] = Value::TIMESTAMP(LastModified());
+		}
+		return make_uniq<SimpleMultiFileList>(std::move(files));
+	}
+
+private:
+	string VersionTag() const {
+		return has_tag ? "v1" : "";
+	}
+	static timestamp_t LastModified() {
+		return Timestamp::FromEpochSeconds(1700000000);
+	}
+
+	const bool has_tag;
 };
 
 constexpr int64_t SHORT_MAX_AGE_MICROS = 100 * 1000LL;
@@ -568,6 +605,80 @@ TEST_CASE("File with freshness deadline is invalidated when the file size change
 		REQUIRE(ReadFull(*handle, content_b.size()) == content_b);
 	}
 	REQUIRE(TotalCachedBytes(cache) == content_b.size());
+}
+
+TEST_CASE("A file size the backend does not report tells no version apart", "[external_file_cache]") {
+	CacheValidationInfo tagged;
+	tagged.version_tag = "v1";
+	tagged.file_size = 1000;
+	CacheValidationInfo current;
+	current.version_tag = "v1";
+	REQUIRE(CacheValidation::IsValid(tagged, current));
+	current.file_size = 1001;
+	REQUIRE_FALSE(CacheValidation::IsValid(tagged, current));
+
+	CacheValidationInfo fresh;
+	fresh.file_size = 1000;
+	fresh.cache_valid_until = timestamp_t::infinity();
+	REQUIRE(CacheValidation::IsValid(fresh, CacheValidationInfo()));
+	CacheValidationInfo resized;
+	resized.file_size = 1001;
+	REQUIRE_FALSE(CacheValidation::IsValid(fresh, resized));
+}
+
+TEST_CASE("A file of another size is another version although its validators are the same", "[external_file_cache]") {
+	const bool has_tag = GENERATE(true, false);
+	const bool grows = GENERATE(true, false);
+	UnchangedValidatorsFileSystem unchanged_fs(has_tag);
+	DuckDB db = MakeCacheLocalFilesDB();
+	auto &cache = db.instance->GetExternalFileCache();
+
+	const string short_content(1000, 'A');
+	const string long_content(ExternalFileCache::DEFAULT_BLOCK_SIZE + 500, 'B');
+	const auto &before = grows ? short_content : long_content;
+	const auto &after = grows ? long_content : short_content;
+	EFCTestFileGuard test_file("test_efc_unchanged_validators.bin", before);
+
+	CachingFileSystem cfs(unchanged_fs, *db.instance);
+	const auto read_through_cache = [&](const string &content) {
+		auto handle = cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		REQUIRE(handle->GetFileSize() == content.size());
+		REQUIRE(ReadFull(*handle, content.size()) == content);
+		REQUIRE(TotalCachedBytes(cache) == content.size());
+	};
+	read_through_cache(before);
+	FileSystem::CreateLocal()->RemoveFile(test_file.GetPath());
+	WriteTestContent(test_file.GetPath(), after);
+	read_through_cache(after);
+}
+
+TEST_CASE("Cached Parquet metadata is that of one file size although the validators are the same",
+          "[external_file_cache][parquet]") {
+	const bool has_tag = GENERATE(true, false);
+	const bool listed = GENERATE(true, false);
+	DuckDB db = MakeCacheLocalFilesDB();
+	FileSystem::GetFileSystem(*db.instance).RegisterSubSystem(make_uniq<UnchangedValidatorsFileSystem>(has_tag));
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET parquet_metadata_cache = true"));
+	const auto path = TestCreatePath("test_efc_unchanged_validators_1.parquet");
+	const auto other = TestCreatePath("test_efc_unchanged_validators_2.parquet");
+	const auto both = TestCreatePath("test_efc_unchanged_validators_*.parquet");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 AS i) TO '" + other + "' (FORMAT parquet)"));
+	for (const int64_t rows : {10, 5000, 1000}) {
+		FileSystem::CreateLocal()->TryRemoveFile(path);
+		REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i FROM range(" + to_string(rows) + ")) TO '" + path +
+		                          "' (FORMAT parquet)"));
+		if (listed) {
+			auto result = con.Query("SELECT count(*) FROM read_parquet('" + both + "')");
+			REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(rows + 1)}));
+		} else {
+			auto result = con.Query("SELECT count(*), max(i) FROM read_parquet('" + path + "')");
+			REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(rows)}));
+			REQUIRE(CHECK_COLUMN(result, 1, {Value::BIGINT(rows - 1)}));
+		}
+	}
+	FileSystem::CreateLocal()->TryRemoveFile(path);
+	FileSystem::CreateLocal()->TryRemoveFile(other);
 }
 
 TEST_CASE("Long-lived handle does not use cache after the freshness deadline", "[external_file_cache]") {
@@ -1401,6 +1512,39 @@ TEST_CASE("External file cache reopens of an unchanged file share its blocks", "
 	auto changed = file.Open(cache, fs, "v2");
 	auto changed_pin = cache.Pin(*changed, 1);
 	REQUIRE(fs.ReadCount() == 2);
+}
+
+TEST_CASE("External file cache opens of another file size under the same version tag share no blocks",
+          "[external_file_cache]") {
+	DuckDB db(nullptr);
+	CountingSourceFileSystem fs;
+	ExternalFileCache cache(*db.instance);
+	const TestFile file("external_file_cache_other_size.bin", 3 * BLOCK);
+	const auto open = [&](idx_t size) {
+		ExternalFileCacheFileInfo info;
+		info.validation.file_size = size;
+		info.validation.version_tag = "v1";
+		return cache.OpenFile(
+		    file.path, info, true,
+		    fs.OpenFile(file.path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_PARALLEL_ACCESS));
+	};
+	const auto shorter = open(BLOCK + 1000);
+	const auto last = cache.Pin(*shorter, 1);
+	REQUIRE(last.Size() == 1000);
+	REQUIRE(HoldsExpectedBytes(last, 1));
+
+	const auto longer = open(3 * BLOCK);
+	REQUIRE_FALSE(cache.IsCached(*longer, BLOCK, BLOCK));
+	const auto grown = cache.Pin(*longer, 1);
+	REQUIRE(grown.Size() == BLOCK);
+	REQUIRE(HoldsExpectedBytes(grown, 1));
+	REQUIRE(fs.ReadCount() == 2);
+
+	const auto shrunk = open(BLOCK + 1000);
+	REQUIRE_FALSE(cache.IsCached(*shrunk, BLOCK, 1000));
+	REQUIRE(HoldsExpectedBytes(cache.Pin(*shrunk, 1), 1));
+	REQUIRE(fs.ReadCount() == 3);
+	REQUIRE(HoldsExpectedBytes(last, 1));
 }
 
 TEST_CASE("External file cache fetches a missing block once for concurrent readers", "[external_file_cache]") {
