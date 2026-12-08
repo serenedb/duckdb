@@ -1,0 +1,41 @@
+# name: test/sql/function/timestamp/test_icu_time_bucket_repeated_midnight.test
+# description: A time zone bucket whose start is a repeated local midnight has one start for all its timestamps, at or before each of them, whether the zone is constant or varies per row
+# group: [timestamp]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+CREATE TABLE havana AS SELECT d + INTERVAL (i * 15) MINUTE AS ts, CASE WHEN i % 2 = 0 THEN 'America/Havana' ELSE 'Cuba' END AS zone FROM (VALUES (TIMESTAMPTZ '1998-10-24 00:00:00+00'), (TIMESTAMPTZ '2020-10-31 00:00:00+00')) d(d), range(0, 288) t(i);
+
+query II
+SELECT time_bucket(INTERVAL '1 day', ts, zone) AS b, count(*) FROM havana GROUP BY b ORDER BY b;
+----
+1998-10-23 04:00:00+00	16
+1998-10-24 04:00:00+00	100
+1998-10-25 05:00:00+00	96
+1998-10-26 05:00:00+00	76
+2020-10-30 04:00:00+00	16
+2020-10-31 04:00:00+00	100
+2020-11-01 05:00:00+00	96
+2020-11-02 05:00:00+00	76
+
+query II
+SELECT time_bucket(INTERVAL '1 month', ts, zone) AS b, count(*) FROM havana GROUP BY b ORDER BY b;
+----
+1998-10-01 04:00:00+00	288
+2020-10-01 04:00:00+00	116
+2020-11-01 05:00:00+00	172
+
+query I
+SELECT count(*) FROM havana WHERE time_bucket(INTERVAL '1 day', ts, zone) IS DISTINCT FROM time_bucket(INTERVAL '1 day', ts, 'America/Havana') OR time_bucket(INTERVAL '3 days', ts, zone) IS DISTINCT FROM time_bucket(INTERVAL '3 days', ts, 'America/Havana') OR time_bucket(INTERVAL '1 month', ts, zone) IS DISTINCT FROM time_bucket(INTERVAL '1 month', ts, 'America/Havana') OR time_bucket(INTERVAL '1 day', ts, zone) > ts OR time_bucket(INTERVAL '1 month', ts, zone) > ts;
+----
+0
+
+query II
+SELECT time_bucket(INTERVAL '1 day', ts, zone), time_bucket(INTERVAL '1 month', ts, zone) FROM havana WHERE ts IN (TIMESTAMPTZ '1998-10-25 04:30:00+00', TIMESTAMPTZ '2020-11-01 04:30:00+00') ORDER BY ts;
+----
+1998-10-24 04:00:00+00	1998-10-01 04:00:00+00
+2020-10-31 04:00:00+00	2020-10-01 04:00:00+00
