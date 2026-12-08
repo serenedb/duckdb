@@ -29,3 +29,10 @@ query IIII
 SELECT stddev_samp(x), var_pop(x), stddev_samp(NULL::DOUBLE), var_samp(1) FROM (VALUES (1.0), (2.0), (3.0), (4.0)) v(x);
 ----
 1.2909944487358056	1.25	NULL	0.0
+
+query IIIII
+SELECT stddev_samp(linenumber), stddev_samp(extendedprice), stddev_samp(discount), stddev_samp(x), stddev_samp(same)
+FROM (VALUES (1, 21168.23, 0.04, 55.41, 0.1), (2, 45983.16, 0.09, 44.05, 0.1), (1, 44694.46, 0.00, 1.81, 0.1),
+             (1, 54058.05, 0.06, 33.15, 0.1), (2, 46796.47, 0.10, 62.39, 0.1)) v(linenumber, extendedprice, discount, x, same);
+----
+0.5477225575051661	12490.322396220605	0.04024922359499621	23.762081558651378	0.0
