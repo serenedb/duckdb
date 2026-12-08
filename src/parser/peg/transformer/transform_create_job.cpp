@@ -21,7 +21,7 @@ PEGTransformerFactory::TransformCreateJobStmt(PEGTransformer &transformer, const
 	}
 	auto result = make_uniq<CreateStatement>();
 	auto info = make_uniq<CreateJobInfo>();
-	if (statement->type == StatementType::MULTI_STATEMENT) {
+	if (statement->type == StatementType::MULTI_STATEMENT && statement->Cast<MultiStatement>().statements.size() == 1) {
 		info->body = std::move(statement->Cast<MultiStatement>().statements);
 	} else {
 		info->body.push_back(std::move(statement));
