@@ -30,6 +30,7 @@ struct MatchStackFrame {
 	MatchState &state;
 	ArenaAllocator::Position mark;
 	PackratMatchState packrat;
+	optional_ptr<MatchStackFrame> parent;
 };
 namespace {
 
@@ -163,7 +164,7 @@ public:
 		pending = nullptr;
 		first_choice = nullptr;
 		awaiting_child = false;
-		list_state.added_suggestions.reset();
+		list_state.added_suggestions = nullptr;
 		list_state.rule = child.GetRule();
 		InitializeListChain();
 		InitializeFirstChoice();
@@ -183,7 +184,7 @@ public:
 		result_count = 0;
 		child_index = 0;
 		awaiting_child = true;
-		list_state.added_suggestions.reset();
+		list_state.added_suggestions = nullptr;
 		state.context.process_allocator.Rewind(region.mark);
 	}
 
@@ -231,7 +232,7 @@ public:
 			D_ASSERT(matcher.get().GetPreparedChainIndex() > pending->matcher.GetPreparedChainIndex());
 			matcher = pending->matcher;
 			pending = pending->parent;
-			list_state.added_suggestions.reset();
+			list_state.added_suggestions = nullptr;
 			return true;
 		}
 		if (matcher.get().matchers.size() <= 1) {
@@ -253,7 +254,7 @@ public:
 		if (child_result) {
 			awaiting_child = false;
 			// Restore the choice's entry state after destroying the alternative's private state.
-			list_state.added_suggestions.reset();
+			list_state.added_suggestions = nullptr;
 			list_state.rule = first_choice->GetRule();
 			if (child_result->IsSuccess()) {
 				child_result = MakeChoiceResult(list_state, *child_result, choice_index, start_offset);
@@ -361,7 +362,7 @@ public:
 	void ContinueWithPendingMember() {
 		auto &current_matcher = matcher.get();
 		list_state.rule = current_matcher.GetRule();
-		list_state.added_suggestions.reset();
+		list_state.added_suggestions = nullptr;
 		auto chain = current_matcher.GetPreparedChain();
 		if (chain && pending->matcher.GetPreparedChain() == chain) {
 			D_ASSERT(current_matcher.GetPreparedChainIndex() > pending->matcher.GetPreparedChainIndex());
@@ -578,21 +579,13 @@ public:
 	bool optional_wrapper;
 };
 
+static_assert(std::is_trivially_destructible<ListMatchFrame>::value, "list frames are rewound, not destroyed");
+static_assert(std::is_trivially_destructible<ChoiceMatchFrame>::value, "choice frames are rewound, not destroyed");
+static_assert(std::is_trivially_destructible<OptionalMatchFrame>::value, "optional frames are rewound, not destroyed");
+
 void DestroyFrame(MatchStackFrame &frame) {
-	switch (frame.kind) {
-	case MatcherType::LIST:
-		static_cast<ListMatchFrame &>(frame).~ListMatchFrame();
-		break;
-	case MatcherType::CHOICE:
-		static_cast<ChoiceMatchFrame &>(frame).~ChoiceMatchFrame();
-		break;
-	case MatcherType::OPTIONAL:
-		static_cast<OptionalMatchFrame &>(frame).~OptionalMatchFrame();
-		break;
-	default:
-		D_ASSERT(frame.kind == MatcherType::REPEAT);
+	if (frame.kind == MatcherType::REPEAT) {
 		static_cast<RepeatMatchFrame &>(frame).~RepeatMatchFrame();
-		break;
 	}
 }
 
@@ -688,7 +681,6 @@ optional<MatcherResult> MatchStack::PushFrame(MatchInput input) {
 			throw InternalException("Matcher %s is neither atomic nor a list, choice, optional or repetition",
 			                        input.matcher.GetPrintName());
 		}
-		frames.push_back(frame.get());
 	} catch (...) {
 		if (frame) {
 			DestroyFrame(*frame);
@@ -696,15 +688,17 @@ optional<MatcherResult> MatchStack::PushFrame(MatchInput input) {
 		arena.Rewind(mark);
 		throw;
 	}
+	frame->parent = top;
+	top = frame;
 	return nullopt;
 }
 
 void MatchStack::DestroyTopFrame() {
-	D_ASSERT(!frames.empty());
-	auto &frame = *frames.back();
+	D_ASSERT(top);
+	auto &frame = *top;
 	auto &arena = frame.state.context.process_allocator;
 	auto mark = frame.mark;
-	frames.pop_back();
+	top = frame.parent;
 	DestroyFrame(frame);
 	arena.Rewind(mark);
 }
@@ -715,7 +709,7 @@ MatcherResult MatchStack::ExecuteFrames() {
 	// the next child was covered by a lookahead test of its parent already
 	bool child_checked = false;
 	while (true) {
-		auto &frame = *frames.back();
+		auto &frame = *top;
 		optional<MatchInput> next;
 		auto completed = MatcherResult::Failure();
 		bool has_child = false;
@@ -851,7 +845,7 @@ MatcherResult MatchStack::ExecuteFrames() {
 		}
 		frame.packrat.StoreResult(frame.input_matcher, frame.state, completed);
 		DestroyTopFrame();
-		if (frames.empty()) {
+		if (!top) {
 			return completed;
 		}
 		child_result = completed;
@@ -867,17 +861,16 @@ MatchStack::~MatchStack() {
 
 void MatchStack::Clear() {
 	// Child processes can reference state owned by their parents.
-	while (!frames.empty()) {
+	while (top) {
 		DestroyTopFrame();
 	}
 }
 
 MatcherResult MatchStack::Execute(MatchInput input) {
-	D_ASSERT(frames.empty());
+	D_ASSERT(!top);
 	if (input.matcher.IsAtomic()) {
 		return ExecuteAtomicMatcher(input);
 	}
-	frames.reserve(INITIAL_FRAME_CAPACITY);
 	auto immediate = PushFrame(input);
 	if (immediate) {
 		return *immediate;

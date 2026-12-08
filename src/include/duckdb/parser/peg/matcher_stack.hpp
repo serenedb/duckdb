@@ -23,8 +23,6 @@ public:
 	MatcherResult Execute(MatchInput input);
 
 private:
-	static constexpr idx_t INITIAL_FRAME_CAPACITY = 64;
-
 	MatcherResult ExecuteFrames();
 	MatcherResult ExecuteAtomicMatcher(MatchInput input);
 	optional<MatcherResult> PushFrame(MatchInput input);
@@ -32,7 +30,7 @@ private:
 	void Clear();
 
 private:
-	vector<MatchStackFrame *> frames;
+	optional_ptr<MatchStackFrame> top;
 };
 
 } // namespace duckdb
