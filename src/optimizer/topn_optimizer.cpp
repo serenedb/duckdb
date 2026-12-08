@@ -181,7 +181,8 @@ bool TopN::PushdownDistinctOrderBound(LogicalTopN &op, idx_t total) {
 		return false;
 	}
 	auto &distinct = op.children[0]->Cast<LogicalDistinct>();
-	if (distinct.distinct_type != DistinctType::DISTINCT || distinct.order_by || distinct.group_limit.limit.IsValid()) {
+	if (distinct.distinct_type != DistinctType::DISTINCT || distinct.order_by || distinct.group_limit.limit.IsValid() ||
+	    !GroupedAggregateData::SortKeysMatchValues(distinct.distinct_targets)) {
 		return false;
 	}
 	auto &targets = distinct.distinct_targets;

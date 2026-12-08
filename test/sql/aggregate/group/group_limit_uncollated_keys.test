@@ -24,8 +24,18 @@ SELECT m, count(*) FROM mo GROUP BY m ORDER BY m LIMIT 1
 ----
 {1=45 days}	2048
 
+query I
+SELECT DISTINCT m FROM mo ORDER BY m LIMIT 1
+----
+{1=45 days}
+
 query II
 EXPLAIN SELECT m, count(*) FROM mo GROUP BY m, x ORDER BY m LIMIT 1
+----
+physical_plan	<!REGEX>:.*Group Limit.*
+
+query II
+EXPLAIN SELECT DISTINCT m FROM mo ORDER BY m LIMIT 1
 ----
 physical_plan	<!REGEX>:.*Group Limit.*
 
