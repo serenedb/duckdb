@@ -551,11 +551,11 @@ EXPLAIN SELECT * FROM fact f WHERE EXISTS (SELECT 1 FROM dim d WHERE d.k = f.k A
 ----
 logical_opt	<REGEX>:(?s).*Column Filter: \(k >= 2\) AND \(k <= 4\) *│[^\n]*\n[^\n]*│ Table: \S*fact .*
 
-# 28 an IN list (an optional scan filter under the filter itself)
+# 28 an IN list
 query II
 EXPLAIN SELECT * FROM fact f WHERE EXISTS (SELECT 1 FROM dim d WHERE d.k = f.k AND f.k IN (1, 3, 7));
 ----
-logical_opt	<REGEX>:(?s).*Column Filter: optional: \(k IN \(1, 3, 7\)\) *│[^\n]*\n[^\n]*│ Table: \S*fact .*
+logical_opt	<REGEX>:(?s).*Column Filter: k IN \(1, 3, 7\) *│[^\n]*\n[^\n]*│ Table: \S*fact .*
 
 # 30 a correlated IN: the predicate on the correlation key
 query II
