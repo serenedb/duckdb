@@ -11,7 +11,7 @@ SELECT sum(INTERVAL 1 DAY) FROM range(3)
 query I
 SELECT sum(i) FROM (VALUES (INTERVAL '1 month 20 days 13 hours'), (INTERVAL '2 months 20 days 13 hours'), (NULL)) t(i)
 ----
-3 months 40 days 26:00:00
+3 mons 40 days 26:00:00
 
 query I
 SELECT sum(NULL::INTERVAL)
@@ -54,9 +54,9 @@ query T
 SELECT sum(i) OVER (ORDER BY r ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)::VARCHAR
 FROM (VALUES (0, INTERVAL '1 month 30 days 24 hours'), (1, INTERVAL '1 month 30 days 24 hours'), (2, NULL)) t(r, i)
 ----
-1 month 30 days 24:00:00
-2 months 60 days 48:00:00
-1 month 30 days 24:00:00
+1 mon 30 days 24:00:00
+2 mons 60 days 48:00:00
+1 mon 30 days 24:00:00
 
 foreach unit months days
 
@@ -142,7 +142,7 @@ SELECT r % 4 g, INTERVAL '1 month 30 days 24 hours' i FROM range(10000) t(r)
 query IT rowsort
 SELECT g, sum(i)::VARCHAR FROM parallel_intervals GROUP BY g
 ----
-0	208 years 4 months 75000 days 60000:00:00
-1	208 years 4 months 75000 days 60000:00:00
-2	208 years 4 months 75000 days 60000:00:00
-3	208 years 4 months 75000 days 60000:00:00
+0	208 years 4 mons 75000 days 60000:00:00
+1	208 years 4 mons 75000 days 60000:00:00
+2	208 years 4 mons 75000 days 60000:00:00
+3	208 years 4 mons 75000 days 60000:00:00

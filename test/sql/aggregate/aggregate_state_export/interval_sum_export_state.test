@@ -85,7 +85,7 @@ query TT
 SELECT finalize(combine_aggr(s))::VARCHAR, finalize(combine_aggr(s, 2))::VARCHAR
 FROM cancellation_states
 ----
-1 month 30 days 24:00:00	2 months 60 days 48:00:00
+1 mon 30 days 24:00:00	2 mons 60 days 48:00:00
 
 # Multiplicity one and ordinary combination must agree for imported states
 query TT
