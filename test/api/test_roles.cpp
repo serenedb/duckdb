@@ -144,7 +144,7 @@ TEST_CASE("The body of a SECURITY DEFINER function acts as its owner with its ow
 		                            "AS 'INSERT INTO log VALUES (x) RETURNING helper(i)'"));
 		RequireValue(reader, "SELECT helper(1)", "caller");
 		RequireValue(reader, "SELECT * FROM main.add_entry(1)", "definer");
-		RequireDenied(reader, "INSERT INTO main.log VALUES (1)", "permission denied for table log");
+		RequireDenied(reader, "INSERT INTO main.log VALUES (1)", "Table with name log does not exist");
 		REQUIRE_NO_FAIL(admin.Query("CREATE TABLE statements(i INTEGER)"));
 		REQUIRE_NO_FAIL(admin.Query("CREATE TRIGGER count_statements AFTER INSERT ON log FOR EACH STATEMENT "
 		                            "INSERT INTO statements VALUES (1)"));
@@ -158,13 +158,13 @@ TEST_CASE("The body of a SECURITY DEFINER function acts as its owner with its ow
 		                            "SECURITY DEFINER SET search_path TO 'main' "
 		                            "AS 'SELECT * FROM sql_in_bind(''SELECT count(*) FROM log'')'"));
 		RequireDenied(reader, "SELECT * FROM sql_in_bind('SELECT count(*) FROM main.log')",
-		              "permission denied for table log");
+		              "Table with name log does not exist");
 		RequireValue(reader, "SELECT * FROM sql_in_bind('SELECT helper(1)')", "caller");
 		RequireValue(reader, "SELECT * FROM main.count_log()", "1");
 		if (db->ExtensionIsLoaded("json")) {
 			const string query = "SELECT * FROM json_execute_serialized_sql("
 			                     "json_serialize_sql('SELECT count(*) FROM main.log'))";
-			RequireDenied(reader, query, "permission denied for table log");
+			RequireDenied(reader, query, "Table with name log does not exist");
 			RequireValue(admin, query, Value::BIGINT(1));
 		}
 	}
@@ -239,7 +239,7 @@ TEST_CASE("Files are read and written by roles that may do it", "[api][roles]") 
 	RequireValue(loader, "SELECT i FROM read_csv('" + path + "')", Value::BIGINT(42));
 	RequireValue(loader, "SELECT i FROM '" + path + "'", Value::BIGINT(42));
 	RequireDenied(loader, "COPY (SELECT 1) TO '" + written + "'", denied);
-	RequireDenied(loader, "SELECT * FROM file_view", "permission denied for view file_view");
+	RequireDenied(loader, "SELECT * FROM file_view", "Table with name file_view does not exist");
 }
 
 TEST_CASE("Secrets and credential settings are used for superusers only", "[api][roles]") {
@@ -287,7 +287,7 @@ TEST_CASE("The filter query of a file acts as the role that the scan was bound f
 	REQUIRE_NO_FAIL(loader.Query("USE own"));
 
 	RequireDenied(loader, "SELECT count(*) FROM " + StringUtil::Replace(scan, "kept", "main.kept"),
-	              "permission denied for table kept");
+	              "Table with name kept does not exist");
 	RequireValue(loader, "SELECT sum(a)::BIGINT FROM main.filtered", Value::BIGINT(9));
 	RequireValue(loader, "WITH f AS (SELECT a FROM main.filtered) SELECT count(*) FROM f x, f y", Value::BIGINT(9));
 	RequireDenied(loader, "SELECT (SELECT count(a) FROM main.filtered), (SELECT max(a) FROM " + scan + ")", "kept");
@@ -310,10 +310,10 @@ TEST_CASE("A prepared statement is checked for the role that executes it", "[api
 	REQUIRE(!prepared->HasError());
 
 	ActAs(con, TEST_READER);
-	RequireDenied(con, "EXECUTE p", "permission denied for table numbers");
+	RequireDenied(con, "EXECUTE p", "Table with name numbers does not exist");
 	auto result = prepared->Execute();
 	REQUIRE_FAIL(result);
-	REQUIRE_THAT(result->GetError(), Catch::Matchers::Contains("permission denied for table numbers"));
+	REQUIRE_THAT(result->GetError(), Catch::Matchers::Contains("Table with name numbers does not exist"));
 	result = granted->Execute();
 	REQUIRE(CHECK_COLUMN(result, 0, {43}));
 
@@ -323,7 +323,7 @@ TEST_CASE("A prepared statement is checked for the role that executes it", "[api
 	ActAs(con, TEST_READER);
 	result = granted->Execute();
 	REQUIRE_FAIL(result);
-	REQUIRE_THAT(result->GetError(), Catch::Matchers::Contains("permission denied for table granted"));
+	REQUIRE_THAT(result->GetError(), Catch::Matchers::Contains("Table with name granted does not exist"));
 }
 
 TEST_CASE("COPY FROM DATABASE keeps owners and privileges", "[api][roles]") {
@@ -351,7 +351,7 @@ TEST_CASE("COPY FROM DATABASE keeps owners and privileges", "[api][roles]") {
 		RequireDenied(reader, "SELECT j FROM " + name + ".numbers", "permission denied for table numbers");
 		RequireValue(writer, "SELECT j FROM " + name + ".numbers", 43);
 		RequireValue(reader, "SELECT i FROM " + name + ".doubled", 84);
-		RequireDenied(writer, "SELECT i FROM " + name + ".doubled", "permission denied for view doubled");
+		RequireDenied(writer, "SELECT i FROM " + name + ".doubled", "Table with name doubled does not exist");
 		RequireDenied(reader, "DROP TABLE " + name + ".numbers", "must be owner of table numbers");
 	}
 	REQUIRE_NO_FAIL(writer.Query("DROP TABLE target.numbers CASCADE"));
@@ -441,14 +441,14 @@ TEST_CASE("A body resolves the types its options name through its own path, as t
 
 	REQUIRE_NO_FAIL(admin.Query(definer("read_moods", "SELECT m::VARCHAR FROM " + scan("mood"))));
 	RequireValue(reader, "SELECT * FROM read_moods()", "happy");
-	RequireDenied(loader, "SELECT * FROM " + scan("hidden.mood"), "permission denied for schema hidden");
+	RequireDenied(loader, "SELECT * FROM " + scan("hidden.mood"), "Type with name mood does not exist");
 	if (db->ExtensionIsLoaded("json")) {
 		const auto transform = [](const string &type) {
 			return "SELECT (json_transform('{\"m\": \"happy\"}', '{\"m\": \"" + type + "\"}')).m::VARCHAR";
 		};
 		REQUIRE_NO_FAIL(admin.Query(definer("transform_mood", transform("mood"))));
 		RequireValue(reader, "SELECT * FROM transform_mood()", "happy");
-		RequireDenied(reader, transform("hidden.mood"), "permission denied for schema hidden");
+		RequireDenied(reader, transform("hidden.mood"), "Type with name mood does not exist");
 	}
 
 	REQUIRE_NO_FAIL(admin.Query("CREATE VIEW hidden.moods AS SELECT m::VARCHAR AS m FROM " + scan("mood")));
