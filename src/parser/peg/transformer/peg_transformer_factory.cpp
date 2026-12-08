@@ -201,6 +201,15 @@ idx_t PEGTransformerFactory::CountParseResultsFromList(ParseResult &parse_result
 	return VisitParseResultsFromList(parse_result, [](ParseResult &) {});
 }
 
+ParseResult &PEGTransformerFactory::GetParseResultFromList(ParseResult &parse_result, idx_t index) {
+	auto &list_pr = parse_result.Cast<ListParseResult>();
+	if (index == 0) {
+		return list_pr.GetChild(0);
+	}
+	auto &repeat_result = list_pr.Child<OptionalParseResult>(1).GetResult().Cast<RepeatParseResult>();
+	return repeat_result.GetChildren()[index - 1].get().Cast<ListParseResult>().GetChild(1);
+}
+
 ParseResult &PEGTransformerFactory::ExtractResultFromParens(ParseResult &parse_result) {
 	// Parens(D) <- '(' D ')'
 	auto &list_pr = parse_result.Cast<ListParseResult>();
