@@ -26,16 +26,16 @@ TEST_CASE("Test that listing and updating extensions skip an install in progress
 	auto result = con.Query("SELECT count(*) FROM duckdb_extensions() WHERE extension_name = 'in_progress'");
 	REQUIRE(CHECK_COLUMN(result, 0, {0}));
 	result = con.Query("UPDATE EXTENSIONS");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->RowCount() == 0);
+	REQUIRE(result->GetErrorType() == ExceptionType::NOT_IMPLEMENTED);
+	REQUIRE(StringUtil::Contains(result->GetError(), "extensions are compiled into the server binary"));
 
 	WriteExtensionDirectoryFile(fs, temp_path + ".info", "");
 	result = con.Query("SELECT count(*) FROM duckdb_extensions() WHERE extension_name = 'in_progress'");
 	REQUIRE(CHECK_COLUMN(result, 0, {0}));
 
 	result = con.Query("UPDATE EXTENSIONS");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->RowCount() == 0);
+	REQUIRE(result->GetErrorType() == ExceptionType::NOT_IMPLEMENTED);
+	REQUIRE(StringUtil::Contains(result->GetError(), "extensions are compiled into the server binary"));
 
 	// an installed extension is still listed, also while it is installed again
 	WriteExtensionDirectoryFile(fs, fs.JoinPath(directory, "installed.duckdb_extension"), "stub");
