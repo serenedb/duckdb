@@ -176,6 +176,7 @@ public:
 	//! Without prefetch, ordered scans need no driver; affinity scans retain their fixed assignment window.
 	static unique_ptr<ScanReadAhead> Create(ClientContext &context, ScanReadAheadPolicy policy, bool prefetch = true,
 	                                        idx_t shard_count = 1, idx_t scan_concurrency = 0);
+	static bool CanPrefetch(ClientContext &context);
 	bool PrefetchEnabled() const {
 		return prefetch_enabled;
 	}
