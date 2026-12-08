@@ -691,12 +691,6 @@ void LocalStorage::ResetOptimisticCollection(Context &context, DataTable &table,
 	storage.ResetOptimisticCollection(collection_index);
 }
 
-OptimisticDataWriter &LocalStorage::GetOptimisticWriter(Context &context, DataTable &table) {
-	auto storage_ptr = table_manager.GetOrCreateStorage(context, table);
-	auto &storage = *storage_ptr;
-	return storage.GetOptimisticWriter();
-}
-
 bool LocalStorage::ChangesMade() noexcept {
 	return !table_manager.IsEmpty();
 }
