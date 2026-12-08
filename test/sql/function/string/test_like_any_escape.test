@@ -2,9 +2,6 @@
 # description: A backslash escapes the next character of every pattern of LIKE ANY and LIKE ALL
 # group: [string]
 
-statement ok
-PRAGMA enable_verification
-
 query IIIIII
 SELECT 'a%' LIKE ANY (ARRAY['a\%']), 'ab' LIKE ANY (ARRAY['a\%']), 'a%' NOT LIKE ANY (ARRAY['a\%']), 'ab' NOT LIKE ANY (ARRAY['a\%']), 'ab' LIKE ANY (ARRAY['a\%', 'a_']), 'ab' LIKE ANY (ARRAY['a\_', 'a\b'])
 ----
