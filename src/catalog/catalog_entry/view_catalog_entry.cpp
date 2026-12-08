@@ -270,7 +270,11 @@ void ViewCatalogEntry::BindView(ClientContext &context, BindViewAction action) {
 
 static bool IsBoundWith(const shared_ptr<ViewColumnInfo> &columns, const vector<LogicalType> &types,
                         const vector<Identifier> &names) {
-	return columns && columns->types == types && absl::c_equal(columns->names, names, IdentifierEquality(true));
+	if (!columns) {
+		return false;
+	}
+	const auto &query_names = columns->query_names.empty() ? columns->names : columns->query_names;
+	return columns->types == types && absl::c_equal(query_names, names, IdentifierEquality(true));
 }
 
 void ViewCatalogEntry::UpdateBinding(const vector<LogicalType> &types_p, const vector<Identifier> &names_p) {
@@ -283,9 +287,7 @@ void ViewCatalogEntry::UpdateBinding(const vector<LogicalType> &types_p, const v
 	new_columns->types = types_p;
 	new_columns->names = names_p;
 	QueryResult::DeduplicateColumns(new_columns->names, nullptr, ParentCatalog().IsCaseSensitive());
-	if (IsBoundWith(columns, new_columns->types, new_columns->names)) {
-		return;
-	}
+	new_columns->query_names = names_p;
 	lock_guard<mutex> guard(bind_lock);
 	view_columns.atomic_store(new_columns);
 	bind_state = ViewBindState::BOUND;

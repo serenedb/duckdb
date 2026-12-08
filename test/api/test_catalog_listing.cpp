@@ -16,6 +16,9 @@ public:
 	}
 
 	void ScanSchemas(ClientContext &, std::function<void(SchemaCatalogEntry &)>) override {
+		if (error == ExceptionType::INVALID) {
+			throw std::logic_error("schemas can't be read");
+		}
 		throw Exception(error, "schemas can't be read");
 	}
 
@@ -40,7 +43,7 @@ struct FailingStorageExtension : StorageExtension {
 
 } // namespace
 
-TEST_CASE("A listing skips a catalog that can't be read and fails with errors of the engine", "[api]") {
+TEST_CASE("A listing skips a catalog that can't be read and fails with any other error", "[api]") {
 	const auto list_tables = [](ExceptionType error, bool skips) {
 		DBConfig config;
 		StorageExtension::Register(config, "failing", make_shared_ptr<FailingStorageExtension>());
@@ -57,10 +60,12 @@ TEST_CASE("A listing skips a catalog that can't be read and fails with errors of
 			REQUIRE(result->GetErrorType() == error);
 		}
 	};
-	for (auto error : {ExceptionType::IO, ExceptionType::HTTP, ExceptionType::CATALOG}) {
+	for (auto error : {ExceptionType::IO, ExceptionType::HTTP, ExceptionType::NETWORK, ExceptionType::CONNECTION,
+	                   ExceptionType::PERMISSION, ExceptionType::CATALOG, ExceptionType::BINDER}) {
 		list_tables(error, true);
 	}
-	for (auto error : {ExceptionType::INTERNAL, ExceptionType::FATAL, ExceptionType::OUT_OF_MEMORY}) {
+	for (auto error : {ExceptionType::INVALID, ExceptionType::NULL_POINTER, ExceptionType::TRANSACTION,
+	                   ExceptionType::INTERNAL, ExceptionType::FATAL, ExceptionType::OUT_OF_MEMORY}) {
 		list_tables(error, false);
 	}
 }

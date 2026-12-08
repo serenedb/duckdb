@@ -1936,15 +1936,28 @@ vector<reference<SchemaCatalogEntry>> Catalog::GetSchemas(ClientContext &context
 	return GetSchemas(retriever, catalog_name);
 }
 
+static bool CannotBeRead(ExceptionType type) {
+	switch (type) {
+	case ExceptionType::IO:
+	case ExceptionType::HTTP:
+	case ExceptionType::NETWORK:
+	case ExceptionType::CONNECTION:
+	case ExceptionType::PERMISSION:
+	case ExceptionType::CATALOG:
+	case ExceptionType::BINDER:
+		return true;
+	default:
+		return false;
+	}
+}
+
 bool Catalog::TryReadListed(ClientContext &context, absl::FunctionRef<string()> name, absl::FunctionRef<void()> read) {
 	try {
 		read();
 		return true;
 	} catch (const std::exception &ex) {
 		const ErrorData error(ex);
-		const auto type = error.Type();
-		if (type == ExceptionType::INTERRUPT || type == ExceptionType::OUT_OF_MEMORY ||
-		    type == ExceptionType::INTERNAL || Exception::InvalidatesDatabase(type)) {
+		if (!CannotBeRead(error.Type())) {
 			throw;
 		}
 		auto message = StringUtil::Format("catalog listing skipped %s: %s", name(), error.Message());
