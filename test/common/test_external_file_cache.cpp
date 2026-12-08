@@ -4331,6 +4331,42 @@ TEST_CASE("A file open through a disable of the external file cache shares its b
 	cache.SetEnabled(true);
 }
 
+TEST_CASE("A file open through a disable of the external file cache is checked again before an open without "
+          "validation trusts it",
+          "[external_file_cache]") {
+	DuckDB db(nullptr);
+	CountingSourceFileSystem fs;
+	ExternalFileCache cache(*db.instance);
+	const TestFile file("external_file_cache_unconfirmed.bin", 2 * BLOCK);
+	const auto open_unvalidated = [&](const string &version) {
+		shared_ptr<FileHandle> handle = fs.OpenFile(TestServicesContext(), file.path,
+		                                            FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_PARALLEL_ACCESS);
+		ExternalFileCacheFileInfo info;
+		info.validation.file_size = handle->GetFileSize();
+		info.validation.version_tag = version;
+		return cache.OpenFile(file.path, info, false, std::move(handle));
+	};
+	const auto opened = file.Open(cache, fs);
+	cache.SetEnabled(false);
+	cache.SetEnabled(true);
+	REQUIRE(HoldsExpectedBytes(cache.Pin(*opened, 0), 0));
+	ExternalFileCacheFileInfo known;
+	REQUIRE_FALSE(cache.TryGetFile(file.path, known));
+
+	const auto same = open_unvalidated("v1");
+	REQUIRE(cache.IsCached(*same, 0, BLOCK));
+	REQUIRE(fs.ReadCount() == 1);
+	REQUIRE(cache.TryGetFile(file.path, known));
+
+	cache.SetEnabled(false);
+	cache.SetEnabled(true);
+	const auto rewritten = open_unvalidated("v2");
+	REQUIRE(cache.TryGetFile(file.path, known));
+	REQUIRE(known.validation.version_tag == "v2");
+	REQUIRE(HoldsExpectedBytes(cache.Pin(*rewritten, 0), 0));
+	REQUIRE(fs.ReadCount() == 2);
+}
+
 TEST_CASE("External file cache never lets the buffer pool evict a pinned block", "[external_file_cache]") {
 	DBConfig config;
 	LimitMemory(config, 16, "");

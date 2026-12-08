@@ -856,12 +856,14 @@ shared_ptr<InputFile> ExternalFileCache::OpenFile(const string &path, const Exte
 		annotated_lock_guard<annotated_mutex> guard(file_lock);
 		bool own = !IsEnabled();
 		bool share = false;
+		bool check = validate;
 		if (const auto entry = files.find(path); entry != files.end()) {
 			const auto &known = entry->second.info.validation;
+			check = check || entry->second.unconfirmed;
 			if (entry->second.writing) {
 				// a writer that is gone published nothing
 				own = own || entry->second.blocks.use_count() > 1;
-			} else if (validate) {
+			} else if (check) {
 				share = CacheValidation::IsValid(known, current.validation);
 			} else if (!known.IsExpired()) {
 				share = !CacheValidation::IsAnotherVersion(known, current.validation);
@@ -874,9 +876,10 @@ shared_ptr<InputFile> ExternalFileCache::OpenFile(const string &path, const Exte
 			auto &record = files[path];
 			if (!share) {
 				replaced = NewVersion(record, current, block_size, sweep);
-			} else if (validate) {
+			} else if (check) {
 				const auto preserved = record.info.validation.cache_valid_until;
 				record.info = current;
+				record.unconfirmed = false;
 				if (CacheValidation::HasValidationMetadata(current.validation)) {
 					const auto &renewed = current.validation.cache_valid_until;
 					record.blocks->valid_until.store(renewed ? renewed->value : ExternalFileCacheBlocks::NO_DEADLINE,
@@ -910,7 +913,8 @@ void ExternalFileCache::SweepFiles() {
 bool ExternalFileCache::TryGetFile(const string &path, ExternalFileCacheFileInfo &result) {
 	annotated_lock_guard<annotated_mutex> guard(file_lock);
 	auto entry = files.find(path);
-	if (entry == files.end() || entry->second.writing || entry->second.info.validation.IsExpired()) {
+	if (entry == files.end() || entry->second.writing || entry->second.unconfirmed ||
+	    entry->second.info.validation.IsExpired()) {
 		return false;
 	}
 	result = entry->second.info;
@@ -965,6 +969,7 @@ void ExternalFileCache::PublishWrittenFile(InputFile &file, const CacheValidatio
 		}
 		entry->second.info.validation = written;
 		entry->second.writing = false;
+		entry->second.unconfirmed = false;
 	}
 	// the blocks the writer created take the name of the version it published, which their copies keep for later
 	// processes; a block that keeps a copy already keeps it without a name
@@ -1920,14 +1925,25 @@ void ExternalFileCache::SetEnabled(bool enabled_p) {
 	if (!enabled.exchange(enabled_p) || enabled_p) {
 		return;
 	}
-	vector<shared_ptr<ExternalFileCacheBlocks>> versions;
+	vector<FileRecord> forgotten;
+	vector<shared_ptr<ExternalFileCacheBlocks>> held;
 	{
 		annotated_lock_guard<annotated_mutex> guard(file_lock);
-		for (auto &file : files) {
-			versions.push_back(file.second.blocks);
+		for (auto entry = files.begin(); entry != files.end();) {
+			if (entry->second.blocks.use_count() == 1) {
+				forgotten.push_back(std::move(entry->second));
+				files.erase(entry++);
+			} else {
+				entry->second.unconfirmed = true;
+				held.push_back(entry->second.blocks);
+				++entry;
+			}
 		}
 	}
-	for (auto &blocks : versions) {
+	for (auto &record : forgotten) {
+		DropBlocks(*record.blocks);
+	}
+	for (auto &blocks : held) {
 		DropBlocks(*blocks);
 	}
 }
