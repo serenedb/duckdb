@@ -53,14 +53,12 @@ struct PlannedDynamicItems {
 			break;
 		}
 		case TransformChildKind::REPEAT:
-			repeat = PlannedChild(list_pr, child).Cast<RepeatParseResult>().GetChildren();
-			count = repeat.size();
+			SetRepeat(PlannedChild(list_pr, child));
 			break;
 		case TransformChildKind::OPTIONAL_REPEAT: {
 			auto content = PlannedOptionalChild(list_pr, child);
 			if (content) {
-				repeat = content->Cast<RepeatParseResult>().GetChildren();
-				count = repeat.size();
+				SetRepeat(*content);
 			}
 			break;
 		}
@@ -74,15 +72,20 @@ struct PlannedDynamicItems {
 		count = PEGTransformerFactory::CountParseResultsFromList(list_p);
 	}
 
-	ParseResult &Get(idx_t index) const {
+	void SetRepeat(ParseResult &repeat_p) {
+		repeat = repeat_p.Cast<RepeatParseResult>();
+		count = repeat->GetChildren().size();
+	}
+
+	ParseResult &Get(idx_t index) {
 		if (list) {
 			return PEGTransformerFactory::GetParseResultFromList(*list, index);
 		}
-		return repeat[index].get();
+		return repeat->GetChildren()[index].get();
 	}
 
 	optional_ptr<ParseResult> list;
-	unsafe_array_ptr<reference<ParseResult>> repeat {nullptr, 0};
+	optional_ptr<RepeatParseResult> repeat;
 	idx_t count = 0;
 };
 
