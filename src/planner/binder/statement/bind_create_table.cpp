@@ -989,22 +989,29 @@ static void CheckForeignKeyTypes(const ColumnList &pk_columns, const ColumnList 
 	throw BinderException("Creating foreign keys across different schemas or catalogs is not supported");
 }
 
+static bool InCatalog(ClientContext &context, const CatalogSearchEntry &entry, const Catalog &catalog) {
+	auto &entry_catalog = entry.GetCatalog();
+	const auto name = IsInvalidCatalog(entry_catalog) ? DatabaseManager::GetDefaultDatabase(context) : entry_catalog;
+	return DatabaseManager::Get(context).SameName(name, catalog.GetName());
+}
+
 static optional_idx SearchPathPosition(CatalogEntryRetriever &retriever, const Catalog &catalog,
                                        const vector<Identifier> &schema_path) {
-	auto &context = retriever.GetContext();
-	auto &databases = DatabaseManager::Get(context);
 	const IdentifierEquality same(catalog.IsCaseSensitive());
 	const auto entries = retriever.GetSearchPath().Get();
 	for (idx_t i = 0; i < entries.size(); i++) {
-		auto &entry_catalog = entries[i].GetCatalog();
-		const auto name =
-		    IsInvalidCatalog(entry_catalog) ? DatabaseManager::GetDefaultDatabase(context) : entry_catalog;
-		if (databases.SameName(name, catalog.GetName()) &&
+		if (InCatalog(retriever.GetContext(), entries[i], catalog) &&
 		    absl::c_equal(entries[i].GetSchemaPath(), schema_path, same)) {
 			return i;
 		}
 	}
 	return optional_idx();
+}
+
+static bool SearchPathReaches(CatalogEntryRetriever &retriever, const Catalog &catalog) {
+	return absl::c_any_of(retriever.GetSearchPath().Get(), [&](const CatalogSearchEntry &entry) {
+		return InCatalog(retriever.GetContext(), entry, catalog);
+	});
 }
 
 static optional_ptr<CatalogEntry> FindReferencedTableOnSearchPath(CatalogEntryRetriever &retriever,
@@ -1096,7 +1103,7 @@ static void BindCreateTableConstraints(BoundCreateTableInfo &info, CatalogEntryR
 		}
 		optional_ptr<CatalogEntry> table_entry;
 		bool self_reference = false;
-		if (postgres && unqualified) {
+		if (postgres && unqualified && SearchPathReaches(entry_retriever, schema.ParentCatalog())) {
 			table_entry = FindReferencedTableOnSearchPath(entry_retriever, schema, create_info.GetTableName(),
 			                                              fk.info.table, self_reference);
 			if (!table_entry && !self_reference) {
