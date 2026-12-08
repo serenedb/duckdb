@@ -603,7 +603,8 @@ TEST_CASE("Exported SQL functions and procedures stay what they are", "[api][dia
 	    "CREATE FUNCTION main.written (a INTEGER, b INTEGER DEFAULT 2) RETURNS INTEGER LANGUAGE sql IMMUTABLE "
 	    "AS 'SELECT a + $2';",
 	    R"(CREATE FUNCTION main.returned ("$1" INTEGER, b VARCHAR) RETURNS VARCHAR LANGUAGE sql STABLE STRICT )"
-	    "RETURN (concat($1, b));",
+	    "RETURN concat($1, b);",
+	    "CREATE FUNCTION main.doubled (a INTEGER) RETURNS INTEGER LANGUAGE sql BEGIN ATOMIC SELECT (a * 2); END;",
 	    "CREATE FUNCTION main.queried (a INTEGER) RETURNS INTEGER LANGUAGE sql STRICT "
 	    "BEGIN ATOMIC SELECT max(x) FROM s1.entries WHERE (x > (SELECT $1)); END;",
 	    "CREATE FUNCTION main.split (INOUT total INTEGER, part INTEGER, OUT rest INTEGER) LANGUAGE sql "
@@ -644,6 +645,7 @@ TEST_CASE("Exported SQL functions and procedures stay what they are", "[api][dia
 		run("USE " + string(database));
 		require_rows("SELECT written(1) AS r, written(1, 10) AS s", "r,s | 3,11");
 		require_rows("SELECT returned(1, 'a') AS r, returned(NULL, 'a') AS s", "r,s | 1a,NULL");
+		require_rows("SELECT doubled(4) AS r", "r | 8");
 		require_rows("SELECT queried(2) AS r, queried(NULL) AS s, definer() AS t", "r,s,t | 5,NULL,5");
 		require_rows("SELECT * FROM split(7, 2)", "total,rest | 2,5");
 		require_rows("SELECT strict_split(7, 2) AS r, strict_split(NULL, 2) AS s",
