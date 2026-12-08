@@ -8,7 +8,7 @@ SET debug_verify_statement='reparse_statement';
 statement error
 LOAD 'it''s';
 ----
-<REGEX>:IO Error.*it's.*
+<REGEX>:Not implemented Error: LOAD is not supported by SereneDB.*"it's" extension.*
 
 statement error
 EXPORT DATABASE "my db" TO '{TEST_DIR}/tostring_export';
