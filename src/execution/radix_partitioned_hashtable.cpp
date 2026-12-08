@@ -148,7 +148,7 @@ RadixHTGlobalSinkState::RadixHTGlobalSinkState(ClientContext &context_p, const R
       spill_plan(AggregateStateSpilling::TryCreateSpillPlan(radix_ht.GetLayout())),
       force_external(Settings::Get<DebugForceExternalSetting>(context)), config(*this), stored_allocators_size(0),
       filled_partitions(0), finalize_done(0), scan_pin_properties(TupleDataPinProperties::DESTROY_AFTER_DONE),
-      count_before_combining(0), size_before_combining(0), max_partition_size(0) {
+      count_before_combining(0), size_before_combining(0), max_partition_size(0), max_in_place_size(0) {
 	spill_phase = SpillPhase::NATIVE_ALLOWED;
 
 	SetReservationFloor(context, MaxValue(config.GetRadixBits(), config.GetMaximumSinkRadixBits()));
@@ -1115,6 +1115,33 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 	}
 }
 
+static bool CanCombineInPlace(const RadixHTGlobalSinkState &sink, const AggregatePartition &partition) {
+	const auto &types = sink.radix_ht.GetLayout().GetTypes();
+	return !partition.exported_data && std::none_of(types.begin(), types.end(), [](const LogicalType &type) {
+		return TypeVisitor::Contains(type, LogicalTypeId::ARRAY);
+	});
+}
+
+static idx_t FinalizeSliceBits(const RadixHTGlobalSinkState &sink, const AggregatePartition &partition) {
+	if (!sink.radix_ht.GetLayout().AllConstant()) {
+		return 0;
+	}
+	const auto radix_bits = RadixPartitioning::RadixBitsOfPowerOfTwo(sink.partitions.size());
+	const auto max_slice_bits =
+	    MinValue(RadixHTConfig::MAXIMUM_FINALIZE_SLICE_BITS,
+	             RadixPartitioning::MAX_RADIX_BITS - MinValue(radix_bits, RadixPartitioning::MAX_RADIX_BITS));
+	idx_t slice_bits = 0;
+	while ((partition.data->Count() >> slice_bits) > sink.config.sink_capacity && slice_bits < max_slice_bits) {
+		slice_bits++;
+	}
+	return slice_bits;
+}
+
+static idx_t InPlaceCombineSize(const TupleDataCollection &data) {
+	return data.GetBlockAllocationSize() +
+	       GroupedAggregateHashTable::GetCapacityForCount(data.Count()) * sizeof(ht_entry_t);
+}
+
 void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState &gstate_p) const {
 	auto &gstate = gstate_p.Cast<RadixHTGlobalSinkState>();
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
@@ -1189,9 +1216,15 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 		gstate.count_before_combining = 0;
 	}
 	gstate.filled_partitions = 0;
+	gstate.max_in_place_size = 0;
+	gstate.in_place_budget = optional_idx();
 	for (auto &partition : gstate.partitions) {
 		gstate.filled_partitions +=
 		    partition->data->Count() != 0 || (partition->exported_data && partition->exported_data->Count() != 0);
+		if (!partition->finalized && CanCombineInPlace(gstate, *partition) &&
+		    FinalizeSliceBits(gstate, *partition) == 0) {
+			gstate.max_in_place_size = MaxValue(gstate.max_in_place_size, InPlaceCombineSize(*partition->data));
+		}
 	}
 
 	// Minimum of combining one partition at a time
@@ -1204,6 +1237,24 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 //===--------------------------------------------------------------------===//
 // Source
 //===--------------------------------------------------------------------===//
+static idx_t ReserveFinalizeMemory(RadixHTGlobalSinkState &sink, idx_t max_threads) DUCKDB_REQUIRES(sink.lock) {
+	sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(
+	    sink.context.GetContext(),
+	    sink.stored_allocators_size + max_threads * MaxValue(sink.max_partition_size, sink.max_in_place_size));
+
+	// we cannot spill aggregate state memory
+	const auto usable_memory = sink.temporary_memory_state->GetReservation() > sink.stored_allocators_size
+	                               ? sink.temporary_memory_state->GetReservation() - sink.stored_allocators_size
+	                               : 0;
+	// This many partitions will fit given our reservation (at least 1))
+	const auto partitions_fit = MaxValue<idx_t>(usable_memory / sink.max_partition_size, 1);
+
+	// Minimum of the two
+	const auto threads = MinValue<idx_t>(partitions_fit, max_threads);
+	sink.in_place_budget = usable_memory / threads;
+	return threads;
+}
+
 idx_t RadixPartitionedHashTable::MaxThreads(GlobalSinkState &sink_p) const {
 	auto &sink = sink_p.Cast<RadixHTGlobalSinkState>();
 	if (sink.partitions.empty()) {
@@ -1216,18 +1267,8 @@ idx_t RadixPartitionedHashTable::MaxThreads(GlobalSinkState &sink_p) const {
 	const auto max_threads =
 	    MinValue<idx_t>(MinValue<idx_t>(TaskScheduler::QueryThreads(sink.context), threads_for_size),
 	                    MaxValue<idx_t>(sink.filled_partitions, 1));
-	sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(
-	    sink.context.GetContext(), sink.stored_allocators_size + max_threads * sink.max_partition_size);
-
-	// we cannot spill aggregate state memory
-	const auto usable_memory = sink.temporary_memory_state->GetReservation() > sink.stored_allocators_size
-	                               ? sink.temporary_memory_state->GetReservation() - sink.stored_allocators_size
-	                               : 0;
-	// This many partitions will fit given our reservation (at least 1))
-	const auto partitions_fit = MaxValue<idx_t>(usable_memory / sink.max_partition_size, 1);
-
-	// Minimum of the two
-	return MinValue<idx_t>(partitions_fit, max_threads);
+	const annotated_lock_guard<annotated_mutex> guard {sink.lock};
+	return ReserveFinalizeMemory(sink, max_threads);
 }
 
 void RadixPartitionedHashTable::SetMultiScan(GlobalSinkState &sink_p) {
@@ -1420,20 +1461,17 @@ void RadixHTLocalSourceState::Finalize(RadixHTGlobalSinkState &sink, RadixHTGlob
 	// When a partition holds exported states, it gets a fresh HT so that its arena can be
 	// released as soon as the partition has been scanned
 	const auto imports_states = partition.exported_data != nullptr;
-	const auto &types = sink.radix_ht.GetLayout().GetTypes();
-	const auto in_place = !imports_states && std::none_of(types.begin(), types.end(), [](const LogicalType &type) {
-		return TypeVisitor::Contains(type, LogicalTypeId::ARRAY);
-	});
-	const auto radix_bits = RadixPartitioning::RadixBitsOfPowerOfTwo(sink.partitions.size());
-	const auto max_slice_bits =
-	    MinValue(RadixHTConfig::MAXIMUM_FINALIZE_SLICE_BITS,
-	             RadixPartitioning::MAX_RADIX_BITS - MinValue(radix_bits, RadixPartitioning::MAX_RADIX_BITS));
-	idx_t slice_bits = 0;
-	if (in_place && sink.radix_ht.GetLayout().AllConstant()) {
-		while ((partition.data->Count() >> slice_bits) > sink.config.sink_capacity && slice_bits < max_slice_bits) {
-			slice_bits++;
+	const auto can_combine_in_place = CanCombineInPlace(sink, partition);
+	const auto slice_bits = can_combine_in_place ? FinalizeSliceBits(sink, partition) : idx_t(0);
+	auto in_place = can_combine_in_place;
+	if (in_place && slice_bits == 0) {
+		const annotated_lock_guard<annotated_mutex> guard {sink.lock};
+		if (!sink.in_place_budget.IsValid()) {
+			ReserveFinalizeMemory(sink, 1);
 		}
+		in_place = InPlaceCombineSize(*partition.data) <= sink.in_place_budget.GetIndex();
 	}
+	const auto radix_bits = RadixPartitioning::RadixBitsOfPowerOfTwo(sink.partitions.size());
 	const auto fresh_ht = !ht || imports_states;
 	if (fresh_ht) {
 		// This capacity would always be sufficient for all data

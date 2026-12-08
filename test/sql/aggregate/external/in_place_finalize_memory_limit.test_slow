@@ -1,0 +1,18 @@
+# name: test/sql/aggregate/external/in_place_finalize_memory_limit.test_slow
+# description: A partition whose blocks do not fit the finalize budget combines streaming instead of in place, so a spilling aggregate finishes under a small memory limit
+# group: [external]
+
+require vector_size 2048
+
+load {TEST_DIR}/in_place_finalize_memory_limit.db
+
+statement ok
+SET threads=4
+
+statement ok
+SET memory_limit='32MB'
+
+query II
+SELECT count(*), sum(s) FROM (SELECT a, sum(q) AS s FROM (SELECT concat('a', (i * 7919) % 400000, repeat('x', 40)) AS a, (i % 1000)::INTEGER AS q FROM range(2000000) t(i)) GROUP BY a)
+----
+400000	999000000

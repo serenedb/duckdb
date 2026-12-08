@@ -212,6 +212,8 @@ public:
 	idx_t size_before_combining;
 	//! Maximum partition size if all unique
 	idx_t max_partition_size;
+	idx_t max_in_place_size;
+	optional_idx in_place_budget DUCKDB_GUARDED_BY(lock);
 };
 
 class RadixHTLocalSinkState : public LocalSinkState {
