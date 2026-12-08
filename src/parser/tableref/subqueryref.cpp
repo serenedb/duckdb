@@ -43,6 +43,7 @@ bool SubqueryRef::Equals(const TableRef &other_p) const {
 }
 
 unique_ptr<TableRef> SubqueryRef::Copy() {
+	StackDepth::Check();
 	auto copy = make_uniq<SubqueryRef>(unique_ptr_cast<SQLStatement, SelectStatement>(subquery->Copy()), alias);
 	copy->column_name_alias = column_name_alias;
 	copy->lateral = lateral;
