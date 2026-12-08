@@ -612,8 +612,8 @@ public:
 	//! concurrently, and never become cache blocks
 	void ReadInto(InputFile &file, idx_t offset, data_ptr_t target, idx_t size);
 
-	//! Whether external file reads go through the cache; turning it off forgets the backed files and drops their
-	//! blocks, while current pins keep their bytes
+	//! Whether external file reads go through the cache; turning it off drops the blocks of backed files, while current
+	//! pins keep their bytes
 	void SetEnabled(bool enabled);
 	bool IsEnabled() const {
 		return enabled.load(std::memory_order_relaxed);
