@@ -30,20 +30,24 @@ TEST_CASE("A task that waits ends when another pipeline of its query fails", "[a
 	loader.RegisterFunction(ScalarFunction(
 	    "wait_forever", {LogicalType::BIGINT}, LogicalType::BIGINT,
 	    [&waits](DataChunk &, ExpressionState &state, Vector &) { WaitForever(state.GetClientContext(), waits); }));
-	loader.RegisterFunction(ScalarFunction("fail_after_wait", {LogicalType::BIGINT}, LogicalType::BIGINT,
-	                                       [&waits](DataChunk &, ExpressionState &, Vector &) {
-		                                       Deadline deadline;
-		                                       while (!waits && !deadline.Passed()) {
-			                                       ThreadUtil::SleepMs(1);
-		                                       }
-		                                       throw InvalidInputException("the other pipeline failed");
-	                                       }));
+	ScalarFunction fail_after_wait("fail_after_wait", {LogicalType::BIGINT}, LogicalType::BIGINT,
+	                               [&waits](DataChunk &, ExpressionState &, Vector &) {
+		                               Deadline deadline;
+		                               while (!waits && !deadline.Passed()) {
+			                               ThreadUtil::SleepMs(1);
+		                               }
+		                               throw InvalidInputException("the other pipeline failed");
+	                               });
+	fail_after_wait.SetFallible();
+	loader.RegisterFunction(fail_after_wait);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i FROM range(10) t(i)"));
 	REQUIRE_NO_FAIL(con.Query("SET max_execution_time = 90000"));
+	REQUIRE_NO_FAIL(con.Query("SET preserve_insertion_order = false"));
 	Deadline deadline;
 	auto result = con.Query("SELECT wait_forever(i) FROM t UNION ALL SELECT fail_after_wait(i) FROM t");
 	REQUIRE_FAIL(result);
+	REQUIRE(result->GetErrorType() == ExceptionType::INVALID_INPUT);
 	REQUIRE(StringUtil::Contains(result->GetError(), "the other pipeline failed"));
 	REQUIRE(!deadline.Passed());
 }
