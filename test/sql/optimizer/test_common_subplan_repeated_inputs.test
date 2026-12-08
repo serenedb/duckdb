@@ -1,0 +1,50 @@
+# name: test/sql/optimizer/test_common_subplan_repeated_inputs.test
+# description: Duplicate subplans whose outputs come from one of two equal inputs, such as either side of a self-join, keep reading their own side
+# group: [optimizer]
+
+statement ok
+CREATE TABLE roles AS SELECT i::INTEGER AS oid, 'r' || i AS rolname FROM range(1, 11) t(i);
+
+statement ok
+CREATE TABLE members AS
+SELECT (CASE WHEN i % 10 = 2 THEN 1 ELSE 1 + i % 10 END)::INTEGER AS member,
+       (CASE i % 3 WHEN 0 THEN 1 WHEN 1 THEN 3 ELSE 10 END)::INTEGER AS roleid
+FROM range(1000) t(i);
+
+query II
+SELECT (SELECT count(DISTINCT b.rolname) FROM members m JOIN roles a ON m.member = a.oid JOIN roles b ON m.roleid = b.oid),
+       (SELECT count(DISTINCT a.rolname) FROM members m JOIN roles a ON m.member = a.oid JOIN roles b ON m.roleid = b.oid);
+----
+3	9
+
+statement ok
+CREATE TABLE t0 (c0 INT, c1 INT, c2 INT);
+
+statement ok
+INSERT INTO t0 VALUES (0, 1, 1);
+
+statement ok
+CREATE TABLE t1 (c0 INT, c1 INT);
+
+statement ok
+INSERT INTO t1 VALUES (0, 4), (1, 0), (0, 0);
+
+query II
+SELECT DISTINCT a1.c0, a2.c1 FROM t0 d2, t1 d0, t0 a0, t1 a1, t1 d1, t1 a2
+WHERE d2.c0 = d0.c1 AND d2.c0 = d1.c0 AND a0.c0 = a1.c1 AND a0.c0 = a2.c0
+ORDER BY ALL;
+----
+0	0
+0	4
+1	0
+1	4
+
+query II rowsort
+SELECT count(*), count(DISTINCT x.rolname)
+FROM (SELECT b.rolname FROM members m JOIN roles a ON m.member = a.oid JOIN roles b ON m.roleid = b.oid) x
+UNION ALL
+SELECT count(*), count(DISTINCT y.rolname)
+FROM (SELECT a.rolname FROM members m JOIN roles a ON m.member = a.oid JOIN roles b ON m.roleid = b.oid) y;
+----
+1000	3
+1000	9
