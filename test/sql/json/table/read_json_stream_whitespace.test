@@ -13,7 +13,7 @@ SELECT count(*), string_agg(pad, '' ORDER BY pad) FROM read_json('{TEMP_DIR}/str
 2	xy
 
 statement error
-SELECT count(*) FROM read_json('{TEMP_DIR}/stream_whitespace.jsonl.gz', format='newline_delimited', columns={pad: 'INTEGER'})
+SELECT count(pad) FROM read_json('{TEMP_DIR}/stream_whitespace.jsonl.gz', format='newline_delimited', columns={pad: 'INTEGER'})
 ----
 in line 1: Could not convert string
 

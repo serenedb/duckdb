@@ -287,6 +287,6 @@ SELECT json_extract('{"' || chr(92) || 'u0061":1,"b":2}', '$.a'), json_extract('
 1	2	2	3	4	NULL
 
 query III
-SELECT json_extract('["a","b"]', i), json_extract_string('["a","b"]', i), '["a","b"]'::JSON ->> i FROM (VALUES (1::UBIGINT)) t(i);
+SELECT json_extract('["a","b"]', i), json_extract_string('["a","b"]', i), '["a","b"]'::JSON ->> i FROM (VALUES (1::UINTEGER)) t(i);
 ----
 "b"	b	b

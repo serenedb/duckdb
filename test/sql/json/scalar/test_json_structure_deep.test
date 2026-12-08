@@ -8,11 +8,11 @@ statement ok
 CREATE TABLE j AS SELECT ('{' || repeat('"k":{', 200) || '"v":1' || repeat('}', 200) || '}')::JSON AS c;
 
 query I
-SELECT json_structure(c) = '{' || repeat('"k":{', 200) || '"v":"UBIGINT"' || repeat('}', 200) || '}' FROM j;
+SELECT json_structure(c) = '{' || repeat('"k":{', 200) || '"v":"BIGINT"' || repeat('}', 200) || '}' FROM j;
 ----
 true
 
 query I
-SELECT TRY(json_structure(c)) = '{' || repeat('"k":{', 200) || '"v":"UBIGINT"' || repeat('}', 200) || '}' FROM j;
+SELECT TRY(json_structure(c)) = '{' || repeat('"k":{', 200) || '"v":"BIGINT"' || repeat('}', 200) || '}' FROM j;
 ----
 true

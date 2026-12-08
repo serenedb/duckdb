@@ -11,13 +11,13 @@ COPY (SELECT * FROM (VALUES
 	('{"USERID":3,"user":{"USERID":30}}')
 ) t(line)) TO '{TEST_DIR}/case_keys.json' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t');
 
-# by default keys are matched exactly
+# by default a column without a key of its exact name reads the key that matches it ignoring case
 query III
 SELECT * FROM read_json('{TEST_DIR}/case_keys.json', columns := {userid: 'INTEGER', url: 'VARCHAR', "user": 'STRUCT(userid INTEGER)'}, format := 'newline_delimited');
 ----
-1	NULL	NULL
-NULL	NULL	{'userid': NULL}
-NULL	NULL	{'userid': NULL}
+1	a	NULL
+2	b	{'userid': 20}
+3	NULL	{'userid': 30}
 
 query III
 SELECT * FROM read_json('{TEST_DIR}/case_keys.json', columns := {userid: 'INTEGER', url: 'VARCHAR', "user": 'STRUCT(userid INTEGER)'}, format := 'newline_delimited', case_insensitive_keys := true);

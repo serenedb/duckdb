@@ -16,9 +16,11 @@ DETACH ro;
 statement ok
 ATTACH '{TEST_DIR}/json_execute_read_only.db' AS ro (READ_ONLY);
 
-# the statement is refused when the scan starts, not when the outer query binds
-statement ok
+# the statement is part of the outer query, which is refused when it binds, as EXPLAIN SELECT nextval('ro.seq') is
+statement error
 EXPLAIN SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT nextval(''ro.seq'')'));
+----
+Cannot execute statement of type "EXPLAIN" on database "ro" which is attached in read-only mode!
 
 statement error
 SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT nextval(''ro.seq'')'));
