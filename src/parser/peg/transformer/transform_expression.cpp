@@ -1459,7 +1459,8 @@ static bool IsConstantPatternArray(const ParsedExpression &expr) {
 static unique_ptr<ParsedExpression> TransformPatternAnyAll(PEGTransformer &transformer, const string &op, bool is_any,
                                                            unique_ptr<ParsedExpression> text,
                                                            unique_ptr<ParsedExpression> patterns) {
-	if (text->GetExpressionClass() == ExpressionClass::COLUMN_REF && IsConstantPatternArray(*patterns)) {
+	if (text->GetExpressionClass() == ExpressionClass::COLUMN_REF &&
+	    !transformer.MayStandForExpression(text->Cast<ColumnRefExpression>()) && IsConstantPatternArray(*patterns)) {
 		vector<unique_ptr<ParsedExpression>> matches;
 		for (auto &element : patterns->Cast<OperatorExpression>().GetChildrenMutable()) {
 			auto pattern = make_uniq<CastExpression>(LogicalType::VARCHAR, std::move(element));
@@ -2274,6 +2275,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformDotColumnOperator(P
 }
 
 unique_ptr<ParsedExpression> PEGTransformerFactory::TransformDotStarOperator(PEGTransformer &transformer) {
+	transformer.star_aliases = true;
 	return make_uniq<StarExpression>();
 }
 
@@ -2465,6 +2467,9 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformStarExpression(
 				                      rename_column.first.ToString());
 			}
 		}
+	}
+	if (replace_list || rename_list) {
+		transformer.star_aliases = true;
 	}
 	return std::move(result);
 }
@@ -2842,6 +2847,7 @@ PEGTransformerFactory::TransformColumnsExpression(PEGTransformer &transformer, c
 		result->ExpressionMutable() = std::move(expression);
 	}
 	result->IsColumnsMutable() = true;
+	transformer.star_aliases = true;
 	if (unpack) {
 		transformer.AddDepth(1);
 		return make_uniq<OperatorExpression>(ExpressionType::OPERATOR_UNPACK, std::move(result));

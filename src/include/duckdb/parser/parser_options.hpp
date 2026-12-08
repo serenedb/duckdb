@@ -36,6 +36,7 @@ public:
 	//! Only check that the statements match the grammar: each yields a PassthroughStatement holding its text, and
 	//! nothing is transformed. For a client that sends the text on to an engine that knows the grammar's rules.
 	bool match_only = false;
+	bool function_body = false;
 	//! The services the statement is parsed for (not set when parsing without a context)
 	optional_ptr<Context> context;
 };

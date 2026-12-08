@@ -1947,12 +1947,14 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformColIdExpression(PEG
                                                                              const Identifier &col_id,
                                                                              unique_ptr<ParsedExpression> expression) {
 	expression->SetAlias(col_id);
+	transformer.AddSelectAlias(*expression, col_id);
 	return expression;
 }
 
 unique_ptr<ParsedExpression> PEGTransformerFactory::TransformExpressionAsCollabel(
     PEGTransformer &transformer, unique_ptr<ParsedExpression> expression, const Identifier &col_label_or_string) {
 	expression->SetAlias(col_label_or_string);
+	transformer.AddSelectAlias(*expression, col_label_or_string);
 	return expression;
 }
 
@@ -1960,6 +1962,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformExpressionOptIdenti
     PEGTransformer &transformer, unique_ptr<ParsedExpression> expression, const optional<Identifier> &identifier) {
 	if (identifier) {
 		expression->SetAlias(*identifier);
+		transformer.AddSelectAlias(*expression, *identifier);
 	}
 	return expression;
 }

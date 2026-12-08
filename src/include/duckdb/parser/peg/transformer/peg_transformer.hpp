@@ -678,6 +678,8 @@ public:
 	bool IsWindowFrameDefault(WindowBoundary start, WindowBoundary end);
 	void RegisterWindowClause(const Identifier &window_name, const WindowExpression &window);
 	unique_ptr<WindowExpression> GetWindowClause(const Identifier &window_name);
+	void AddSelectAlias(const ParsedExpression &expression, const Identifier &alias);
+	bool MayStandForExpression(const ColumnRefExpression &column) const;
 	void SetQueryLocation(ParsedExpression &expr, QueryLocation query_location);
 	void SetQueryLocation(TableRef &ref, QueryLocation query_location);
 
@@ -722,6 +724,8 @@ public:
 
 	bool in_window_definition = false;
 	bool has_anonymous_parameters = false;
+	vector<Identifier> select_aliases;
+	bool star_aliases = false;
 
 	void AddDepth(idx_t levels);
 	idx_t StatementHeight() const {

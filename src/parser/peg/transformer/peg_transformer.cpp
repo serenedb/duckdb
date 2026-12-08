@@ -6,6 +6,7 @@
 #include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 
 #include <absl/cleanup/cleanup.h>
@@ -651,6 +652,36 @@ unique_ptr<WindowExpression> PEGTransformer::GetWindowClause(const Identifier &w
 	auto &height = running_stack->RunningFrame().height;
 	height = MaxValue(height, it->second.height);
 	return unique_ptr_cast<ParsedExpression, WindowExpression>(it->second.window->Copy());
+}
+
+void PEGTransformer::AddSelectAlias(const ParsedExpression &expression, const Identifier &alias) {
+	switch (expression.GetExpressionClass()) {
+	case ExpressionClass::CONSTANT:
+	case ExpressionClass::PARAMETER:
+		return;
+	case ExpressionClass::COLUMN_REF:
+		if (!MayStandForExpression(expression.Cast<ColumnRefExpression>())) {
+			return;
+		}
+		break;
+	default:
+		break;
+	}
+	select_aliases.push_back(alias);
+}
+
+bool PEGTransformer::MayStandForExpression(const ColumnRefExpression &column) const {
+	if (options.function_body) {
+		return true;
+	}
+	auto &names = column.ColumnNames();
+	if (names.size() > 2 || (names.size() == 2 && !(names[0] == "alias"))) {
+		return false;
+	}
+	if (in_window_definition || star_aliases) {
+		return true;
+	}
+	return std::find(select_aliases.begin(), select_aliases.end(), names.back()) != select_aliases.end();
 }
 
 void PEGTransformer::SetQueryLocation(ParsedExpression &expr, QueryLocation query_location) {
