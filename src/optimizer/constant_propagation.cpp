@@ -7,6 +7,7 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_expression_get.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_join.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 
@@ -184,6 +185,13 @@ ConstantPropagation::ConstantMap ConstantPropagation::Propagate(LogicalOperator 
 
 void ConstantPropagation::Optimize(LogicalOperator &op) {
 	Propagate(op);
+}
+
+void ConstantPropagation::RewriteFilters(LogicalOperator &child, vector<unique_ptr<Expression>> &filters) {
+	LogicalFilter filter;
+	filter.expressions = std::move(filters);
+	RewriteExpressions(filter, GetOutputConstants(child, ConstantMap()));
+	filters = std::move(filter.expressions);
 }
 
 } // namespace duckdb
