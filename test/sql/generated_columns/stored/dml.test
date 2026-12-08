@@ -206,6 +206,27 @@ SELECT count(*), bool_and(b = a * 10) FROM md;
 ----
 2	true
 
+statement ok
+SET debug_verify_serializer = true;
+
+statement ok
+SET debug_verify_column_bindings = true;
+
+statement ok
+MERGE INTO md USING (VALUES (3)) s(k) ON md.k = s.k
+WHEN NOT MATCHED THEN INSERT (k) VALUES (s.k);
+
+statement ok
+SET debug_verify_serializer = false;
+
+statement ok
+SET debug_verify_column_bindings = false;
+
+query II
+SELECT count(*), bool_and(b = a * 10) FROM md;
+----
+3	true
+
 # the OLD image of a trigger holds the stored value
 statement ok
 CREATE TABLE md_log(old_b INTEGER, new_b INTEGER);

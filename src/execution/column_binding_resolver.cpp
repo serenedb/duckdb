@@ -8,6 +8,7 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_create_index.hpp"
 #include "duckdb/planner/operator/logical_extension_operator.hpp"
+#include "duckdb/planner/operator/logical_merge_into.hpp"
 
 namespace duckdb {
 
@@ -201,6 +202,41 @@ void ColumnBindingResolver::VisitOperator(LogicalOperator &op) {
 		SetBindings(op.GetColumnBindings(), {});
 		VisitOperatorExpressions(op);
 		types = op.types;
+		return;
+	}
+	case LogicalOperatorType::LOGICAL_MERGE_INTO: {
+		auto &merge_into = op.Cast<LogicalMergeInto>();
+		VisitOperatorChildren(op);
+		const auto input_bindings = bindings;
+		const auto input_types = types;
+		for (auto &entry : merge_into.actions) {
+			for (auto &action : entry.second) {
+				if (action->condition) {
+					VisitExpression(&action->condition);
+				}
+				for (auto &expression : action->expressions) {
+					VisitExpression(&expression);
+				}
+				for (idx_t i = 0; i < action->stages.size(); i++) {
+					auto &input = i == 0 ? action->expressions : action->stages[i - 1];
+					vector<LogicalType> input_types_of_stage;
+					input_types_of_stage.reserve(input.size());
+					for (auto &expression : input) {
+						input_types_of_stage.push_back(expression->GetReturnType());
+					}
+					SetBindings(LogicalOperator::GenerateColumnBindings(action->stage_inputs[i], input.size()),
+					            std::move(input_types_of_stage));
+					for (auto &expression : action->stages[i]) {
+						VisitExpression(&expression);
+					}
+				}
+				SetBindings(input_bindings, input_types);
+			}
+		}
+		for (auto &expression : op.expressions) {
+			VisitExpression(&expression);
+		}
+		SetBindings(op.GetColumnBindings(), op.types);
 		return;
 	}
 	default:

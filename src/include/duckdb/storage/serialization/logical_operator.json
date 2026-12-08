@@ -1099,6 +1099,11 @@
         "id": 16589,
         "name": "stages",
         "type": "vector<vector<Expression*>>"
+      },
+      {
+        "id": 16590,
+        "name": "stage_inputs",
+        "type": "vector<TableIndex>"
       }
     ]
   },

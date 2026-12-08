@@ -30,6 +30,7 @@ public:
 	//! Set of expressions for INSERT or UPDATE
 	vector<unique_ptr<Expression>> expressions;
 	vector<vector<unique_ptr<Expression>>> stages;
+	vector<TableIndex> stage_inputs;
 	//! Whether or not an UPDATE is a DELETE + INSERT
 	bool update_is_del_and_insert = false;
 	idx_t update_column_count = 0;
