@@ -523,7 +523,7 @@ TEST_CASE("An exported and a copied PostgreSQL catalog keep their definitions", 
 	         "m s2.mood, p s2.pair, c s1.choice, u UNION(m s2.mood, n INTEGER), l s2.mood[], a s2.mood[2], "
 	         "mp MAP(s1.mood, s2.mood), s STRUCT(m s2.mood)",
 	         "COMMENT ON COLUMN s1.moods.kind IS 'a view column';",
-	         "CREATE TYPE main.level AS ENUM",
+	         "CREATE TYPE main.\"level\" AS ENUM",
 	         "CREATE SEQUENCE main.ranked_id_seq",
 	         "ALTER SEQUENCE main.ranked_id_seq OWNED BY ranked.id;",
 	         "CREATE TABLE main.ranked(",
