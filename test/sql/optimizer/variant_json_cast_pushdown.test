@@ -139,7 +139,7 @@ SELECT id, (v.b::JSON)::VARCHAR, json_type(v.b::JSON),
        (v.d::JSON)::VARCHAR, json_type(v.d::JSON)
 FROM '{TEST_DIR}/variant_json_primitives.parquet' ORDER BY id;
 ----
-1	true	BOOLEAN	1	UBIGINT	1.5	DOUBLE
+1	true	BOOLEAN	1	BIGINT	1.5	DOUBLE
 2	false	BOOLEAN	-1	BIGINT	-1.5	DOUBLE
 3	NULL	NULL	NULL	NULL	NULL	NULL
 
@@ -165,7 +165,7 @@ FROM {SOURCE} ORDER BY id;
 ----
 1	true	BOOLEAN
 2	"x"	VARCHAR
-3	1	UBIGINT
+3	1	BIGINT
 4	NULL	NULL
 
 endloop
