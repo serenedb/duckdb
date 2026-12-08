@@ -13,6 +13,8 @@
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 
+#include <span>
+
 namespace duckdb {
 
 namespace {
@@ -29,7 +31,7 @@ struct ExpressionCosts {
 	}
 };
 
-vector<ExpressionCosts> ReorderAlways(vector<unique_ptr<Expression>> &expressions) {
+vector<ExpressionCosts> ReorderAlways(std::span<unique_ptr<Expression>> expressions) {
 	vector<ExpressionCosts> expression_costs;
 	expression_costs.reserve(expressions.size());
 	for (auto &expr : expressions) {
@@ -40,7 +42,7 @@ vector<ExpressionCosts> ReorderAlways(vector<unique_ptr<Expression>> &expression
 	return expression_costs;
 }
 
-vector<ExpressionCosts> ReorderSafe(vector<unique_ptr<Expression>> &expressions) {
+vector<ExpressionCosts> ReorderSafe(std::span<unique_ptr<Expression>> expressions) {
 	vector<ExpressionCosts> expression_costs;
 	expression_costs.reserve(expressions.size());
 	idx_t block = 0;
@@ -58,7 +60,7 @@ vector<ExpressionCosts> ReorderSafe(vector<unique_ptr<Expression>> &expressions)
 	return expression_costs;
 }
 
-vector<ExpressionCosts> ReorderFast(vector<unique_ptr<Expression>> &expressions) {
+vector<ExpressionCosts> ReorderFast(std::span<unique_ptr<Expression>> expressions) {
 	vector<idx_t> costs(expressions.size());
 	vector<idx_t> non_failing;
 	vector<pair<idx_t, idx_t>> failing;
@@ -92,6 +94,29 @@ vector<ExpressionCosts> ReorderFast(vector<unique_ptr<Expression>> &expressions)
 		emit(non_failing[next++]);
 	}
 	return expression_costs;
+}
+
+void ReorderSegment(std::span<unique_ptr<Expression>> expressions, FilterReorder mode) {
+	if (expressions.size() < 2) {
+		return;
+	}
+	vector<ExpressionCosts> expression_costs;
+	switch (mode) {
+	case FilterReorder::NEVER:
+		return;
+	case FilterReorder::SAFE:
+		expression_costs = ReorderSafe(expressions);
+		break;
+	case FilterReorder::FAST:
+		expression_costs = ReorderFast(expressions);
+		break;
+	case FilterReorder::ALWAYS:
+		expression_costs = ReorderAlways(expressions);
+		break;
+	}
+	for (idx_t i = 0; i < expression_costs.size(); i++) {
+		expressions[i] = std::move(expression_costs[i].expr);
+	}
 }
 
 } // namespace
@@ -128,22 +153,14 @@ void ExpressionHeuristics::ReorderExpressions(vector<unique_ptr<Expression>> &ex
 			return;
 		}
 	}
-	vector<ExpressionCosts> expression_costs;
-	switch (Settings::Get<FilterReorderSetting>(optimizer.context)) {
-	case FilterReorder::NEVER:
-		return;
-	case FilterReorder::SAFE:
-		expression_costs = ReorderSafe(expressions);
-		break;
-	case FilterReorder::FAST:
-		expression_costs = ReorderFast(expressions);
-		break;
-	case FilterReorder::ALWAYS:
-		expression_costs = ReorderAlways(expressions);
-		break;
-	}
-	for (idx_t i = 0; i < expression_costs.size(); i++) {
-		expressions[i] = std::move(expression_costs[i].expr);
+	const auto mode = Settings::Get<FilterReorderSetting>(optimizer.context);
+	idx_t begin = 0;
+	for (idx_t end = 0; end <= expressions.size(); end++) {
+		if (end < expressions.size() && !expressions[end]->IsVolatile()) {
+			continue;
+		}
+		ReorderSegment(std::span(expressions).subspan(begin, end - begin), mode);
+		begin = end + 1;
 	}
 }
 

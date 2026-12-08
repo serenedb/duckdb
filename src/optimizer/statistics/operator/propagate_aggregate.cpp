@@ -586,6 +586,16 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 	node_ptr = std::move(expression_get);
 }
 
+void StatisticsPropagator::AdjustGroupStatistics(const LogicalAggregate &aggr, idx_t group_idx, BaseStatistics &stats) {
+	if (GroupingSetCanIntroduceNull(aggr, group_idx)) {
+		stats.Set(StatsInfo::CAN_HAVE_NULL_VALUES);
+	}
+	// with multiple grouping sets a key appearing in several sets is emitted once per set
+	if (aggr.grouping_sets.size() > 1) {
+		stats.ResetAdditiveStatistics();
+	}
+}
+
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalAggregate &aggr,
                                                                      unique_ptr<LogicalOperator> &node_ptr) {
 	// first propagate statistics in the child node
@@ -593,15 +603,10 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalAggr
 
 	// handle the groups: simply propagate statistics and assign the stats to the group binding
 	aggr.group_stats.resize(aggr.groups.size());
-	// with multiple grouping sets a key appearing in several sets is emitted once per set
-	const bool group_rows_can_repeat = aggr.grouping_sets.size() > 1;
 	for (idx_t group_idx = 0; group_idx < aggr.groups.size(); group_idx++) {
 		auto stats = PropagateExpression(aggr.groups[group_idx]);
-		if (stats && GroupingSetCanIntroduceNull(aggr, group_idx)) {
-			stats->Set(StatsInfo::CAN_HAVE_NULL_VALUES);
-		}
-		if (stats && group_rows_can_repeat) {
-			stats->ResetAdditiveStatistics();
+		if (stats) {
+			AdjustGroupStatistics(aggr, group_idx, *stats);
 		}
 		aggr.group_stats[group_idx] = stats ? stats->ToUnique() : nullptr;
 		if (!stats) {

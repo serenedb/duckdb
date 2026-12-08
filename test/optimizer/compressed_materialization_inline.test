@@ -265,7 +265,7 @@ SELECT x, string_agg(s, ',' ORDER BY v DESC) FROM (SELECT k + 1 AS x, s, v FROM 
 query II
 EXPLAIN SELECT k, string_agg(s, ',' ORDER BY v DESC) FROM ob GROUP BY k
 ----
-physical_plan	<REGEX>:.*CAST[(]v AS TINYINT[)].*
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*CAST[(]#2 AS TINYINT[)].*Projections: k, s, v.*
 
 query II
 SELECT k, string_agg(s, ',' ORDER BY v DESC) FROM ob GROUP BY k ORDER BY k LIMIT 2
@@ -317,3 +317,46 @@ query II
 SELECT go, first(i ORDER BY go) EXPORT_STATE FROM (SELECT g + 1000 AS go, i FROM eo) GROUP BY go
 ----
 1001	[{'v0': 1, 'v1': 1001}, {'v0': 2, 'v1': 1001}]
+
+statement ok
+CREATE TABLE gs AS SELECT * FROM (VALUES (1, 1), (1, 2), (2, 5), (5, 9)) t(k, c)
+
+query IT
+SELECT k, bool_and(c IS NOT NULL) FROM (SELECT k, c FROM gs GROUP BY ROLLUP (k, c)) GROUP BY k ORDER BY ALL
+----
+1	false
+2	false
+5	false
+NULL	false
+
+query IT
+SELECT k, bool_and(c IS NOT NULL) FROM (SELECT k, c + 1 AS c FROM gs GROUP BY ROLLUP (k, c + 1)) GROUP BY k ORDER BY ALL
+----
+1	false
+2	false
+5	false
+NULL	false
+
+query TI
+SELECT k IS NULL, count(*) FROM (SELECT k, c FROM gs GROUP BY GROUPING SETS ((k), (c))) GROUP BY ALL ORDER BY ALL
+----
+false	3
+true	4
+
+statement ok
+CREATE TABLE fd AS SELECT * FROM (VALUES (1, 10), (2, 20), (2, 20), (3, 30), (NULL, 40)) t(x, y)
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(DISTINCT x) FILTER (WHERE y > 15), sum(DISTINCT x) FILTER (WHERE y < 25) FROM fd
+----
+physical_plan	<!REGEX>:.*"name": "PROJECTION",\s+"children": \[\s+\{\s+"name": "PROJECTION".*
+
+query II
+EXPLAIN SELECT count(DISTINCT x) FILTER (WHERE y > 15), sum(DISTINCT x) FILTER (WHERE y < 25) FROM fd
+----
+physical_plan	<REGEX>:.*GROUP_BY.*CAST\(#[0-9]+ AS TINYINT\).*FILTER.*
+
+query II
+SELECT count(DISTINCT x) FILTER (WHERE y > 15), sum(DISTINCT x) FILTER (WHERE y < 25) FROM fd
+----
+2	3

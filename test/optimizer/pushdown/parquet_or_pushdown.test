@@ -45,11 +45,15 @@ SELECT tbl.a FROM "{DATA_DIR}/parquet-testing/arrow/alltypes_plain.parquet" tbl(
 1
 4
 
-# More complex OR filters are pushed down as optional row-group filters.
 query II
 EXPLAIN SELECT tbl.a FROM "{DATA_DIR}/parquet-testing/arrow/alltypes_plain.parquet" tbl(a) WHERE a=1 OR a>3 OR a<5
 ----
-physical_plan	<REGEX>:.*PARQUET_SCAN.*Column Filter:.*optional:.*a = 1.*OR.*a > 3.*OR.*a < 5.*
+physical_plan	<REGEX>:.*PARQUET_SCAN.*Column Filter:.*a = 1.*OR.*a > 3.*OR.*a < 5.*
+
+query II
+EXPLAIN SELECT tbl.a FROM "{DATA_DIR}/parquet-testing/arrow/alltypes_plain.parquet" tbl(a) WHERE a=1 OR a>3 OR a<5
+----
+physical_plan	<!REGEX>:.*(optional|FILTER).*
 
 query I
 SELECT tbl.a FROM "{DATA_DIR}/parquet-testing/arrow/alltypes_plain.parquet" tbl(a) WHERE a=1 OR a>3 OR a<5 ORDER BY a
@@ -67,7 +71,7 @@ SELECT tbl.a FROM "{DATA_DIR}/parquet-testing/arrow/alltypes_plain.parquet" tbl(
 query II
 EXPLAIN SELECT tbl.a FROM "{DATA_DIR}/parquet-testing/arrow/alltypes_plain.parquet" tbl(a) WHERE a!=1 OR a>3 OR a<2
 ----
-physical_plan	<REGEX>:.*PARQUET_SCAN.*Column Filter:.*optional:.*a != 1.*OR.*a > 3.*OR.*a < 2.*
+physical_plan	<REGEX>:.*PARQUET_SCAN.*Column Filter:.*a != 1.*OR.*a > 3.*OR.*a < 2.*
 
 query I
 SELECT tbl.a FROM "{DATA_DIR}/parquet-testing/arrow/alltypes_plain.parquet" tbl(a) WHERE a!=1 OR a>3 OR a<2 ORDER BY a

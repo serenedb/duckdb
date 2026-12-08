@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/compressed_materialization.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -49,7 +50,9 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 		stored_group_stats[group_idx] = stats->ToUnique();
 		groups[group_idx] = std::move(compress_expr->expression);
 		group_stats[group_idx] = std::move(compress_expr->stats);
-		statistics_map[bindings_out[group_idx]] = group_stats[group_idx]->ToUnique();
+		auto output_stats = group_stats[group_idx]->ToUnique();
+		StatisticsPropagator::AdjustGroupStatistics(aggregate, group_idx, *output_stats);
+		statistics_map[bindings_out[group_idx]] = std::move(output_stats);
 		return true;
 	};
 	for (idx_t group_idx = 0; group_idx < groups.size(); group_idx++) {
@@ -169,7 +172,9 @@ void CompressedMaterialization::UpdateAggregateStats(LogicalOperator &aggregate)
 		auto it = statistics_map.find(colref.Binding());
 		if (it != statistics_map.end() && it->second) {
 			group_stats[group_idx] = it->second->ToUnique();
-			statistics_map[bindings_out[group_idx]] = it->second->ToUnique();
+			auto output_stats = it->second->ToUnique();
+			StatisticsPropagator::AdjustGroupStatistics(compressed_aggregate, group_idx, *output_stats);
+			statistics_map[bindings_out[group_idx]] = std::move(output_stats);
 		}
 	}
 }

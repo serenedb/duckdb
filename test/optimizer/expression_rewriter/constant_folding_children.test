@@ -94,14 +94,14 @@ EXPLAIN SELECT random() + (1 + 1)
 logical_opt	<REGEX>:(?s).*random\(\) \+ 2.*
 
 query II
-EXPLAIN SELECT sum(i) + (1 + 1), (SELECT 1) + (2 + 3) FROM t
+EXPLAIN SELECT sum(i) + (1 + 1), (SELECT max(i) FROM t) + (2 + 3) FROM t
 ----
 logical_opt	<REGEX>:(?s).*sum\(i\) \+ 2,.*SUBQUERY \+ 5.*
 
 query II
-SELECT sum(i) + (1 + 1), (SELECT 1) + (2 + 3) FROM t
+SELECT sum(i) + (1 + 1), (SELECT max(i) FROM t) + (2 + 3) FROM t
 ----
-4952	6
+4952	104
 
 query II
 EXPLAIN SELECT row_number() OVER () + (1 + 1) FROM t

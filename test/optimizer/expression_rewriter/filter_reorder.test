@@ -423,3 +423,39 @@ EXPLAIN SELECT i FROM lists WHERE (len(list_filter(l, lambda x: x::INTEGER > 0))
 logical_opt	<REGEX>:.*INTEGER.*x7.*
 
 endloop
+
+statement ok
+CREATE SEQUENCE filter_reorder_seq
+
+foreach level safe fast always
+
+statement ok
+SET filter_reorder = '{level}'
+
+query II
+EXPLAIN SELECT a FROM t WHERE s || b::VARCHAR <> reverse(s) AND a <> b AND random() < 2 AND length(s) <> c AND b <> c
+----
+logical_opt	<REGEX>:.*a != b.*reverse.*random.*b != c.*length.*
+
+query II
+EXPLAIN SELECT a FROM t WHERE s || b::VARCHAR <> reverse(s) AND a <> b AND nextval('filter_reorder_seq') > 0 AND length(s) <> c AND b <> c
+----
+logical_opt	<REGEX>:.*a != b.*reverse.*nextval.*b != c.*length.*
+
+endloop
+
+statement ok
+SET filter_reorder = 'always'
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+SELECT count(*) FROM big WHERE b <> c AND c <> d AND length(s) < length(b::VARCHAR || 'xx') AND random() < 2
+----
+225758
+
+query I
+SELECT count(*) FILTER (event = 'REORDER') FROM duckdb_logs_parsed('AdaptiveFilter')
+----
+0

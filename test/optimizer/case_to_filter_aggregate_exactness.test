@@ -190,7 +190,7 @@ SET disabled_optimizers = ''
 
 # a DOUBLE column under sum / avg is rewritten
 query II
-EXPLAIN SELECT g, sum(CASE WHEN c THEN d ELSE 0 END), avg(CASE WHEN c THEN d END) FROM fd GROUP BY g
+EXPLAIN SELECT g, sum(CASE WHEN c THEN d ELSE 0 END) AS s, avg(CASE WHEN c THEN d END) AS a FROM fd GROUP BY g
 ----
 physical_plan	<!REGEX>:.*CASE  WHEN.*
 

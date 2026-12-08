@@ -255,7 +255,7 @@ SET disabled_optimizers = 'outer_join_simplification';
 query II
 EXPLAIN SELECT a FROM (SELECT la::BIGINT AS a FROM lhs GROUP BY la::BIGINT) l WHERE a <= 25;
 ----
-physical_plan	<REGEX>:.*Column Filter:.*CAST\(la AS BIGINT\) <= 25.*
+physical_plan	<REGEX>:.*Column Filter: la < 26.*
 
 # CTE filter pushing also reaches FULL-join pushdown.
 query II

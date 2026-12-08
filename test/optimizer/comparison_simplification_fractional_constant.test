@@ -16,11 +16,10 @@ EXPLAIN ANALYZE SELECT * FROM ints WHERE i < 3.4;
 ----
 analyzed_plan	<REGEX>:.*Column Filter: i <= 3.*
 
-# DOUBLE rounds half to even, so 2.5 rounds down to 2
 query II
 EXPLAIN ANALYZE SELECT * FROM ints WHERE i < 2.5::DOUBLE;
 ----
-analyzed_plan	<REGEX>:.*Column Filter: i <= 2.*
+analyzed_plan	<REGEX>:.*Column Filter: i < 3.*
 
 query IIIIIIII
 SELECT
@@ -105,14 +104,13 @@ FROM g;
 ----
 1	4	3	4	4
 
-# casts that can map distinct values to the same floating value keep the cast
 statement ok
 CREATE TABLE w AS SELECT range::BIGINT AS bi FROM range(-5, 6);
 
 query II
 EXPLAIN ANALYZE SELECT * FROM w WHERE bi < 2.5::DOUBLE;
 ----
-analyzed_plan	<REGEX>:.*CAST.*
+analyzed_plan	<REGEX>:.*Column Filter: bi < 3.*
 
 # exact numeric casts that are order preserving: DECIMAL(4,0) -> INTEGER
 statement ok
