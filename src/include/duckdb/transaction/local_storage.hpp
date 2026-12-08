@@ -174,6 +174,7 @@ public:
 	bool IsEmpty() const;
 	vector<reference<DataTable>> GetTables() const;
 	void InsertEntry(DataTable &table, shared_ptr<LocalTableStorage> entry);
+	void DropTable(DataTable &table);
 	void DropIndex(idx_t index_oid);
 	shared_ptr<const unordered_set<idx_t>> DroppedIndexes() const;
 
@@ -182,6 +183,7 @@ private:
 	reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> table_storage;
 	//! The old versions of the tables whose storage was replaced by an ALTER
 	reference_set_t<const DataTable> altered_tables;
+	reference_set_t<const DataTable> dropped_tables;
 	atomic<bool> has_dropped_indexes {false};
 	shared_ptr<const unordered_set<idx_t>> dropped_indexes;
 };
