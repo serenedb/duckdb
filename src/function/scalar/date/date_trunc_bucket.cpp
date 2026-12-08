@@ -1274,6 +1274,19 @@ unique_ptr<Expression> DateBucketRewrite::Unbucket(unique_ptr<Expression> bucket
 	return expr;
 }
 
+bool IsOrderPreservingUnbucket(const BoundFunctionExpression &expr) {
+	const std::string_view name = expr.Function().GetName().GetIdentifierName();
+	const std::initializer_list<std::string_view> unbuckets = {
+	    InternalDateTruncUnbucketFun::Name, InternalDateTruncUnbucketTzFun::Name,
+	    InternalDateTruncMonthUnbucketFun::Name, InternalDateTruncMonthUnbucketTzFun::Name,
+	    InternalDateTruncUnbucketTimeFun::Name};
+	auto &children = expr.GetChildren();
+	int64_t width = 0;
+	int64_t anchor = 0;
+	return absl::c_linear_search(unbuckets, name) && children.size() == 3 && TryGetConstant(*children[1], width) &&
+	       TryGetConstant(*children[2], anchor) && width > 0;
+}
+
 ScalarFunctionSet InternalDateTruncBucketFun::GetFunctions() {
 	ScalarFunctionSet set(Name);
 	set.AddFunction(

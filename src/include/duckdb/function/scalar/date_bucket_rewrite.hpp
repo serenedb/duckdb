@@ -137,6 +137,7 @@ unique_ptr<BucketRewrite> TimeOfDayRewrite(ClientContext &context, ScalarFunctio
                                            const Value &format, optional_ptr<Expression> custom_input = nullptr);
 bool TryGetTimeOfDayWidth(const string &format, int64_t &width);
 bool TimeOfDayGrid(int64_t width, int64_t anchor);
+bool IsOrderPreservingUnbucket(const BoundFunctionExpression &expr);
 
 class CyclicBucketRewrite : public BucketRewrite {
 public:
