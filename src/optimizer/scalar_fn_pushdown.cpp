@@ -17,7 +17,21 @@ namespace duckdb {
 namespace {
 
 bool KeepsNull(const Expression &fn) {
-	return ExpressionFilter::GetByteLengthInput(fn) != nullptr;
+	return ExpressionFilter::GetByteLengthInput(fn) || ExpressionFilter::GetCharacterLengthInput(fn) ||
+	       ExpressionFilter::IsStringSlice(fn);
+}
+
+optional_ptr<const BoundColumnRefExpression> ComputedColumn(const BoundFunctionExpression &expr) {
+	auto &children = expr.GetChildren();
+	if (children.empty() || children[0]->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+		return nullptr;
+	}
+	for (idx_t i = 1; i < children.size(); i++) {
+		if (children[i]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+			return nullptr;
+		}
+	}
+	return &children[0]->Cast<BoundColumnRefExpression>();
 }
 
 struct EmptinessFilter {
@@ -123,14 +137,13 @@ unique_ptr<Expression> ScalarFnCollect::VisitReplace(BoundFunctionExpression &ex
 		// child column is registered as a conflict for scalar-function pushdown, matching the pre-function behavior.
 		return nullptr;
 	}
-	if (expr.GetChildren().size() != 1 ||
-	    expr.GetChildren()[0]->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+	const auto bound_col = ComputedColumn(expr);
+	if (!bound_col) {
 		// Descend into children so e.g. fn(col, other) still sees "col" and
 		// registers a conflict
 		return nullptr;
 	}
-	const auto &bound_col = expr.GetChildren()[0]->Cast<BoundColumnRefExpression>();
-	const auto binding = Resolve(bound_col.Binding(), analyses, projections);
+	const auto binding = Resolve(bound_col->Binding(), analyses, projections);
 	if (!binding) {
 		return nullptr;
 	}
@@ -195,13 +208,12 @@ unique_ptr<Expression> ScalarFnReplace::VisitReplace(BoundFunctionExpression &ex
 		// Casts are handled by the dedicated cast pushdown (CastCollect/CastReplace).
 		return nullptr;
 	}
-	if (expr.GetChildren().size() != 1 ||
-	    expr.GetChildren()[0]->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+	const auto bound_col = ComputedColumn(expr);
+	if (!bound_col) {
 		return nullptr; // Same as in ScalarFnCollect::VisitReplace
 	}
 	unique_ptr<Expression> &bound_col_base = expr.GetChildrenMutable()[0];
-	const auto &bound_col = bound_col_base->Cast<BoundColumnRefExpression>();
-	const auto binding = Resolve(bound_col.Binding(), analyses, projections);
+	const auto binding = Resolve(bound_col->Binding(), analyses, projections);
 	if (!binding) {
 		return nullptr;
 	}
