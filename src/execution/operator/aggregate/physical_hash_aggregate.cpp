@@ -5,6 +5,7 @@
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/aggregate_hashtable.hpp"
+#include "duckdb/execution/group_top_n_table.hpp"
 #include "duckdb/execution/operator/aggregate/distinct_aggregate_data.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parallel/base_pipeline_event.hpp"
@@ -321,9 +322,23 @@ void PhysicalHashAggregate::SetMultiScan(GlobalSinkState &state) {
 	}
 }
 
+bool PhysicalHashAggregate::CanFuseTopN(idx_t limit) const {
+	static constexpr idx_t MAXIMUM_TOP_N = 16384;
+	return limit != 0 && limit <= MAXIMUM_TOP_N &&
+	       GroupedAggregateData::SortKeysMatchValues(grouped_aggregate_data.groups);
+}
+
+void PhysicalHashAggregate::FuseTopN(idx_t offset) {
+	D_ASSERT(groupings.size() == 1 && !groupings[0].HasDistinct());
+	D_ASSERT(CanFuseTopN(grouped_aggregate_data.group_limit.limit.GetIndex()));
+	auto &grouping = groupings[0];
+	grouping.table_data = make_uniq<GroupTopNTable>(grouping_sets[0], grouped_aggregate_data,
+	                                                grouping.table_data->group_validity, offset);
+}
+
 optional_ptr<PhysicalHashAggregate> PhysicalHashAggregate::GetLimitable(PhysicalOperator &plan) {
 	reference<PhysicalOperator> child = plan;
-	if (child.get().type == PhysicalOperatorType::PROJECTION) {
+	while (child.get().type == PhysicalOperatorType::PROJECTION) {
 		child = child.get().children[0].get();
 	}
 	if (child.get().type != PhysicalOperatorType::HASH_GROUP_BY) {
@@ -332,7 +347,8 @@ optional_ptr<PhysicalHashAggregate> PhysicalHashAggregate::GetLimitable(Physical
 	auto &aggregate = child.get().Cast<PhysicalHashAggregate>();
 	auto &data = aggregate.grouped_aggregate_data;
 	if (!GroupedAggregateData::CanLimitGroups(data.groups, data.aggregates, aggregate.grouping_sets,
-	                                          !data.GetGroupingFunctions().empty())) {
+	                                          !data.GetGroupingFunctions().empty()) ||
+	    aggregate.groupings[0].table_data->ReturnsTopGroups()) {
 		return nullptr;
 	}
 	return &aggregate;

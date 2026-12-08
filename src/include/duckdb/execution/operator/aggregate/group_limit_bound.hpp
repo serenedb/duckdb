@@ -47,6 +47,9 @@ public:
 	idx_t Limit() const {
 		return limit;
 	}
+	idx_t SortKeyWidth() const {
+		return key_width;
+	}
 	const vector<column_t> &Columns() const {
 		return columns;
 	}

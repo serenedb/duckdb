@@ -108,7 +108,8 @@ public:
 	}
 
 	OrderPreservationType SourceOrder() const override {
-		return OrderPreservationType::NO_ORDER;
+		return groupings.size() == 1 && groupings[0].table_data->ReturnsTopGroups() ? OrderPreservationType::FIXED_ORDER
+		                                                                            : OrderPreservationType::NO_ORDER;
 	}
 
 public:
@@ -144,6 +145,8 @@ public:
 	//! If this is not toggled the GetData method will destroy the hash table as it is scanning it
 	static void SetMultiScan(GlobalSinkState &state);
 	static optional_ptr<PhysicalHashAggregate> GetLimitable(PhysicalOperator &plan);
+	bool CanFuseTopN(idx_t limit) const;
+	void FuseTopN(idx_t offset);
 
 private:
 	//! When we only have distinct aggregates, we can delay adding groups to the main ht

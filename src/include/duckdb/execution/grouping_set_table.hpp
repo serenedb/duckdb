@@ -42,6 +42,7 @@ public:
 	const TupleDataValidityType group_validity;
 
 public:
+	virtual bool ReturnsTopGroups() const = 0;
 	virtual void AddParams(InsertionOrderPreservingMap<string> &result) const = 0;
 
 public:

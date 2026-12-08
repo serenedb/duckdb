@@ -22,6 +22,9 @@ public:
 	                          TupleDataValidityType group_validity);
 
 public:
+	bool ReturnsTopGroups() const final {
+		return false;
+	}
 	void AddParams(InsertionOrderPreservingMap<string> &result) const final;
 
 public:

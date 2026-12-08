@@ -464,6 +464,75 @@ void GroupedAggregateHashTable::ReinsertTuples(PartitionedTupleData &data) {
 	}
 }
 
+void GroupedAggregateHashTable::KeepRows(const data_ptr_t *rows, const idx_t row_count) {
+	D_ASSERT(row_count <= ResizeThreshold());
+	ClearPointerTable();
+	for (idx_t i = 0; i < row_count; i++) {
+		InsertRow(rows[i]);
+	}
+	count = row_count;
+	adopted_rows = true;
+	state.dict_state.dictionary_id = string();
+	Verify();
+}
+
+void GroupedAggregateHashTable::AppendRows(TupleDataChunkState &input, data_ptr_t *rows, const idx_t row_count) {
+	auto &append_state = state.partitioned_append_state;
+	auto &layout = *layout_ptr;
+	const auto sources = FlatVector::GetDataMutable<data_ptr_t>(input.row_locations);
+	for (idx_t offset = 0; offset < row_count; offset += STANDARD_VECTOR_SIZE) {
+		const auto chunk_count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, row_count - offset);
+		memcpy(sources, rows + offset, chunk_count * sizeof(data_ptr_t));
+		FlatVector::SetSize(input.row_locations, chunk_count);
+		if (!layout.AllConstant()) {
+			partitioned_data->GetPartitions()[0]->FindHeapPointers(input, chunk_count);
+		}
+		partitioned_data->Append(append_state, input, chunk_count);
+		const auto targets = FlatVector::GetData<data_ptr_t>(append_state.chunk_state.row_locations);
+		for (idx_t i = 0; i < chunk_count; i++) {
+			rows[offset + i] = targets[append_state.reverse_partition_sel.get_index_unsafe(i)];
+		}
+		if (layout.HasDestructor()) {
+			RowOperations::InitializeStates(layout, input.row_locations, *FlatVector::IncrementalSelectionVector(),
+			                                chunk_count);
+		}
+	}
+}
+
+void GroupedAggregateHashTable::CompactRows(TupleDataChunkState &input, data_ptr_t *rows, const idx_t row_count) {
+	D_ASSERT(!unpartitioned_data);
+	partitioned_data->FlushAppendState(state.partitioned_append_state);
+	auto old_data = std::move(partitioned_data);
+	absl::Cleanup destroy = [&] {
+		DestroyStates(*old_data);
+	};
+	InitializePartitionedData();
+	AppendRows(input, rows, row_count);
+	KeepRows(rows, row_count);
+}
+
+void GroupedAggregateHashTable::CopyRows(GroupedAggregateHashTable &source, data_ptr_t *rows, const idx_t row_count) {
+	auto group_types = layout_ptr->GetTypes();
+	group_types.pop_back();
+	DataChunk groups;
+	groups.Initialize(Allocator::DefaultAllocator(), group_types);
+	AggregateHTLookupState lookup_state;
+	Vector sources(LogicalType::POINTER);
+	Vector targets(LogicalType::POINTER);
+	const auto source_data = FlatVector::GetDataMutable<data_ptr_t>(sources);
+	for (idx_t offset = 0; offset < row_count; offset += STANDARD_VECTOR_SIZE) {
+		const auto chunk_count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, row_count - offset);
+		memcpy(source_data, rows + offset, chunk_count * sizeof(data_ptr_t));
+		FlatVector::SetSize(sources, chunk_count);
+		source.GatherGroups(lookup_state, sources, *FlatVector::IncrementalSelectionVector(), chunk_count, groups);
+		FindOrCreateGroups(groups, targets);
+		FlatVector::SetSize(targets, chunk_count);
+		RowOperations::CombineStates(state.row_state, *layout_ptr, sources, targets,
+		                             AggregateCombineType::PRESERVE_INPUT);
+		memcpy(rows + offset, FlatVector::GetData<data_ptr_t>(targets), chunk_count * sizeof(data_ptr_t));
+	}
+}
+
 void GroupedAggregateHashTable::ReinsertEntries(const ht_entry_t *old_entries, idx_t old_capacity) {
 	for (idx_t i = 0; i < old_capacity; i++) {
 		const auto &old_entry = old_entries[i];
@@ -824,6 +893,15 @@ optional_idx GroupedAggregateHashTable::TryAddConstantGroups(DataChunk &groups, 
 void GroupedAggregateHashTable::SliceNewGroups(DataChunk &result, idx_t new_group_count) {
 	D_ASSERT(state.created_from && state.created);
 	result.Slice(*state.created_from, *state.created, new_group_count);
+}
+
+void GroupedAggregateHashTable::RecordNewGroupRows() {
+	state.new_group_rows = make_unsafe_uniq_array_uninitialized<data_ptr_t>(STANDARD_VECTOR_SIZE);
+}
+
+const data_ptr_t *GroupedAggregateHashTable::NewGroupRows() const {
+	D_ASSERT(state.new_group_rows);
+	return state.new_group_rows.get();
 }
 
 optional_idx GroupedAggregateHashTable::TryAddCompressedGroups(DataChunk &groups, DataChunk &payload,
@@ -1313,6 +1391,11 @@ idx_t GroupedAggregateHashTable::FindOrCreateGroupsInternal(DataChunk &groups, V
 	}
 
 	FlatVector::SetSize(addresses_v, chunk_size);
+	if (state.new_group_rows) {
+		for (idx_t i = 0; i < new_group_count; i++) {
+			state.new_group_rows[i] = addresses[new_groups_out.get_index_unsafe(i)];
+		}
+	}
 	if (enable_hll && new_group_count != 0) {
 		if (2 * new_group_count > chunk_size) {
 			hll.Update(group_hashes_v);

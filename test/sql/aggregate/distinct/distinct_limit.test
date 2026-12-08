@@ -68,7 +68,6 @@ SELECT COUNT(*) FROM (SELECT grouping(a), a FROM rollup_limit_t GROUP BY ROLLUP 
 ----
 4
 
-# DISTINCT with ORDER BY uses TOP_N, not PhysicalLimitedDistinct
 query I
 SELECT DISTINCT i % 10 AS v FROM range(1000000) t(i) ORDER BY v LIMIT 5
 ----
@@ -145,8 +144,7 @@ EXPLAIN SELECT i % 100, first(i) FROM range(1000000) t(i) GROUP BY 1 LIMIT 10
 ----
 physical_plan	<REGEX>:.*HASH_GROUP_BY.*
 
-# EXPLAIN: DISTINCT + ORDER BY uses TOP_N
 query II
 EXPLAIN SELECT DISTINCT i % 100 AS v FROM range(1000000) t(i) ORDER BY v LIMIT 10
 ----
-physical_plan	<REGEX>:.*TOP_N.*
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*Top: 10.*

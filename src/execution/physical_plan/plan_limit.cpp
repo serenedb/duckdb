@@ -4,7 +4,6 @@
 #include "duckdb/execution/operator/helper/physical_limit.hpp"
 #include "duckdb/execution/operator/helper/physical_streaming_limit.hpp"
 #include "duckdb/execution/operator/helper/physical_limit_percent.hpp"
-#include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/logging/logger.hpp"
@@ -79,9 +78,18 @@ static optional_idx GetLimit(BoundLimitNode &limit_val, BoundLimitNode &offset_v
 
 static void TrySetGroupLimit(PhysicalOperator &plan, idx_t limit) {
 	auto aggregate = PhysicalHashAggregate::GetLimitable(plan);
-	if (aggregate) {
-		aggregate->grouped_aggregate_data.group_limit.limit = limit;
+	if (!aggregate) {
+		return;
 	}
+	auto &data = aggregate->grouped_aggregate_data;
+	auto &group_limit = data.group_limit;
+	group_limit.limit = limit;
+	if (!aggregate->CanFuseTopN(limit)) {
+		return;
+	}
+	group_limit.columns = GroupLimitColumns(data.groups.size(), group_limit);
+	group_limit.order = GroupLimitOrder(group_limit.columns.size(), group_limit);
+	aggregate->FuseTopN(0);
 }
 
 static PhysicalOperator &CreateLimitedDistinct(PhysicalPlanGenerator &generator, PhysicalHashAggregate &hash_aggregate,
@@ -104,11 +112,12 @@ static PhysicalOperator *TryCreateLimitedDistinct(PhysicalPlanGenerator &generat
 	if (plan.type != PhysicalOperatorType::PROJECTION) {
 		return &limited;
 	}
-	auto &projection = plan.Cast<PhysicalProjection>();
-	auto &new_projection = generator.Make<PhysicalProjection>(projection.types, std::move(projection.select_list),
-	                                                          projection.estimated_cardinality);
-	new_projection.children.push_back(limited);
-	return &new_projection;
+	reference<PhysicalOperator> parent = plan;
+	while (parent.get().children[0].get().type == PhysicalOperatorType::PROJECTION) {
+		parent = parent.get().children[0].get();
+	}
+	parent.get().children[0] = limited;
+	return &plan;
 }
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalLimit &op) {

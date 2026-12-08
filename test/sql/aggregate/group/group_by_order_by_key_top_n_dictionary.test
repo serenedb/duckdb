@@ -1,0 +1,52 @@
+# name: test/sql/aggregate/group/group_by_order_by_key_top_n_dictionary.test
+# description: a GROUP BY under an ORDER BY of all its keys with a LIMIT admits the rows of a dictionary-compressed key by its dictionary entries and returns the same groups as a sort
+# group: [group]
+
+load __TEST_DIR__/group_by_order_by_key_top_n_dictionary.db
+
+statement ok
+SET threads = 8
+
+statement ok
+SET force_compression = 'dict_fsst'
+
+statement ok
+CREATE TABLE dict AS SELECT 'key_' || lpad(((i * 7919) % 300)::VARCHAR, 3, '0') AS s, i % 4 AS v FROM range(1000000) r(i)
+
+statement ok
+CHECKPOINT
+
+query II
+EXPLAIN SELECT s, v, count(*) AS c FROM dict GROUP BY s, v ORDER BY s, v LIMIT 7
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*Top: 7.*
+
+statement ok
+SET disabled_optimizers TO 'top_n'
+
+query II nosort one_key
+SELECT s, count(*) AS c FROM dict GROUP BY s ORDER BY s LIMIT 5
+----
+
+query II nosort one_key_descending
+SELECT s, count(*) AS c FROM dict GROUP BY s ORDER BY s DESC LIMIT 5
+----
+
+query III nosort two_keys
+SELECT s, v, count(*) AS c FROM dict GROUP BY s, v ORDER BY s, v LIMIT 7
+----
+
+statement ok
+SET disabled_optimizers TO ''
+
+query II nosort one_key
+SELECT s, count(*) AS c FROM dict GROUP BY s ORDER BY s LIMIT 5
+----
+
+query II nosort one_key_descending
+SELECT s, count(*) AS c FROM dict GROUP BY s ORDER BY s DESC LIMIT 5
+----
+
+query III nosort two_keys
+SELECT s, v, count(*) AS c FROM dict GROUP BY s, v ORDER BY s, v LIMIT 7
+----

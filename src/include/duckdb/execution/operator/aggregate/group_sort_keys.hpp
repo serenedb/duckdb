@@ -77,6 +77,13 @@ public:
 		return string_t(const_char_ptr_cast(bytes), UnsafeNumericCast<uint32_t>(width));
 	}
 
+	Key FromBytes(string_t key_bytes) const {
+		Key key = Key();
+		data_ptr_t heap = nullptr;
+		key.Construct(key_bytes, heap);
+		return key;
+	}
+
 	void Compact(vector<Key> &, Key &) {
 	}
 
@@ -99,9 +106,22 @@ struct StringGroupSortKey {
 	string_t key;
 };
 
+struct StringGroupSortRowKey : StringGroupSortKey {
+	data_ptr_t GetPayload() const {
+		return row;
+	}
+
+	void SetPayload(const data_ptr_t &payload) {
+		row = payload;
+	}
+
+	data_ptr_t row;
+};
+
+template <typename KEY>
 class StringGroupSortKeys {
 public:
-	using Key = StringGroupSortKey;
+	using Key = KEY;
 
 	StringGroupSortKeys(Allocator &allocator_p, idx_t)
 	    : allocator(allocator_p), cache(allocator, LogicalType::BLOB), encoded(cache),
@@ -113,16 +133,25 @@ public:
 		CreateSortKeyHelpers::CreateSortKey(groups, order, encoded);
 		idx_t i = 0;
 		for (auto entry : encoded.Values<string_t>()) {
-			keys[i++] = {entry.GetValueUnsafe()};
+			keys[i] = Key();
+			keys[i++].key = entry.GetValueUnsafe();
 		}
 	}
 
 	Key Keep(const Key &key) {
-		return {heap->AddBlob(key.key)};
+		auto kept = key;
+		kept.key = heap->AddBlob(key.key);
+		return kept;
 	}
 
 	string_t Bytes(const Key &key) {
 		return key.key;
+	}
+
+	Key FromBytes(string_t key_bytes) const {
+		auto key = Key();
+		key.key = key_bytes;
+		return key;
 	}
 
 	void Compact(vector<Key> &keys, Key &limit_key) {
@@ -147,7 +176,8 @@ unique_ptr<BASE> CreateForSortKeyWidth(idx_t width, ARGS &&... args) {
 		return make_uniq<IMPL<FixedGroupSortKeys<TYPE>>>(std::forward<ARGS>(args)...);
 	}
 	if constexpr (sizeof...(TYPES) == 0) {
-		return make_uniq<IMPL<StringGroupSortKeys>>(std::forward<ARGS>(args)...);
+		using STRING_KEY = std::conditional_t<SortKey<TYPE>::HAS_PAYLOAD, StringGroupSortRowKey, StringGroupSortKey>;
+		return make_uniq<IMPL<StringGroupSortKeys<STRING_KEY>>>(std::forward<ARGS>(args)...);
 	} else {
 		return CreateForSortKeyWidth<IMPL, BASE, TYPES...>(width, std::forward<ARGS>(args)...);
 	}
@@ -187,11 +217,53 @@ public:
 		return compacted && full;
 	}
 
+	void Compact() {
+		if (KeepSmallestKeys(keys, limit, may_repeat)) {
+			full = true;
+			limit_key = keys.back();
+		}
+		codec.Compact(keys, limit_key);
+		next_compaction = NextCompaction(limit, keys.size());
+	}
+
+	void Finish(string_t boundary) {
+		if (boundary.GetSize() != 0) {
+			const auto last = codec.FromBytes(boundary);
+			std::erase_if(keys, [&](const Key &key) { return last < key; });
+		}
+		KeepSmallestKeys(keys, limit, may_repeat);
+		duckdb_pdqsort::pdqsort_branchless(keys.begin(), keys.end());
+		full = keys.size() == limit;
+		if (full) {
+			limit_key = keys.back();
+		}
+	}
+
+	void Replace(vector<Key> sorted) {
+		D_ASSERT(sorted.size() <= limit);
+		keys = std::move(sorted);
+		full = keys.size() == limit;
+		if (full) {
+			limit_key = keys.back();
+		}
+		codec.Compact(keys, limit_key);
+		next_compaction = NextCompaction(limit, keys.size());
+	}
+
+	void SetPayloads(const data_ptr_t *payloads) {
+		for (idx_t i = 0; i < keys.size(); i++) {
+			keys[i].SetPayload(payloads[i]);
+		}
+	}
+
 	const vector<Key> &Keys() const {
 		return keys;
 	}
 	void MayRepeat() {
 		may_repeat = true;
+	}
+	bool Full() const {
+		return full;
 	}
 	idx_t Limit() const {
 		return limit;
@@ -209,15 +281,6 @@ private:
 	static idx_t NextCompaction(idx_t limit, idx_t kept) {
 		const auto filled = MaxValue(limit, kept);
 		return filled + MinValue(MaxValue(filled, MINIMUM_COMPACTION_BATCH), NumericLimits<idx_t>::Maximum() - filled);
-	}
-
-	void Compact() {
-		if (KeepSmallestKeys(keys, limit, may_repeat)) {
-			full = true;
-			limit_key = keys.back();
-		}
-		codec.Compact(keys, limit_key);
-		next_compaction = NextCompaction(limit, keys.size());
 	}
 
 	CODEC codec;

@@ -2,8 +2,6 @@
 
 #include "duckdb/execution/operator/aggregate/group_sort_keys.hpp"
 
-#include <absl/algorithm/container.h>
-
 namespace duckdb {
 
 namespace {
@@ -52,26 +50,8 @@ private:
 
 } // namespace
 
-static vector<column_t> BoundColumns(idx_t group_count, const GroupLimit &group_limit) {
-	vector<column_t> result(group_limit.columns.begin(), group_limit.columns.end());
-	for (column_t column = 0; column < group_count; column++) {
-		if (absl::c_find(result, column) == result.end()) {
-			result.push_back(column);
-		}
-	}
-	return result;
-}
-
-static vector<OrderModifiers> BoundOrder(idx_t column_count, const GroupLimit &group_limit) {
-	auto result = group_limit.order;
-	while (result.size() < column_count) {
-		result.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST);
-	}
-	return result;
-}
-
 GroupLimitBound::GroupLimitBound(const vector<LogicalType> &group_types, const GroupLimit &group_limit)
-    : columns(BoundColumns(group_types.size(), group_limit)), order(BoundOrder(columns.size(), group_limit)),
+    : columns(GroupLimitColumns(group_types.size(), group_limit)), order(GroupLimitOrder(columns.size(), group_limit)),
       limit(group_limit.limit.GetIndex()), ordered(!group_limit.columns.empty()),
       boundary(group_types[columns[0]], order[0], group_limit.filter) {
 	for (auto column : columns) {

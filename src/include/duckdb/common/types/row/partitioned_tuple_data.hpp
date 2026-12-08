@@ -136,7 +136,10 @@ public:
 	//! Unpins the data
 	void Unpin();
 	//! Get the partitions in this PartitionedTupleData
-	unsafe_vector<unique_ptr<TupleDataCollection>> &GetPartitions();
+	template <typename SELF>
+	auto &GetPartitions(this SELF &self) {
+		return self.partitions;
+	}
 	//! Get the data of this PartitionedTupleData as a single unpartitioned TupleDataCollection
 	unique_ptr<TupleDataCollection> GetUnpartitioned();
 	//! Get the count of this PartitionedTupleData
