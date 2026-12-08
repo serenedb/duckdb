@@ -24,6 +24,8 @@ private:
 public:
 	DUCKDB_API explicit SubqueryRef(unique_ptr<SelectStatement> subquery, Identifier alias = Identifier());
 
+	DUCKDB_API static Identifier UnnamedAlias(idx_t index);
+
 	//! The subquery
 	unique_ptr<SelectStatement> subquery;
 	//! Whether the subquery was written with the LATERAL keyword

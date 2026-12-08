@@ -93,7 +93,7 @@ BoundStatement Binder::BindNode(DeleteQueryNode &node) {
 		for (auto &using_clause : node.using_clauses) {
 			// bind the using clause
 			auto using_binder = Binder::CreateBinder(context, this);
-			auto op = using_binder->Bind(*using_clause);
+			auto op = using_binder->BindJoin(*this, *using_clause);
 			if (child_operator) {
 				// already bound a child: create a cross product to unify the two
 				child_operator = LogicalCrossProduct::Create(std::move(child_operator), std::move(op.plan));
