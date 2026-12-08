@@ -193,16 +193,15 @@ CatalogSearchPath::CatalogSearchPath(ClientContext &context_p, vector<CatalogSea
 }
 
 shared_ptr<CatalogSearchPath> CatalogSearchPath::ForTable(ClientContext &context, const SchemaCatalogEntry &schema) {
-	// pg_catalog, the table's schema, the database's default schema and any schema of the table's database
-	static constexpr idx_t MAX_TABLE_PATH_SIZE = 4;
+	// pg_catalog, the table's schema, the database's default schema, any schema of the table's database and the
+	// built-in schemas of the system catalog
 	auto &catalog = schema.ParentCatalog();
 	auto &catalog_name = catalog.GetName();
 	auto default_schema = catalog.GetDefaultSchema();
 	D_ASSERT(default_schema);
+	auto result = make_shared_ptr<CatalogSearchPath>(context, vector<CatalogSearchEntry>());
 
 	vector<CatalogSearchEntry> paths;
-	paths.reserve(MAX_TABLE_PATH_SIZE);
-	// built-ins first, so an object created later in the table's schema can't shadow one
 	paths.emplace_back(catalog_name, "pg_catalog");
 	paths.push_back(CatalogSearchEntry::FromSchemaPath(catalog_name, schema.GetSchemaPath()));
 	if (paths.back().IsNested() || schema.name != *default_schema) {
@@ -210,9 +209,17 @@ shared_ptr<CatalogSearchPath> CatalogSearchPath::ForTable(ClientContext &context
 	}
 	// a schema-qualified name without a database resolves in the table's database
 	paths.emplace_back(catalog_name, INVALID_SCHEMA);
+	if (result->system_by_name) {
+		paths.emplace_back(SYSTEM_CATALOG, DEFAULT_SCHEMA);
+		paths.emplace_back(SYSTEM_CATALOG, "pg_catalog");
+		for (auto &extension_schema : ExtensionCallbackManager::Get(context).GetExtensionSchemas()) {
+			paths.emplace_back(Identifier(SYSTEM_CATALOG), Identifier(extension_schema));
+		}
+	}
 
-	auto result = make_shared_ptr<CatalogSearchPath>(context, vector<CatalogSearchEntry>());
 	result->paths = std::move(paths);
+	// built-ins first, so an object created later in the table's schema can't shadow one
+	result->builtins_first_order = true;
 	return result;
 }
 
