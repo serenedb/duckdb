@@ -38,6 +38,25 @@ struct ICUOriginDay {
 		return true;
 	}
 
+	[[gnu::always_inline]] static inline bool TryOriginDay(const ZoneLUT &lut, int64_t micros, int64_t &day) {
+		if (!TryLocalDay(lut, micros, day)) {
+			return false;
+		}
+		if (lut.HasFixedOffset()) {
+			return true;
+		}
+		const auto index = day - DateTruncTable::FIRST_DAY;
+		if (index < 0 || index >= DateTruncTable::DAY_COUNT) {
+			return false;
+		}
+		const auto &entry = lut.WallEntry(index);
+		if (ZoneLUT::MidnightRepeats(entry, day) &&
+		    micros < day * Interval::MICROS_PER_DAY - int64_t(entry.after) * Interval::MICROS_PER_SEC) {
+			day--;
+		}
+		return true;
+	}
+
 	[[gnu::always_inline]] static inline bool TryBucketStart(const ZoneLUT &lut, int64_t first_day, int64_t &start) {
 		return lut.TryResolveDay(first_day - DateTruncTable::FIRST_DAY, first_day * Interval::MICROS_PER_DAY, start);
 	}

@@ -179,23 +179,15 @@ bool ZoneLUT::OriginDaysSupported(int64_t origin_day, int64_t lo_day, int64_t hi
 	if (jump != jump_days.end() && *jump <= hi) {
 		return false;
 	}
-	auto repeated = FirstRepeatedMidnight(lo);
+	auto repeated =
+	    std::lower_bound(repeated_midnights.begin(), repeated_midnights.end(), lo,
+	                     [](const pair<int64_t, int32_t> &entry, int64_t day) { return entry.first < day; });
 	for (; repeated != repeated_midnights.end() && repeated->first <= hi; repeated++) {
 		if (int64_t(repeated->second) * Interval::MICROS_PER_SEC != origin_offset) {
 			return false;
 		}
 	}
 	return true;
-}
-
-vector<pair<int64_t, int32_t>>::const_iterator ZoneLUT::FirstRepeatedMidnight(int64_t day) const {
-	return std::lower_bound(repeated_midnights.begin(), repeated_midnights.end(), day,
-	                        [](const pair<int64_t, int32_t> &entry, int64_t value) { return entry.first < value; });
-}
-
-bool ZoneLUT::RepeatsMidnight(int64_t lo_day, int64_t hi_day) const {
-	const auto repeated = FirstRepeatedMidnight(lo_day - DateTruncTable::FIRST_DAY);
-	return repeated != repeated_midnights.end() && repeated->first <= hi_day - DateTruncTable::FIRST_DAY;
 }
 
 shared_ptr<const ZoneLUT> ZoneLUT::Get(const TimeZone &tz) {

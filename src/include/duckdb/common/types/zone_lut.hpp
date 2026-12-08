@@ -140,8 +140,8 @@ public:
 		return walls[UnsafeNumericCast<idx_t>(day)];
 	}
 
+	static bool MidnightRepeats(const ZoneDay &entry, int64_t local_day);
 	bool OriginDaysSupported(int64_t origin_day, int64_t lo_day, int64_t hi_day) const;
-	bool RepeatsMidnight(int64_t lo_day, int64_t hi_day) const;
 
 	[[gnu::always_inline]] inline const ZoneDay *InstantDay(int64_t micros) const {
 		return Find(instants, micros);
@@ -161,9 +161,6 @@ public:
 	}
 
 private:
-	static bool MidnightRepeats(const ZoneDay &entry, int64_t local_day);
-	vector<pair<int64_t, int32_t>>::const_iterator FirstRepeatedMidnight(int64_t day) const;
-
 	[[gnu::always_inline]] static inline int64_t DayIndex(int64_t micros) {
 		return DateTrunc::FloorDiv(micros, Interval::MICROS_PER_DAY) - DateTruncTable::FIRST_DAY;
 	}
