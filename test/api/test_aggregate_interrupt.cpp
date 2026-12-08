@@ -265,7 +265,8 @@ TEST_CASE("An aggregate that runs out of memory destroys every aggregate state i
 	                        "SELECT sum(s) FROM (SELECT v AS g, held_sum(v) AS s FROM range(400000) t(v) GROUP BY g)",
 	                        79999800000, false);
 	FailEachBlockAllocation(con,
-	                        "SELECT sum(s) FROM (SELECT v AS g, held_sum(v) AS s FROM range(1100000) t(v) GROUP BY g)",
+	                        "SELECT sum(s) FROM (SELECT [v]::BIGINT[1] AS g, held_sum(v) AS s FROM range(1100000) t(v) "
+	                        "GROUP BY g)",
 	                        604999450000, true);
 
 	held_state_size = 4096;
