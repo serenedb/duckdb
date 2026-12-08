@@ -40,7 +40,11 @@
 #include "duckdb/main/context.hpp"
 
 duckdb::Context &duckdb::TestServicesContext() {
-	static duckdb::DuckDB *db = new duckdb::DuckDB(nullptr); // NOLINT: intentionally leaked
+	static duckdb::DuckDB *db = [] {
+		duckdb::DBConfig config;
+		config.SetOptionByName("threads", duckdb::Value::BIGINT(1));
+		return new duckdb::DuckDB(nullptr, &config); // NOLINT: intentionally leaked
+	}();
 	return db->instance->GetContext();
 }
 
