@@ -9,7 +9,7 @@ statement ok
 INSERT INTO t2 VALUES ('g0', 'g', 1000);
 
 query II
-SELECT g, "g_1" FROM (PIVOT t2 ON c USING sum(v) GROUP BY g) ORDER BY g;
+SELECT g, "g:1" FROM (PIVOT t2 ON c USING sum(v) GROUP BY g) ORDER BY g;
 ----
 g0	1000
 g1	NULL
@@ -19,7 +19,7 @@ statement ok
 SET pivot_filter_threshold=100;
 
 query II
-SELECT g, "g_1" FROM (PIVOT t2 ON c USING sum(v) GROUP BY g) ORDER BY g;
+SELECT g, "g:1" FROM (PIVOT t2 ON c USING sum(v) GROUP BY g) ORDER BY g;
 ----
 g0	1000
 g1	NULL
