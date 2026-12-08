@@ -23,6 +23,7 @@ class PEGTransformer;
 class PEGKeywordHelper;
 class Matcher;
 class TransformProcess;
+struct TransformFrameOps;
 
 using grammar_transform_process_function_t =
     std::function<arena_ptr<TransformProcess>(PEGTransformer &, ParseResult &)>;
@@ -37,6 +38,7 @@ struct ParsedGrammarRule {
 	string name;
 	PEGRule recipe;
 	grammar_transform_process_function_t transform_process;
+	optional_ptr<const TransformFrameOps> frame_ops;
 	//! See ParsedGrammar::SetTransformProcess
 	bool collapsible = false;
 	//! See ParsedGrammar::AddRule
@@ -70,7 +72,8 @@ public:
 	//! transform clears that promise unless the caller repeats it, since it is a property of the transform.
 	DUCKDB_API void SetTransformProcess(std::string_view rule_name,
 	                                    grammar_transform_process_function_t transform_process,
-	                                    bool collapsible = false);
+	                                    bool collapsible = false,
+	                                    optional_ptr<const TransformFrameOps> frame_ops = nullptr);
 	DUCKDB_API void AddTerminalRuleOverride(const string &rule_name, terminal_rule_matcher_factory_t matcher_factory);
 
 private:
@@ -95,9 +98,10 @@ private:
 //! Immutable semantic data referenced directly by matchers and parse results.
 struct CompiledGrammarRule {
 	CompiledGrammarRule(string name_p, grammar_transform_process_function_t transform_process_p,
-	                    bool collapsible_p = false, bool suppress_suggestions_p = false)
-	    : name(std::move(name_p)), transform_process(std::move(transform_process_p)), collapsible(collapsible_p),
-	      suppress_suggestions(suppress_suggestions_p) {
+	                    bool collapsible_p = false, bool suppress_suggestions_p = false,
+	                    optional_ptr<const TransformFrameOps> frame_ops_p = nullptr)
+	    : name(std::move(name_p)), transform_process(std::move(transform_process_p)), frame_ops(frame_ops_p),
+	      collapsible(collapsible_p), suppress_suggestions(suppress_suggestions_p) {
 	}
 
 	arena_ptr<TransformProcess> StartTransform(PEGTransformer &transformer, ParseResult &parse_result) const;
@@ -106,6 +110,7 @@ struct CompiledGrammarRule {
 	//! Built-in rules get their generated constant, rules added at runtime get an ID past BUILTIN_COUNT
 	PEGRuleId rule_id = PEGRuleId::INVALID;
 	grammar_transform_process_function_t transform_process;
+	optional_ptr<const TransformFrameOps> frame_ops;
 	//! See ParsedGrammar::SetTransformProcess
 	bool collapsible;
 	//! See ParsedGrammar::AddRule

@@ -165,7 +165,7 @@ PEGTransformerFactory::PEGTransformerFactory(ParsedGrammar &grammar_p) : grammar
 			    return transformer.MakeProcess<GeneratedTransformProcess>(transformer, TransformInput {parse_result},
 			                                                              *process_info);
 		    },
-		    collapsible_rules.contains(ops.name));
+		    collapsible_rules.contains(ops.name), process_info);
 	}
 }
 
