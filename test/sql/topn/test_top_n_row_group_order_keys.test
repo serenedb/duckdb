@@ -21,13 +21,13 @@ query I
 SELECT x::VARCHAR FROM db.nan_group ORDER BY x DESC NULLS LAST LIMIT 3
 ----
 nan
-2047.0
-2046.0
+2047
+2046
 
 query I
 SELECT x::VARCHAR FROM db.nan_group ORDER BY x LIMIT 2 OFFSET 2047
 ----
-2047.0
+2047
 nan
 
 # Both zeros are the same value

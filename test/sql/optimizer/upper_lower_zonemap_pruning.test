@@ -106,11 +106,16 @@ SELECT count(*) FROM case_truncated_distinct WHERE upper(s) = 'BBBBBBBBBBBB00250
 ----
 1
 
-# A constant that matches no prefix prunes every row group.
+# A constant that matches no prefix prunes every row group, so the statistics answer the count without a scan.
+query II
+EXPLAIN SELECT count(*) FROM case_truncated_distinct WHERE upper(s) = 'ZZZZ';
+----
+physical_plan	<REGEX>:.*COLUMN_DATA_SCAN.*
+
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM case_truncated_distinct WHERE upper(s) = 'ZZZZ';
 ----
-analyzed_plan	<REGEX>:.*Row Groups Scanned: 0 / 3.*
+analyzed_plan	<!REGEX>:.*TABLE_SCAN.*
 
 query I
 SELECT count(*) FROM case_truncated_distinct WHERE upper(s) = 'ZZZZ';
