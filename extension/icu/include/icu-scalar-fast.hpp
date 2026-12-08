@@ -24,6 +24,7 @@
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/date_trunc_operators.hpp"
 #include "duckdb/common/operator/multiply.hpp"
+#include "duckdb/common/operator/subtract.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/interval.hpp"
@@ -561,16 +562,15 @@ struct ICUScalarFast {
 		}
 		switch (part) {
 		case DatePartSpecifier::MICROSECONDS:
-			value = te - ts;
-			return true;
+			return TrySubtractOperator::Operation(te, ts, value);
 		case DatePartSpecifier::MILLISECONDS:
-			value = (te - ts) / Interval::MICROS_PER_MSEC;
+			value = Interval::GetDifferenceInUnits(ts, te, Interval::MICROS_PER_MSEC);
 			return true;
 		case DatePartSpecifier::SECOND:
-			value = (te - ts) / Interval::MICROS_PER_SEC;
+			value = Interval::GetDifferenceInUnits(ts, te, Interval::MICROS_PER_SEC);
 			return true;
 		case DatePartSpecifier::MINUTE:
-			value = (te - ts) / Interval::MICROS_PER_MINUTE;
+			value = Interval::GetDifferenceInUnits(ts, te, Interval::MICROS_PER_MINUTE);
 			return true;
 		default:
 			return TrySub(lut, part, ts, te, value);

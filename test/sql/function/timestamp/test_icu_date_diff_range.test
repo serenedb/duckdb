@@ -1,0 +1,50 @@
+# name: test/sql/function/timestamp/test_icu_date_diff_range.test
+# description: date_diff of two time zone timestamps whose distance in microseconds does not fit a BIGINT counts the unit boundaries between them, and fails for microseconds
+# group: [timestamp]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC'
+
+query IIII
+SELECT date_diff('millisecond', TIMESTAMPTZ '290309-12-22 (BC) 00:00:00.5+00', TIMESTAMPTZ '294247-01-10 00:00:00.25+00'), date_diff('second', TIMESTAMPTZ '290309-12-22 (BC) 00:00:00.5+00', TIMESTAMPTZ '294247-01-10 00:00:00.25+00'), date_diff('minute', TIMESTAMPTZ '290309-12-22 (BC) 00:00:30+00', TIMESTAMPTZ '294247-01-10 00:00:20+00'), date_diff('hour', TIMESTAMPTZ '290309-12-22 (BC) 00:00:30+00', TIMESTAMPTZ '294247-01-10 00:00:20+00')
+----
+18446744044799750	18446744044800	307445734080	5124095568
+
+statement ok
+CREATE TABLE ts AS SELECT * FROM (VALUES
+	(TIMESTAMPTZ '290309-12-22 (BC) 00:00:00.5+00', TIMESTAMPTZ '294247-01-10 00:00:00.25+00'),
+	(TIMESTAMPTZ '294247-01-10 04:00:54.775806+00', TIMESTAMPTZ '290309-12-22 (BC) 00:00:00.000001+00'),
+	(TIMESTAMPTZ '2000-01-01 00:00:00.5+00', TIMESTAMPTZ '2000-01-02 12:00:00.25+00')
+) t(a, b);
+
+query II
+SELECT unit, list(date_diff(unit, a, b) ORDER BY a) FROM ts, (VALUES ('millisecond'), ('second'), ('minute')) u(unit) GROUP BY unit ORDER BY unit
+----
+millisecond	[18446744044799750, 129599750, -18446744059254775]
+minute	[307445734080, 2160, -307445734320]
+second	[18446744044800, 129600, -18446744059254]
+
+query II
+SELECT unit, bool_and(date_diff(unit, a, b) = date_diff(unit, a::TIMESTAMP, b::TIMESTAMP)) FROM ts, (VALUES ('millisecond'), ('second'), ('minute'), ('hour')) u(unit) GROUP BY unit ORDER BY unit
+----
+hour	true
+millisecond	true
+minute	true
+second	true
+
+statement error
+SELECT date_diff('microsecond', TIMESTAMPTZ '290309-12-22 (BC) 00:00:00.5+00', TIMESTAMPTZ '294247-01-10 00:00:00.25+00')
+----
+Out of Range Error: Overflow in subtraction of INT64
+
+statement error
+SELECT date_diff(unit, a, b) FROM ts, (VALUES ('microsecond')) u(unit)
+----
+Out of Range Error: Overflow in subtraction of INT64
+
+query I
+SELECT date_diff('microsecond', TIMESTAMPTZ '2000-01-01 00:00:00.5+00', TIMESTAMPTZ '2000-01-02 12:00:00.25+00')
+----
+129599750000
