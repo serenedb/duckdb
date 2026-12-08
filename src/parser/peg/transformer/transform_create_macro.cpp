@@ -241,8 +241,10 @@ static void WrapStrictBody(MacroFunction &macro_function) {
 	auto null_argument = [&]() {
 		unique_ptr<ParsedExpression> result;
 		for (auto &parameter : macro_function.parameters) {
+			auto argument = make_uniq<ColumnRefExpression>(parameter->Cast<ColumnRefExpression>().GetColumnName(),
+			                                               Identifier(DummyBinding::DUMMY_NAME));
 			unique_ptr<ParsedExpression> is_null =
-			    make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NULL, parameter->Copy());
+			    make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NULL, std::move(argument));
 			if (result) {
 				result = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_OR, std::move(result),
 				                                          std::move(is_null));
@@ -252,26 +254,18 @@ static void WrapStrictBody(MacroFunction &macro_function) {
 		}
 		return result;
 	};
-	auto filter_rows = [&](unique_ptr<QueryNode> body) {
-		auto inner = make_uniq<SelectStatement>();
-		inner->node = std::move(body);
-		auto node = make_uniq<SelectNode>();
-		node->select_list.push_back(make_uniq<StarExpression>());
-		node->from_table = make_uniq<SubqueryRef>(std::move(inner));
-		node->where_clause = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_NOT, null_argument());
-		return node;
-	};
 	if (macro_function.type == MacroType::TABLE_MACRO) {
 		auto &table_macro = macro_function.Cast<TableMacroFunction>();
-		table_macro.query_node = filter_rows(std::move(table_macro.query_node));
+		auto body = make_uniq<SelectStatement>();
+		body->node = std::move(table_macro.query_node);
+		auto node = make_uniq<SelectNode>();
+		node->select_list.push_back(make_uniq<StarExpression>());
+		node->from_table = make_uniq<SubqueryRef>(std::move(body));
+		node->where_clause = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_NOT, null_argument());
+		table_macro.query_node = std::move(node);
 		return;
 	}
 	auto &scalar = macro_function.Cast<ScalarMacroFunction>();
-	if (scalar.query_body) {
-		auto &statement = scalar.expression->Cast<SubqueryExpression>().SubqueryMutable();
-		statement->node = filter_rows(std::move(statement->node));
-		return;
-	}
 	auto checked = make_uniq<CaseExpression>();
 	CaseCheck check;
 	check.when_expr = null_argument();
@@ -490,6 +484,7 @@ unique_ptr<MacroFunction> PEGTransformerFactory::TransformMacroDefinition(PEGTra
 		}
 		macro_function->exact_return_type = true;
 	}
+	WrapStrictBody(*macro_function);
 	if (is_scalar_returns && macro_function->type == MacroType::TABLE_MACRO) {
 		auto &table_macro = macro_function->Cast<TableMacroFunction>();
 		if (table_macro.query_node) {
@@ -521,8 +516,6 @@ unique_ptr<MacroFunction> PEGTransformerFactory::TransformMacroDefinition(PEGTra
 			macro_function = std::move(scalar_macro);
 		}
 	}
-
-	WrapStrictBody(*macro_function);
 	transformer.options.function_body = outer_function_body;
 	return macro_function;
 }
