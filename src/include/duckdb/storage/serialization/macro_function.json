@@ -143,6 +143,13 @@
         "type": "bool",
         "default": "false",
         "version": "sdb_v1"
+      },
+      {
+        "id": 16585,
+        "name": "inlined_select",
+        "type": "bool",
+        "default": "false",
+        "version": "sdb_v1"
       }
     ]
   },

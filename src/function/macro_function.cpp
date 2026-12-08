@@ -22,6 +22,7 @@
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/tableref/emptytableref.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
@@ -684,6 +685,12 @@ string MacroFunction::BodyToSQL() const {
 	if (function.query_body) {
 		return QueryToSQL(*function.expression->Cast<SubqueryExpression>().Subquery()->node);
 	}
+	if (function.inlined_select) {
+		SelectNode select;
+		select.select_list.push_back(function.expression->Copy());
+		select.from_table = make_uniq<EmptyTableRef>();
+		return QueryToSQL(select);
+	}
 	auto body = function.expression->Copy();
 	if (strict && !parameters.empty() && body->GetExpressionClass() == ExpressionClass::CASE) {
 		auto written = std::move(body->Cast<CaseExpression>().ElseMutable());
@@ -691,7 +698,7 @@ string MacroFunction::BodyToSQL() const {
 	}
 	if (IsFunction()) {
 		WritePositionalParameters(body);
-		return StringUtil::Format("RETURN (%s)", body->ToString());
+		return "RETURN " + body->ToString();
 	}
 	// In case of nested macro's we need to fix it a bit
 	RemoveQualificationRecursive(body);

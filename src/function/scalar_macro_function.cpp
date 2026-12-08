@@ -27,6 +27,7 @@ unique_ptr<MacroFunction> ScalarMacroFunction::Copy() const {
 	auto result = make_uniq<ScalarMacroFunction>();
 	result->expression = expression->Copy();
 	result->query_body = query_body;
+	result->inlined_select = inlined_select;
 	CopyProperties(*result);
 
 	return std::move(result);

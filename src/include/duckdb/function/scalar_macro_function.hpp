@@ -25,6 +25,7 @@ public:
 	//! The macro expression
 	unique_ptr<ParsedExpression> expression;
 	bool query_body = false;
+	bool inlined_select = false;
 
 public:
 	unique_ptr<MacroFunction> Copy() const override;
