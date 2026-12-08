@@ -287,6 +287,17 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 	}
 	auto root = std::move(statement.from_table.plan);
 
+	auto plan_unnest = [&](BoundUnnestNode &unnest_node) {
+		auto unnest = make_uniq<LogicalUnnest>(unnest_node.index);
+		unnest->expressions = std::move(unnest_node.expressions);
+		// visit the unnest expressions
+		for (auto &expr : unnest->expressions) {
+			PlanSubqueries(expr, root);
+		}
+		D_ASSERT(!unnest->expressions.empty());
+		unnest->AddChild(std::move(root));
+		root = std::move(unnest);
+	};
 	auto plan_unnests = [&](BoundUnnestMap &unnests) {
 		for (idx_t i = unnests.size(); i > 0; i--) {
 			auto unnest_depth = i - 1;
@@ -294,21 +305,18 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 			if (entry == unnests.end()) {
 				throw InternalException("unnests specified at level %d but none were found", unnest_depth);
 			}
-			auto &unnest_node = entry->second;
-			auto unnest = make_uniq<LogicalUnnest>(unnest_node.index);
-			unnest->expressions = std::move(unnest_node.expressions);
-			// visit the unnest expressions
-			for (auto &expr : unnest->expressions) {
-				PlanSubqueries(expr, root);
-			}
-			D_ASSERT(!unnest->expressions.empty());
-			unnest->AddChild(std::move(root));
-			root = std::move(unnest);
+			plan_unnest(entry->second);
+		}
+	};
+	auto plan_values = [&](BoundUnnestNode &values) {
+		if (!values.expressions.empty()) {
+			plan_unnest(values);
 		}
 	};
 
 	// GROUP BY expressions containing UNNEST must expand rows before aggregation.
 	plan_unnests(statement.unnests.GroupBy());
+	plan_values(statement.aggregate_input_values);
 
 	if (!statement.aggregates.empty() || !statement.groups.group_expressions.empty() ||
 	    statement.groups.grouping_sets.size() > 1 || statement.having) {
@@ -339,6 +347,8 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 		root = make_uniq_base<LogicalOperator, LogicalDummyScan>(statement.group_index);
 	}
 
+	plan_values(statement.having_values);
+
 	if (statement.having) {
 		PlanSubqueries(statement.having, root);
 		auto having = make_uniq<LogicalFilter>(std::move(statement.having));
@@ -346,6 +356,8 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 		having->AddChild(std::move(root));
 		root = std::move(having);
 	}
+
+	plan_values(statement.window_values);
 
 	if (!statement.windows.empty()) {
 		auto win = make_uniq<LogicalWindow>(statement.window_index, optional_idx());
@@ -367,6 +379,7 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 		root = std::move(qualify);
 	}
 
+	plan_values(statement.select_values);
 	plan_unnests(statement.unnests.SelectList());
 
 	for (auto &expr : statement.select_list) {

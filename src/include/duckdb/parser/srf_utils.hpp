@@ -51,6 +51,7 @@ inline unique_ptr<ParsedExpression> WrapTableFuncAsList(unique_ptr<ParsedExpress
 	auto result = make_uniq<SubqueryExpression>();
 	result->SubqueryMutable() = std::move(outer_stmt);
 	result->GetSubqueryTypeMutable() = SubqueryType::SCALAR;
+	result->SetPerCall();
 	return result;
 }
 

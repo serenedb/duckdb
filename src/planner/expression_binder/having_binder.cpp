@@ -85,6 +85,10 @@ BindResult HavingBinder::BindWindowExpression(WindowExpression &expr, idx_t dept
 	throw BinderException::Unsupported(expr, "HAVING clause cannot contain window functions!");
 }
 
+BoundUnnestNode &HavingBinder::RowValues(bool window_input) {
+	return node.having_values;
+}
+
 unique_ptr<ColumnQualifier> HavingBinder::CreateColumnQualifier() {
 	return make_uniq<ColumnQualifier>(binder, lambda_bindings, nullptr, *this);
 }

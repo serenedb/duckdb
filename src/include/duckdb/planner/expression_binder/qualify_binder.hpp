@@ -21,6 +21,7 @@ public:
 
 protected:
 	BindResult BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) override;
+	BoundUnnestNode &RowValues(bool window_input) override;
 
 private:
 	ColumnAliasBinder column_alias_binder;

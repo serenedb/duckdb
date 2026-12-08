@@ -407,6 +407,7 @@ protected:
 	                                       vector<std::optional<MacroArgumentScan>> &scans);
 	bool IsSetReturningFunction(const FunctionExpression &function);
 	bool HasSetReturningFunction(const ParsedExpression &expr);
+	idx_t SetReturningLevels(const ParsedExpression &expr);
 	bool ReturnsAtMostOneRow(SelectNode &node, bool from_parameters_only);
 	bool MayAggregate(SelectNode &node);
 	vector<bool> BindSubqueryBodyArguments(const MacroBodyUse &use, DummyBinding &binding,
@@ -414,7 +415,14 @@ protected:
 	                                       vector<std::optional<MacroArgumentScan>> &scans,
 	                                       vector<unique_ptr<Expression>> &prebound, idx_t depth);
 	void ShareVolatileArguments(unique_ptr<ParsedExpression> &expr, DummyBinding &binding,
-	                            vector<std::optional<MacroArgumentScan>> &scans);
+	                            vector<std::optional<MacroArgumentScan>> &scans, MacroEvaluation evaluation,
+	                            idx_t depth, optional_ptr<const ParsedExpression> window_aggregate);
+	void BindRowValues(unique_ptr<ParsedExpression> &expr, DummyBinding &binding,
+	                   vector<std::optional<MacroArgumentScan>> &scans, const MacroBodyUse &use,
+	                   MacroEvaluation evaluation, idx_t depth, optional_ptr<const ParsedExpression> window_aggregate);
+	virtual unique_ptr<Expression> BindRowValue(const ParsedExpression &value, bool aggregate_input, bool window_input,
+	                                            ErrorData &error);
+	MacroEvaluation ChildEvaluation(const ParsedExpression &expr, MacroEvaluation evaluation);
 	unique_ptr<Expression> BindMacroArgument(const BoundMacroArgument &argument);
 	bool FoldMacroValue(unique_ptr<Expression> &bound, idx_t max_size);
 	unique_ptr<ParsedExpression> RegisterMacroArgument(unique_ptr<Expression> bound);

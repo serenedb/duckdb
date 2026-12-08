@@ -16,6 +16,7 @@ class BoundColumnRefExpression;
 class WindowExpression;
 
 class BoundSelectNode;
+struct BoundUnnestNode;
 
 class FunctionalDependencies {
 public:
@@ -73,6 +74,9 @@ protected:
 	unique_ptr<Expression> TryBindCasePredicate(ParsedExpression &predicate, idx_t depth) override;
 	bool ClaimsAlias(ColumnRefExpression &colref) override;
 	BindResult BindGroup(ParsedExpression &expr, idx_t depth, ProjectionIndex group_index);
+	unique_ptr<Expression> BindRowValue(const ParsedExpression &value, bool aggregate_input, bool window_input,
+	                                    ErrorData &error) override;
+	virtual BoundUnnestNode &RowValues(bool window_input);
 
 protected:
 	bool inside_window = false;

@@ -107,6 +107,10 @@ public:
 
 	//! UNNEST expressions, split by SELECT-list and GROUP BY binding context
 	BoundUnnestCollection unnests;
+	BoundUnnestNode aggregate_input_values;
+	BoundUnnestNode having_values;
+	BoundUnnestNode window_values;
+	BoundUnnestNode select_values;
 
 	//! Index of pruned node
 	TableIndex prune_index;

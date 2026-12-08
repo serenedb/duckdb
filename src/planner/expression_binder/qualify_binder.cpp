@@ -37,4 +37,8 @@ bool QualifyBinder::ClaimsAlias(ColumnRefExpression &colref) {
 	return column_alias_binder.DoesColumnAliasExist(colref);
 }
 
+BoundUnnestNode &QualifyBinder::RowValues(bool window_input) {
+	return node.window_values;
+}
+
 } // namespace duckdb

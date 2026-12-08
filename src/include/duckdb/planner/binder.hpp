@@ -228,10 +228,12 @@ private:
 	idx_t delim_index;
 };
 
-enum class MacroEvaluation : uint8_t { ONCE, PER_ROW, AS_CONSTANT };
+enum class MacroEvaluation : uint8_t { ONCE, PER_ROW, PER_PRODUCED_ROW, AS_CONSTANT };
 
 struct MacroParameterUse {
 	idx_t references = 0;
+	idx_t aggregate_references = 0;
+	bool mixed_levels = false;
 	bool repeated = false;
 	bool needs_constant = false;
 	bool shareable = true;
@@ -262,6 +264,7 @@ struct MacroBodyUse {
 	bool lambda_body = true;
 	bool level_independent = true;
 	bool subquery = false;
+	idx_t set_returning_levels = 0;
 	optional_ptr<const ParsedExpression> select_item;
 };
 

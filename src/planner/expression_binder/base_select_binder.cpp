@@ -8,6 +8,8 @@
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_unnest_expression.hpp"
+#include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
@@ -219,6 +221,31 @@ BindResult BaseSelectBinder::BindGroup(ParsedExpression &expr, idx_t depth, Proj
 		return BindResult(make_uniq<BoundColumnRefExpression>(Identifier(expr.GetName()), group->GetReturnType(),
 		                                                      ColumnBinding(node.group_index, group_index), depth));
 	}
+}
+
+BoundUnnestNode &BaseSelectBinder::RowValues(bool window_input) {
+	return window_input || inside_window ? node.window_values : node.select_values;
+}
+
+unique_ptr<Expression> BaseSelectBinder::BindRowValue(const ParsedExpression &value, bool aggregate_input,
+                                                      bool window_input, ErrorData &error) {
+	const bool below_aggregates = aggregate_input || inside_aggregate;
+	auto bound = below_aggregates ? BindAggregateInput(value, 0, error) : BindSubqueryArgument(value, 0, error);
+	if (!bound) {
+		return nullptr;
+	}
+	vector<unique_ptr<Expression>> elements;
+	elements.push_back(std::move(bound));
+	auto list = BindBuiltinScalarExpression(context, Identifier("list_value"), std::move(elements));
+	auto type = ListType::GetChildType(list->GetReturnType());
+	auto unnest = make_uniq<BoundUnnestExpression>(type);
+	unnest->ChildMutable() = std::move(list);
+	auto &values = below_aggregates ? node.aggregate_input_values : RowValues(window_input);
+	if (values.expressions.empty()) {
+		values.index = binder.GenerateTableIndex();
+	}
+	auto column = ColumnBinding::PushExpression(values.expressions, std::move(unnest));
+	return make_uniq<BoundColumnRefExpression>(type, ColumnBinding(values.index, column));
 }
 
 } // namespace duckdb
