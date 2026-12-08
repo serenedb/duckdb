@@ -316,13 +316,10 @@ SELECT k, c FROM (SELECT k1 + (random() > 2)::INTEGER k, count(*) c FROM t GROUP
 1	5
 2	5
 
-# a projection expression between the TOP_N and the aggregate that can throw. The groups after the bound are
-# incomplete until the Top-N drops them, and the expression is evaluated on their partial aggregates first (a cast
-# of a group key cannot see a wrong value, but is declined all the same)
 query II
 EXPLAIN SELECT k1, sum(v)::TINYINT FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
 ----
-logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
+logical_opt	<REGEX>:.*CAST\(sum\(v\) AS TINYINT\).*TOP_N.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1::TINYINT k, count(*) c FROM t WHERE k1 < 100 GROUP BY k1 ORDER BY k LIMIT 3
@@ -334,7 +331,7 @@ logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 query II
 EXPLAIN SELECT k1, k2, sum(v) FROM t GROUP BY k1, k2 ORDER BY k1, sum(v)::TINYINT, k2 LIMIT 3
 ----
-logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
+logical_opt	<REGEX>:.*TOP_N.*CAST\(sum\(v\) AS TINYINT\).*TOP_KEY_FILTER.*Mode: Check.*AGGREGATE.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, k2, sum(v) FROM t GROUP BY k1, k2 ORDER BY k1, sum(v) DESC, k2 LIMIT 3
@@ -343,21 +340,20 @@ logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 # an aggregate function that can throw. The groups after the bound are finalized before the Top-N drops them, and a
 # sum of DECIMAL(38,0) that lost its cancelling rows to the filter overflows the result width (see RESULT below).
-# The sum of a HUGEINT column (the accumulator overflows) and string_agg (the maximum string size) are declined too
 query II
 EXPLAIN SELECT k, sum(v) FROM decimal_cancellation GROUP BY k ORDER BY k LIMIT 1
 ----
-logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*Mode: Ordered Admit.*
 
 query II
 EXPLAIN SELECT h, sum(h) FROM ty GROUP BY h ORDER BY h LIMIT 3
 ----
-logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*Mode: Ordered Admit.*
 
 query II
 EXPLAIN SELECT k1, string_agg(k2) FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
 ----
-logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*Mode: Ordered Admit.*
 
 # the binned histograms, with and without an aggregate ORDER BY: the update throws on a NULL bin list or entry of the
 # row that initializes a group, and the finalize when a bin is the key of the "other values" bucket. A BOOLEAN bin
@@ -365,22 +361,22 @@ logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 query II
 EXPLAIN SELECT k, histogram_exact(v, [1]) FROM cancellation GROUP BY k ORDER BY k LIMIT 1
 ----
-logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*Mode: Ordered Admit.*
 
 query II
 EXPLAIN SELECT k, histogram(v, [1] ORDER BY other_key) FROM cancellation GROUP BY k ORDER BY k LIMIT 1
 ----
-logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*Mode: Ordered Admit.*
 
 query II
 EXPLAIN SELECT k, histogram(v = 1, [true]) FROM cancellation GROUP BY k ORDER BY k LIMIT 1
 ----
-logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*Mode: Ordered Admit.*
 
 query II
 EXPLAIN SELECT k, histogram_exact(v = 1, [true] ORDER BY other_key) FROM cancellation GROUP BY k ORDER BY k LIMIT 1
 ----
-logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*Mode: Ordered Admit.*
 
 # aggregates with a state of their own that cannot throw keep the filter (the unbinned histogram is rewritten into a
 # map_from_entries projection, which can throw, and is declined for that)
@@ -390,21 +386,21 @@ EXPLAIN SELECT k, approx_count_distinct(v), arg_max(v, other_key), list(v) FROM 
 logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 # a volatile expression that the aggregate evaluates (an argument, a FILTER, a group key that is not the ORDER BY
-# key): the filter below the aggregate would evaluate it for fewer rows. The sibling without the volatile term fires
+# key)
 query II
 EXPLAIN SELECT k1, sum((random() > 2)::INTEGER) FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
 ----
-logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*PROJECTION.*random\(\) > 2.*SEQ_SCAN.*
 
 query II
 EXPLAIN SELECT k1, count(*) FILTER (WHERE random() > 2) FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
 ----
-logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*PROJECTION.*random\(\) > 2.*SEQ_SCAN.*
 
 query II
 EXPLAIN SELECT k1, count(*) FROM t GROUP BY k1, (random() > 2)::INTEGER ORDER BY k1 LIMIT 3
 ----
-logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*PROJECTION.*random\(\) > 2.*SEQ_SCAN.*
 
 query II
 EXPLAIN SELECT k1, sum((v > 2)::INTEGER), count(*) FILTER (WHERE v > 2) FROM t GROUP BY k1, (v > 2)::INTEGER ORDER BY k1 LIMIT 3
