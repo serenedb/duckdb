@@ -46,7 +46,7 @@ EXECUTE root(-1)
 true
 
 statement ok
-PREPARE product(DECIMAL(38, 0)) AS SELECT $1 * $1
+PREPARE product AS SELECT $1::DECIMAL(38, 0) * $1::DECIMAL(38, 0)
 
 query I
 EXECUTE product(10)
