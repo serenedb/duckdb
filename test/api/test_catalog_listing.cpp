@@ -61,7 +61,8 @@ TEST_CASE("A listing skips a catalog that can't be read and fails with any other
 		}
 	};
 	for (auto error : {ExceptionType::IO, ExceptionType::HTTP, ExceptionType::NETWORK, ExceptionType::CONNECTION,
-	                   ExceptionType::PERMISSION, ExceptionType::CATALOG, ExceptionType::BINDER}) {
+	                   ExceptionType::PERMISSION, ExceptionType::INVALID_CONFIGURATION, ExceptionType::CATALOG,
+	                   ExceptionType::BINDER}) {
 		list_tables(error, true);
 	}
 	for (auto error : {ExceptionType::INVALID, ExceptionType::NULL_POINTER, ExceptionType::TRANSACTION,

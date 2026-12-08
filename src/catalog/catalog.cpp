@@ -1942,6 +1942,7 @@ static bool CannotBeRead(ExceptionType type) {
 	case ExceptionType::NETWORK:
 	case ExceptionType::CONNECTION:
 	case ExceptionType::PERMISSION:
+	case ExceptionType::INVALID_CONFIGURATION:
 	case ExceptionType::CATALOG:
 	case ExceptionType::BINDER:
 		return true;
