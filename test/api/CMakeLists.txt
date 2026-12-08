@@ -115,6 +115,10 @@ set(TEST_API_OBJECTS
     test_statement_tostring.cpp
     test_stack_depth.cpp
     test_insert_overwrite.cpp
+    test_peg_grammar.cpp
+    test_peg_literals.cpp
+    test_peg_matcher.cpp
+    test_peg_transformer.cpp
     test_parser_query_completeness.cpp
     test_passthrough_dialect.cpp
     test_passthrough_token_matcher.cpp
