@@ -97,7 +97,7 @@ EXPLAIN SELECT a FROM t WHERE (a::TINYINT <> d OR (s || b::VARCHAR <> reverse(s)
 logical_opt	<REGEX>:.*TINYINT.*c != d.*
 
 query II
-EXPLAIN SELECT a FROM t WHERE a + b <> length(s) AND s LIKE b::VARCHAR
+EXPLAIN SELECT a FROM t WHERE a::TINYINT + b <> length(s) AND s LIKE b::VARCHAR
 ----
 logical_opt	<REGEX>:.*length.*~~.*
 
@@ -114,7 +114,7 @@ EXPLAIN SELECT a FROM t WHERE (a::TINYINT <> d OR (s || b::VARCHAR <> reverse(s)
 logical_opt	<REGEX>:.*c != d.*TINYINT.*
 
 query II
-EXPLAIN SELECT a FROM t WHERE a + b <> length(s) AND s LIKE b::VARCHAR
+EXPLAIN SELECT a FROM t WHERE a::TINYINT + b <> length(s) AND s LIKE b::VARCHAR
 ----
 logical_opt	<REGEX>:.*~~.*length.*
 
