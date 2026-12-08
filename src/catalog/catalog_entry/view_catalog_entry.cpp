@@ -268,18 +268,15 @@ void ViewCatalogEntry::BindView(ClientContext &context, BindViewAction action) {
 	bind_thread = thread_id {};
 }
 
-static bool IsBoundWith(const shared_ptr<ViewColumnInfo> &columns, const vector<LogicalType> &types,
-                        const vector<Identifier> &names) {
-	if (!columns) {
-		return false;
-	}
-	const auto &query_names = columns->query_names.empty() ? columns->names : columns->query_names;
-	return columns->types == types && absl::c_equal(query_names, names, IdentifierEquality(true));
+bool ViewColumnInfo::BoundWith(const vector<LogicalType> &query_types,
+                               const vector<Identifier> &query_result_names) const {
+	const auto &bound_names = query_names.empty() ? names : query_names;
+	return types == query_types && absl::c_equal(bound_names, query_result_names, IdentifierEquality(true));
 }
 
 void ViewCatalogEntry::UpdateBinding(const vector<LogicalType> &types_p, const vector<Identifier> &names_p) {
 	auto columns = view_columns.atomic_load();
-	if (IsBoundWith(columns, types_p, names_p)) {
+	if (columns && columns->BoundWith(types_p, names_p)) {
 		// already bound with the current info
 		return;
 	}
