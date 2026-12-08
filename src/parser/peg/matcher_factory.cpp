@@ -314,22 +314,15 @@ unique_ptr<KeywordMatcher> MatcherFactory::CreateKeyword(const string &keyword, 
 }
 
 template <class T, class... ARGS>
-static unique_ptr<T> MakeStructural(ARGS &&...args) {
-	auto result = make_uniq<T>(std::forward<ARGS>(args)...);
-	result->SetStructural();
-	return result;
-}
-
-template <class T, class... ARGS>
 static unique_ptr<T> MakeChoice(ARGS &&...args) {
-	auto result = MakeStructural<T>(std::forward<ARGS>(args)...);
+	auto result = make_uniq<T>(std::forward<ARGS>(args)...);
 	// This helper creates only the built-in selectors below, not factory overrides.
 	result->SetSelectionStatePreserving();
 	return result;
 }
 
 unique_ptr<ListMatcher> MatcherFactory::CreateList() const {
-	return MakeStructural<ListMatcher>();
+	return make_uniq<ListMatcher>();
 }
 
 unique_ptr<ChoiceMatcher> MatcherFactory::CreateChoice(vector<reference<Matcher>> &&matchers) const {
@@ -354,11 +347,11 @@ unique_ptr<ChoiceMatcher> MatcherFactory::CreateChoice(vector<reference<Matcher>
 }
 
 unique_ptr<OptionalMatcher> MatcherFactory::CreateOptional(Matcher &matcher) const {
-	return MakeStructural<OptionalMatcher>(matcher);
+	return make_uniq<OptionalMatcher>(matcher);
 }
 
 unique_ptr<RepeatMatcher> MatcherFactory::CreateRepeat(Matcher &matcher) const {
-	return MakeStructural<RepeatMatcher>(matcher);
+	return make_uniq<RepeatMatcher>(matcher);
 }
 
 KeywordMatcher &MatcherFactory::Keyword(const string &keyword) const {

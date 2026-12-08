@@ -128,7 +128,7 @@ static bool CanGroupList(const ListMatcher &list) {
 			continue;
 		}
 		auto &child = list.matchers[i].get();
-		if (!child.IsStructural() || child.Type() != MatcherType::OPTIONAL) {
+		if (child.Type() != MatcherType::OPTIONAL) {
 			return false;
 		}
 		auto &first = child.Cast<OptionalMatcher>().GetChildMatcher().first_set;
@@ -148,7 +148,7 @@ static bool SameFirstPredicate(const MatcherFirstSet &left, const MatcherFirstSe
 void MatcherAllocator::InitializeListChains() {
 	// Clear borrowed links before releasing their owners or making any allocation that can throw.
 	for (auto &matcher : matchers) {
-		if (matcher->IsStructural() && matcher->Type() == MatcherType::LIST) {
+		if (matcher->Type() == MatcherType::LIST) {
 			matcher->Cast<ListMatcher>().InitializeListChain();
 		}
 	}
@@ -156,7 +156,7 @@ void MatcherAllocator::InitializeListChains() {
 	vector<bool> eligible(matchers.size(), false);
 	for (idx_t i = 0; i < matchers.size(); i++) {
 		auto &matcher = *matchers[i];
-		if (matcher.IsStructural() && matcher.Type() == MatcherType::LIST) {
+		if (matcher.Type() == MatcherType::LIST) {
 			auto &list = matcher.Cast<ListMatcher>();
 			eligible[i] = CanGroupList(list);
 		}

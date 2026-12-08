@@ -12,8 +12,6 @@ public:
 	explicit RepeatMatcher(Matcher &element_p) : Matcher(TYPE), element(element_p) {
 	}
 
-	DUCKDB_API arena_ptr<MatchProcess> StartMatch(MatchState &state) const override;
-
 	SuggestionType AddSuggestionInternal(MatchState &state) const override {
 		element.AddSuggestion(state);
 		return SuggestionType::MANDATORY;

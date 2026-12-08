@@ -24,7 +24,6 @@ public:
 	explicit ListMatcher(vector<reference<Matcher>> matchers_p) : Matcher(TYPE), matchers(std::move(matchers_p)) {
 	}
 
-	DUCKDB_API arena_ptr<MatchProcess> StartMatch(MatchState &state) const override;
 	//! Prepare after matcher links, flags and FIRST sets are final; unprepared lists use ordinary execution.
 	DUCKDB_API void InitializeListChain();
 
@@ -32,9 +31,9 @@ public:
 		if (!chain_child_index.IsValid()) {
 			return nullptr;
 		}
-		D_ASSERT(IsStructural() && !suppress_suggestions && !matchers.empty());
+		D_ASSERT(!suppress_suggestions && !matchers.empty());
 		auto &child = matchers[chain_child_index.GetIndex()].get();
-		D_ASSERT(child.IsStructural() && child.Type() == MatcherType::LIST && !child.IsPackratMemoized());
+		D_ASSERT(child.Type() == MatcherType::LIST && !child.IsPackratMemoized());
 		auto &list = static_cast<const ListMatcher &>(child);
 		D_ASSERT(!list.suppress_suggestions);
 		return list;

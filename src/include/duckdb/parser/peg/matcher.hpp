@@ -35,7 +35,6 @@ class ParseResultAllocator;
 class Matcher;
 class MatcherAllocator;
 struct ListMatchChain;
-class MatchProcess;
 
 enum class SuggestionState : uint8_t {
 	SUGGEST_KEYWORD,
@@ -204,9 +203,6 @@ struct MatchState {
 	template <class RESULT, class... ARGS>
 	MatcherResult AllocateParseResult(ARGS &&...args);
 
-	template <class PROCESS, class... ARGS>
-	arena_ptr<MatchProcess> Make(ARGS &&...args);
-
 	void UpdateMaxTokenIndex() {
 		if (token_iterator.Position() > context.max_token_index) {
 			context.max_token_index = token_iterator.Position();
@@ -227,34 +223,6 @@ struct MatchState {
 struct MatchInput {
 	const Matcher &matcher;
 	MatchState &state;
-};
-
-//! Essentially a std::variant<MatchInput, MatcherResult>
-//! Produced by a MatchProcess::Resume call, controlling the next step in the execution
-class MatchStep {
-public:
-	static MatchStep Child(MatchInput input);
-	static MatchStep Complete(MatcherResult result);
-
-	optional<MatchInput> GetChild();
-	MatcherResult GetResult() const;
-
-private:
-	MatchStep(optional<MatchInput> child_p, optional<MatcherResult> result_p)
-	    : child(std::move(child_p)), result(result_p) {
-	}
-
-private:
-	optional<MatchInput> child;
-	optional<MatcherResult> result;
-};
-
-class MatchProcess {
-public:
-	virtual ~MatchProcess() = default;
-
-	//! Resume matching, optionally with the result of the previously requested child.
-	virtual MatchStep Resume(optional<MatcherResult> child_result) = 0;
 };
 
 enum class MatcherType {
@@ -376,9 +344,7 @@ public:
 
 	//! Match and construct the parse result
 	MatcherResult MatchParseResult(MatchState &state) const;
-	//! Create matcher-local state with state.Make<PROCESS>() for incremental execution.
-	virtual arena_ptr<MatchProcess> StartMatch(MatchState &state) const = 0;
-	//! Whether the matcher is an AtomicMatcher, which matches in one step without a process
+	//! Whether the matcher is an AtomicMatcher, which matches in one step without a frame
 	bool IsAtomic() const {
 		return atomic;
 	}
@@ -434,13 +400,6 @@ public:
 	bool IsCollapsible() const {
 		return collapsible;
 	}
-	//! The matcher runs the built-in implementation of its type (set by MatcherFactory, never for derived matchers)
-	void SetStructural() {
-		structural = true;
-	}
-	bool IsStructural() const {
-		return structural;
-	}
 
 public:
 	template <class TARGET>
@@ -465,7 +424,6 @@ protected:
 	bool atomic = false;
 	bool packrat_memoized = false;
 	bool collapsible = false;
-	bool structural = false;
 	optional_idx packrat_id;
 	optional_ptr<const CompiledGrammarRule> rule;
 	string name;
@@ -484,7 +442,6 @@ public:
 		atomic = true;
 	}
 
-	DUCKDB_API arena_ptr<MatchProcess> StartMatch(MatchState &state) const final;
 	virtual MatcherResult MatchAtomic(MatchState &state) const = 0;
 	//! Describes the tokens this matcher can start with; the default (no information) never skips the matcher
 	virtual void InitializeFirstSet(MatcherFirstSet &first_set, const GrammarLiteralTable &table) const {
@@ -585,12 +542,6 @@ inline std::string_view MatchState::FoldIdentifier(std::string_view text) const 
 	default:
 		return text;
 	}
-}
-
-template <class PROCESS, class... ARGS>
-arena_ptr<MatchProcess> MatchState::Make(ARGS &&...args) {
-	static_assert(std::is_base_of<MatchProcess, PROCESS>::value, "Expected a matcher process");
-	return arena_ptr<MatchProcess>(context.process_allocator.Make<PROCESS>(std::forward<ARGS>(args)...));
 }
 
 void ParseResult::SetNameFrom(const CompiledGrammarRule &rule_p) {
