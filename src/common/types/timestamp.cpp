@@ -300,14 +300,10 @@ static bool TryParsePostgresUTCOffset(const char *str, idx_t &pos, idx_t len, in
 		minutes = number % 100;
 	} else if (curpos < len && str[curpos] == ':') {
 		curpos++;
-		if (read_digits(2, minutes) == 0) {
-			return false;
-		}
+		read_digits(2, minutes);
 		if (curpos < len && str[curpos] == ':') {
 			curpos++;
-			if (read_digits(2, seconds) == 0) {
-				return false;
-			}
+			read_digits(2, seconds);
 		}
 	}
 	if (hours > 15 || minutes >= 60 || seconds >= 60) {
