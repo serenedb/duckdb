@@ -765,7 +765,7 @@ INSERT INTO iz VALUES (1, INTERVAL 1 MONTH), (2, INTERVAL 30 DAY), (3, INTERVAL 
 query IT
 SELECT id, v FROM iz, UNNEST([i]) AS u(v) ORDER BY id
 ----
-1	1 month
+1	1 mon
 2	30 days
 3	720:00:00
 4	NULL
@@ -773,7 +773,7 @@ SELECT id, v FROM iz, UNNEST([i]) AS u(v) ORDER BY id
 query IT
 SELECT id, v FROM (SELECT id, unnest([i]) AS v FROM iz) ORDER BY id
 ----
-1	1 month
+1	1 mon
 2	30 days
 3	720:00:00
 4	NULL

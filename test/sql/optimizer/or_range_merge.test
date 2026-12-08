@@ -265,7 +265,7 @@ CREATE TABLE iv AS SELECT INTERVAL '15 days' AS v UNION ALL SELECT INTERVAL '40 
 query II
 EXPLAIN SELECT v FROM iv WHERE day(v + INTERVAL '1 month') BETWEEN 0 AND 10 OR day(v + INTERVAL '30 days') BETWEEN 10 AND 20;
 ----
-logical_opt	<REGEX>:.*'1 month'.* OR .*'30 days'.*
+logical_opt	<REGEX>:.*'1 mon'.* OR .*'30 days'.*
 
 query I nosort interval_shift
 SELECT v FROM iv WHERE day(v + INTERVAL '1 month') BETWEEN 0 AND 10 OR day(v + INTERVAL '30 days') BETWEEN 10 AND 20;
@@ -293,7 +293,7 @@ SELECT count(*) FROM iv WHERE day(v) BETWEEN 1 AND 10 OR day(v) BETWEEN 11 AND 2
 query II
 EXPLAIN SELECT v FROM iv WHERE invoke(lambda a: day(a + INTERVAL '1 month'), v) BETWEEN 0 AND 10 OR invoke(lambda a: day(a + INTERVAL '30 days'), v) BETWEEN 10 AND 20;
 ----
-logical_opt	<REGEX>:.*'1 month'.* OR .*'30 days'.*
+logical_opt	<REGEX>:.*'1 mon'.* OR .*'30 days'.*
 
 query I nosort lambda_shift
 SELECT v FROM iv WHERE invoke(lambda a: day(a + INTERVAL '1 month'), v) BETWEEN 0 AND 10 OR invoke(lambda a: day(a + INTERVAL '30 days'), v) BETWEEN 10 AND 20;

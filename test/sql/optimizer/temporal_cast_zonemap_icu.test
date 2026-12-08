@@ -25,10 +25,11 @@ SELECT * FROM (
 	SELECT TIMESTAMPTZ '2021-11-07 01:30:00-05' AS col FROM range(200000)
 ) ORDER BY col;
 
+# here the local date never decreases as the instant grows, so the cast to DATE becomes the exact range of instants
 query II
 EXPLAIN SELECT count(*) FROM tz_table WHERE CAST(col AS DATE) = DATE '2021-11-07';
 ----
-physical_plan	<REGEX>:.*optional.*col.*
+physical_plan	<REGEX>:.*col >= '2021-11-07 04:00:00\+00'.*
 
 query I
 SELECT count(*) FROM tz_table WHERE CAST(col AS DATE) = DATE '2021-11-07';
@@ -41,7 +42,7 @@ CREATE TABLE tzns_table AS SELECT CAST(col AS TIMESTAMPTZ_NS) AS col FROM tz_tab
 query II
 EXPLAIN SELECT count(*) FROM tzns_table WHERE CAST(col AS DATE) = DATE '2021-11-07';
 ----
-physical_plan	<REGEX>:.*optional.*col.*
+physical_plan	<REGEX>:.*col >= '2021-11-07 04:00:00\+00'.*
 
 query I
 SELECT count(*) FROM tzns_table WHERE CAST(col AS DATE) = DATE '2021-11-07';

@@ -21,7 +21,7 @@ SELECT count(*), min(c_bigint), max(c_double), min(c_str_inlined), max(c_str_lon
        max(c_interval), min(c_hugeint), bool_and(c_bool), count(c_null)
 FROM m JOIN (SELECT max(i) AS mi FROM m) x ON m.i <= x.mi
 ----
-100000	42	2.5	short	a_constant_string_payload_longer_than_twelve_bytes	2024-02-29	3 months	170141183460469231731687303715884105727	true	0
+100000	42	2.5	short	a_constant_string_payload_longer_than_twelve_bytes	2024-02-29	3 mons	170141183460469231731687303715884105727	true	0
 
 # mixed appends into the same collection: constant chunks interleaved with varying chunks
 # and with constant chunks of a different value
