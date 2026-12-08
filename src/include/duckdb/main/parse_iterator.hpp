@@ -12,6 +12,7 @@
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/parser/peg/matcher_token.hpp"
 
 namespace duckdb {
 class ClientContext;
@@ -80,6 +81,7 @@ private:
 	vector<char> stripped;
 	bool apply_invalidation_policy;
 	optional_ptr<ClientContextLock> held_lock;
+	vector<MatcherToken> tokens;
 	//! Tokenized view of `sql` and its current position. Populated once on the first Peek.
 	unique_ptr<TokenIterator> token_iterator;
 	//! Byte offset in `sql` where the next statement's text starts: just past the previous one.
