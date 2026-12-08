@@ -1676,8 +1676,7 @@ CatalogEntryLookup Catalog::TryLookupDefaultTable(CatalogEntryRetriever &retriev
 		Identifier table_name;
 		{
 			lock_guard<mutex> guard(catalog_by_name->default_table_lock);
-			table_schema = !catalog_by_name->default_table_schema.empty() ? catalog_by_name->default_table_schema
-			                                                              : Identifier(DEFAULT_SCHEMA);
+			table_schema = catalog_by_name->default_table_schema;
 			table_name = catalog_by_name->default_table;
 		}
 
@@ -2248,9 +2247,10 @@ bool Catalog::HasDefaultTable() const {
 }
 
 void Catalog::SetDefaultTable(const Identifier &schema, const Identifier &name) {
+	auto table_schema = schema.empty() ? GetDefaultSchema().value_or(Identifier(DEFAULT_SCHEMA)) : schema;
 	lock_guard<mutex> guard(default_table_lock);
 	default_table = name;
-	default_table_schema = schema;
+	default_table_schema = std::move(table_schema);
 }
 
 Identifier Catalog::GetDefaultTable() const {
