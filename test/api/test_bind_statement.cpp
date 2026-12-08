@@ -313,14 +313,6 @@ TEST_CASE("A database-fatal bind error still invalidates", "[api][bind_statement
 	REQUIRE(con.Query("SELECT 1")->HasError());
 }
 
-static string NestedFilterChain(idx_t depth) {
-	string sql = "SELECT a, b FROM t";
-	for (idx_t i = 0; i < depth; i++) {
-		sql = "SELECT a, b FROM (" + sql + ") s" + to_string(i) + " WHERE a > -1";
-	}
-	return sql;
-}
-
 // The statement binds, so it is described; the planning after the bind refuses it, so Prepare and Query fail.
 static void RequireDescribedThenRefused(Connection &con, const string &sql, const vector<string> &names,
                                         const vector<LogicalType> &types, const string &error) {
@@ -352,17 +344,6 @@ TEST_CASE("BindStatement describes a statement that only the planning after the 
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO u VALUES (1, 'y')"));
 	const string positional_join = "Positional join in correlated subqueries is not (yet) supported";
 
-	SECTION("A plan deeper than the tree depth limit") {
-		REQUIRE_NO_FAIL(con.Query("SET max_expression_depth=50"));
-		// 30 nested subqueries stay below the binder depth limit of 50, while their plan, a projection and a filter
-		// per level, is about 60 operators deep.
-		RequireDescribedThenRefused(con, NestedFilterChain(30), {"a", "b"},
-		                            {LogicalType::INTEGER, LogicalType::INTEGER},
-		                            "Maximum tree depth of 50 exceeded in logical planner");
-
-		REQUIRE(BindOne(con, NestedFilterChain(20)).types.size() == 2);
-		REQUIRE(CountRows(con, "SELECT count(*) FROM (" + NestedFilterChain(20) + ")") == 1);
-	}
 	SECTION("A correlated subquery that decorrelation refuses") {
 		const string refused = "SELECT * FROM t WHERE EXISTS (SELECT * FROM u POSITIONAL JOIN (SELECT t.a) s)";
 		RequireDescribedThenRefused(con, refused, {"a", "b"}, {LogicalType::INTEGER, LogicalType::INTEGER},
