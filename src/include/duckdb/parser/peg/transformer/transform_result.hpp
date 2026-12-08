@@ -46,30 +46,34 @@ constexpr uint64_t TransformResultTypeHash() {
 }
 
 struct DUCKDB_API TransformResultValue {
-	explicit TransformResultValue(uint64_t type_hash_p) : type_hash(type_hash_p) {
+	TransformResultValue(const char *type_name_p, uint64_t type_hash_p, void *value_pointer_p)
+	    : type_name(type_name_p), type_hash(type_hash_p), value_pointer(value_pointer_p) {
 	}
 	virtual ~TransformResultValue() = default;
 
 	//! Returns a pointer to the value if its type matches, without relying on RTTI
-	virtual void *GetValuePointer(const char *type_name) = 0;
+	void *GetValuePointer(const char *target_name, uint64_t target_hash) const {
+		if (target_hash != type_hash || (target_name != type_name && std::strcmp(target_name, type_name) != 0)) {
+			return nullptr;
+		}
+		return value_pointer;
+	}
 
-	//! Hash of the registered type name, so mismatching types are rejected without a virtual call or string compare
+	const char *type_name;
+	//! Hash of the registered type name, so mismatching types are rejected without a string compare
 	uint64_t type_hash;
+	void *value_pointer;
 };
 
 template <class T>
 struct DUCKDB_API TypedTransformResult : public TransformResultValue {
-	explicit TypedTransformResult(T value_p) : TransformResultValue(TYPE_HASH), value(std::move(value_p)) {
+	explicit TypedTransformResult(T value_p)
+	    : TransformResultValue(TransformResultTypeName<T>(), TYPE_HASH, &value), value(std::move(value_p)) {
 	}
 	TypedTransformResult(const TypedTransformResult &) = delete;
 	TypedTransformResult &operator=(const TypedTransformResult &) = delete;
 
 	static constexpr uint64_t TYPE_HASH = TransformResultTypeHash<T>();
-
-	void *GetValuePointer(const char *type_name) override {
-		auto expected = TransformResultTypeName<T>();
-		return type_name == expected || std::strcmp(type_name, expected) == 0 ? &value : nullptr;
-	}
 
 	T value;
 };
@@ -77,10 +81,7 @@ struct DUCKDB_API TypedTransformResult : public TransformResultValue {
 //! Returns a pointer to the contained value if the result holds exactly T, and nullptr otherwise
 template <class T>
 T *TryGetTransformResult(TransformResultValue &result) {
-	if (result.type_hash != TransformResultTypeHash<T>()) {
-		return nullptr;
-	}
-	return reinterpret_cast<T *>(result.GetValuePointer(TransformResultTypeName<T>()));
+	return reinterpret_cast<T *>(result.GetValuePointer(TransformResultTypeName<T>(), TransformResultTypeHash<T>()));
 }
 
 } // namespace duckdb
