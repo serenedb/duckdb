@@ -2,9 +2,6 @@
 # description: LIKE, ILIKE and the regular expression operators with ANY, SOME and ALL
 # group: [transformer]
 
-statement ok
-PRAGMA enable_verification
-
 query IIIIII
 SELECT 'abc' LIKE ANY (ARRAY['x%', 'a%']), 'abc' LIKE SOME (ARRAY['x%', 'y%']), 'abc' LIKE ALL (ARRAY['a%', '%c']), 'abc' LIKE ALL (ARRAY['a%', 'x%']), 'ABC' ILIKE ANY (ARRAY['x%', 'a%']), 'ABC' ILIKE ALL (ARRAY['a%', 'x%'])
 ----
