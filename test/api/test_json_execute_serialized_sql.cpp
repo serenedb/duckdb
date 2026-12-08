@@ -18,7 +18,7 @@
 
 using namespace duckdb;
 
-TEST_CASE("json_execute_serialized_sql refuses a result that changed since the outer query was bound", "[api][json]") {
+TEST_CASE("json_execute_serialized_sql reads its statement in the snapshot of the outer query", "[api][json]") {
 	DuckDB db(nullptr);
 	if (!db.ExtensionIsLoaded("json")) {
 		return;
@@ -40,24 +40,22 @@ TEST_CASE("json_execute_serialized_sql refuses a result that changed since the o
 		auto result = con.Submit(query);
 		REQUIRE_NO_FAIL(other.Query("ALTER TABLE t ALTER i TYPE VARCHAR"));
 		result->Complete();
-		REQUIRE_FAIL(result);
-		REQUIRE(StringUtil::Contains(result->GetError(), "Expected the following columns: [i INTEGER]"));
-		REQUIRE(StringUtil::Contains(result->GetError(), "But result contained the following: [i VARCHAR]"));
-		REQUIRE(!StringUtil::Contains(result->GetError(), "an alias keeps its name stable"));
+		REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
+		REQUIRE(result->GetTypes() == vector<LogicalType> {LogicalType::INTEGER});
 	}
 	SECTION("a column is renamed") {
 		auto result = con.Submit(query);
 		REQUIRE_NO_FAIL(other.Query("ALTER TABLE t RENAME i TO j"));
 		result->Complete();
-		REQUIRE_FAIL(result);
-		REQUIRE(StringUtil::Contains(result->GetError(), "But result contained the following: [j INTEGER]"));
+		REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
+		REQUIRE(result->ColumnName(0) == "i");
 	}
 	SECTION("a column is added") {
 		auto result = con.Submit(query);
 		REQUIRE_NO_FAIL(other.Query("ALTER TABLE t ADD COLUMN k INTEGER"));
 		result->Complete();
-		REQUIRE_FAIL(result);
-		REQUIRE(StringUtil::Contains(result->GetError(), "But result contained the following: [i INTEGER, k INTEGER]"));
+		REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
+		REQUIRE(result->ColumnCount() == 1);
 	}
 }
 
@@ -78,7 +76,7 @@ static unique_ptr<TableRef> ReplaceWithOutsideObject(ClientContext &context, Rep
 	return std::move(ref);
 }
 
-TEST_CASE("json_execute_serialized_sql looks up an object outside the catalog at bind and at every scan start",
+TEST_CASE("json_execute_serialized_sql looks up an object outside the catalog once, when the outer query is bound",
           "[api][json]") {
 	DuckDB db(nullptr);
 	if (!db.ExtensionIsLoaded("json")) {
@@ -92,23 +90,21 @@ TEST_CASE("json_execute_serialized_sql looks up an object outside the catalog at
 	replacement_calls = 0;
 	auto result = con.Query(query);
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
-	REQUIRE(replacement_calls == 1 + 1);
+	REQUIRE(replacement_calls == 1);
 
-	// every iteration of the recursive query starts the scan again
 	replacement_calls = 0;
 	result = con.Query("WITH RECURSIVE c AS (SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * "
 	                   "FROM outside_object'))), walk(depth) AS (SELECT 0 UNION ALL SELECT depth + 1 FROM walk WHERE "
 	                   "depth < (SELECT count(*) + 2 FROM c)) SELECT max(depth) FROM walk");
 	REQUIRE(CHECK_COLUMN(result, 0, {3}));
-	REQUIRE(replacement_calls == 1 + 4);
+	REQUIRE(replacement_calls == 1);
 
-	// with one thread nothing of the submitted query runs before Complete, so its scan starts after the object changed
 	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	auto pending = con.Submit(query);
 	outside_answer = 43;
 	pending->Complete();
 	outside_answer = 42;
-	REQUIRE(CHECK_COLUMN(pending, 0, {43}));
+	REQUIRE(CHECK_COLUMN(pending, 0, {42}));
 }
 
 static std::atomic<idx_t> second_outside_calls {0};
@@ -154,8 +150,8 @@ TEST_CASE("json_execute_serialized_sql looks up objects with and without an exte
 	                        "outside_object, dependency_free_object'))");
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 	REQUIRE(CHECK_COLUMN(result, 1, {7}));
-	REQUIRE(replacement_calls == 1 + 1);
-	REQUIRE(dependency_free_calls == 1 + 1);
+	REQUIRE(replacement_calls == 1);
+	REQUIRE(dependency_free_calls == 1);
 
 	replacement_calls = 0;
 	dependency_free_calls = 0;
@@ -164,12 +160,12 @@ TEST_CASE("json_execute_serialized_sql looks up objects with and without an exte
 	              "FROM outside_object, dependency_free_object'))), walk(depth) AS (SELECT 0 UNION ALL SELECT depth + "
 	              "1 FROM walk WHERE depth < (SELECT count(*) + 2 FROM c)) SELECT max(depth) FROM walk");
 	REQUIRE(CHECK_COLUMN(result, 0, {3}));
-	REQUIRE(replacement_calls == 1 + 4);
-	REQUIRE(dependency_free_calls == 1 + 4);
+	REQUIRE(replacement_calls == 1);
+	REQUIRE(dependency_free_calls == 1);
 }
 
 TEST_CASE(
-    "json_execute_serialized_sql looks up each of two objects outside the catalog at bind and at every scan start",
+    "json_execute_serialized_sql looks up each of two objects outside the catalog once, when the outer query is bound",
     "[api][json]") {
 	DuckDB db(nullptr);
 	if (!db.ExtensionIsLoaded("json")) {
@@ -185,8 +181,8 @@ TEST_CASE(
 	                        "outside_object JOIN second_outside_object ON answer + 1 = second_answer'))");
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 	REQUIRE(CHECK_COLUMN(result, 1, {43}));
-	REQUIRE(replacement_calls == 1 + 1);
-	REQUIRE(second_outside_calls == 1 + 1);
+	REQUIRE(replacement_calls == 1);
+	REQUIRE(second_outside_calls == 1);
 
 	replacement_calls = 0;
 	second_outside_calls = 0;
@@ -195,11 +191,11 @@ TEST_CASE(
 	                   "AS (SELECT 0 UNION ALL SELECT depth + 1 FROM walk WHERE depth < (SELECT count(*) + 2 FROM c)) "
 	                   "SELECT max(depth) FROM walk");
 	REQUIRE(CHECK_COLUMN(result, 0, {3}));
-	REQUIRE(replacement_calls == 1 + 4);
-	REQUIRE(second_outside_calls == 1 + 4);
+	REQUIRE(replacement_calls == 1);
+	REQUIRE(second_outside_calls == 1);
 }
 
-TEST_CASE("json_execute_serialized_sql logs the text of its statement once for every scan start", "[api][json]") {
+TEST_CASE("json_execute_serialized_sql logs only the query that calls it", "[api][json]") {
 	DuckDB db(nullptr);
 	if (!db.ExtensionIsLoaded("json")) {
 		return;
@@ -214,12 +210,13 @@ TEST_CASE("json_execute_serialized_sql logs the text of its statement once for e
 	REQUIRE(CHECK_COLUMN(result, 0, {2}));
 	REQUIRE_NO_FAIL(con.Query("CALL disable_logging()"));
 
-	// the prepare at each of the two binds writes one entry without text
 	result =
 	    con.Query("SELECT message, count(*) FROM duckdb_logs_parsed('QueryLog') WHERE message IN ('', 'SELECT 7 AS "
 	              "seven', '(SELECT 1) UNION ALL (SELECT 2)') GROUP BY ALL ORDER BY ALL");
-	REQUIRE(CHECK_COLUMN(result, 0, {"", "(SELECT 1) UNION ALL (SELECT 2)", "SELECT 7 AS seven"}));
-	REQUIRE(CHECK_COLUMN(result, 1, {2, 3, 1}));
+	REQUIRE(CHECK_COLUMN(result, 0, {}));
+	result = con.Query(
+	    "SELECT count(*) FROM duckdb_logs_parsed('QueryLog') WHERE message LIKE '%json_execute_serialized_sql%'");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
 }
 
 namespace {
@@ -281,7 +278,7 @@ TEST_CASE("json_execute_serialized_sql runs its statement as any SELECT when a r
 	REQUIRE_NO_FAIL(con.Query("ATTACH 'remote' AS s (TYPE json_test_pushdown)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.tbl AS SELECT range AS i FROM range(5)"));
 
-	SECTION("a statement that reads only the remote catalog is sent to it at bind and at each scan start") {
+	SECTION("a statement that reads only the remote catalog is sent to it once, when the outer query is bound") {
 		const string query =
 		    "SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT ''pushed'' FROM s.tbl'))";
 		json_pushed_nodes.clear();
@@ -293,7 +290,7 @@ TEST_CASE("json_execute_serialized_sql runs its statement as any SELECT when a r
 		auto result = con.Query(query);
 		REQUIRE(result->RowCount() == 1);
 		REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
-		REQUIRE(json_pushed_nodes.size() == 2);
+		REQUIRE(json_pushed_nodes.size() == 1);
 	}
 	SECTION("the columns are those of the remote answer") {
 		auto direct = con.Query("SELECT i FROM s.tbl");
@@ -331,17 +328,14 @@ TEST_CASE("json_execute_serialized_sql runs its statement as any SELECT when a r
 		auto result =
 		    con.Query("SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT $1 FROM s.tbl'))");
 		REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
-		REQUIRE(json_pushed_nodes == vector<string> {"SELECT $1 FROM tbl", "SELECT $1 FROM tbl"});
+		REQUIRE(json_pushed_nodes == vector<string> {"SELECT $1 FROM tbl"});
 	}
-	SECTION("an unaliased column over now() fails the column check, an aliased one does not") {
+	SECTION("a column over now() binds once, unaliased or aliased") {
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE ev(id INTEGER, created TIMESTAMPTZ)"));
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO ev VALUES (1, TIMESTAMPTZ '2026-01-01 00:00:00+00')"));
-		// the remote rewrite names an unaliased column after now()'s value, which differs between bind and scan start
 		auto result = con.Query(
 		    "SELECT id FROM json_execute_serialized_sql(json_serialize_sql('SELECT id, now() - created FROM ev'))");
-		REQUIRE_FAIL(result);
-		REQUIRE(StringUtil::Contains(result->GetError(), "Result mismatch in query!"));
-		REQUIRE(StringUtil::Contains(result->GetError(), "an alias keeps its name stable"));
+		REQUIRE(CHECK_COLUMN(result, 0, {1}));
 		result = con.Query("SELECT id FROM json_execute_serialized_sql(json_serialize_sql('SELECT id, now() - created "
 		                   "AS age FROM ev'))");
 		REQUIRE(CHECK_COLUMN(result, 0, {1}));
