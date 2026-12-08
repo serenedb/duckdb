@@ -48,7 +48,7 @@ logical_opt	<REGEX>:.*month.*
 query II
 EXPLAIN SELECT count(*) FROM d WHERE date_part('year', dt) = 2020;
 ----
-logical_opt	<REGEX>:.*dt >= '2020-01-01'.*dt <= '2020-12-31'.*
+logical_opt	<REGEX>:.*dt >= '2020-01-01'.*dt < '2021-01-01'.*
 
 query II
 EXPLAIN SELECT count(*) FROM d WHERE extract(year FROM dt) >= 2020;
