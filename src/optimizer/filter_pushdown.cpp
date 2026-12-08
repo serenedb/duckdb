@@ -95,6 +95,8 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 		return PushdownMaterializedCTE(std::move(op));
 	case LogicalOperatorType::LOGICAL_GET:
 		return PushdownGet(std::move(op));
+	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
+		return PushdownExpressionGet(std::move(op));
 	case LogicalOperatorType::LOGICAL_LIMIT:
 		return PushdownLimit(std::move(op));
 	case LogicalOperatorType::LOGICAL_WINDOW:

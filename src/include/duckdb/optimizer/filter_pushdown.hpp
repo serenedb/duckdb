@@ -130,6 +130,7 @@ private:
 	unique_ptr<LogicalOperator> PushdownGet(unique_ptr<LogicalOperator> op);
 	//! Push the barrier filters into a LogicalGet, if all the other filters were pushed into the scan as well
 	void PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<Filter>> &barrier_filters);
+	unique_ptr<LogicalOperator> PushdownExpressionGet(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalLimit op
 	unique_ptr<LogicalOperator> PushdownLimit(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalWindow op
