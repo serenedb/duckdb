@@ -123,31 +123,52 @@ private:
 		if (pos >= end) {
 			return;
 		}
+		auto for_each_value = [&](auto &&update) {
+			for (idx_t k = pos; k < end; k++) {
+				const auto idx = index(k);
+				if (valid(idx)) {
+					update(static_cast<double>(vals[idx]));
+				}
+			}
+		};
 		const auto first = static_cast<double>(vals[index(pos)]);
+		uint64_t n = 0;
 		double sum = 0;
-		for (idx_t k = pos; k < end; k++) {
-			const auto idx = index(k);
-			if (valid(idx)) {
-				sum += static_cast<double>(vals[idx]) - first;
-				count++;
-			}
-		}
-		const double mean_offset = sum / static_cast<double>(count);
-		mean = first + mean_offset;
-		for (idx_t k = pos; k < end; k++) {
-			const auto idx = index(k);
-			if (valid(idx)) {
-				const double delta = (static_cast<double>(vals[idx]) - first) - mean_offset;
+		for_each_value([&](double value) {
+			sum += value - first;
+			n++;
+		});
+		const double mean_offset = sum / static_cast<double>(n);
+		double run_mean = first + mean_offset;
+		double run_m2 = 0;
+		if constexpr (ORDER == 2) {
+			double residual = 0;
+			for_each_value([&](double value) {
+				const double delta = value - run_mean;
+				run_m2 += delta * delta;
+				residual += delta;
+			});
+			const double residual_mean = residual / static_cast<double>(n);
+			run_m2 -= residual * residual_mean;
+			run_mean += residual_mean;
+		} else {
+			double run_m3 = 0;
+			double run_m4 = 0;
+			for_each_value([&](double value) {
+				const double delta = (value - first) - mean_offset;
 				const double square = delta * delta;
-				m2 += square;
-				if constexpr (ORDER >= 3) {
-					m3 += square * delta;
-				}
+				run_m2 += square;
+				run_m3 += square * delta;
 				if constexpr (ORDER >= 4) {
-					m4 += square * square;
+					run_m4 += square * square;
 				}
-			}
+			});
+			m3 = run_m3;
+			m4 = run_m4;
 		}
+		count = n;
+		mean = run_mean;
+		m2 = run_m2;
 	}
 };
 
