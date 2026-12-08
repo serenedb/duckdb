@@ -1874,7 +1874,11 @@ void CsvScan::LeanReport(idx_t first, idx_t count) {
 		}
 		failed[row] = true;
 		rows_failed = true;
-		if (!global.ignore_errors || global.protocol) {
+		const bool fails_read =
+		    !source.sniffing && std::any_of(row_errors.begin(), row_errors.end(), [](const CsvRowError &error) {
+			    return error.type == CSVErrorType::INVALID_STATE;
+		    });
+		if (!global.ignore_errors || global.protocol || fails_read) {
 			auto csv_row = LeanRow(row);
 			csv_row.lines = LeanLinesAt(csv_row.start);
 			ReportRow(row, csv_row, row_errors);
