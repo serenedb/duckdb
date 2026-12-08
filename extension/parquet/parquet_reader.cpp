@@ -2942,6 +2942,10 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 	}
 	// the row group statistics could not rule the row group out - the page index may still rule out pages
 	PreparePageIndex(context, state);
+	if (!state.lookup_ranges.empty() && !state.page_index_active &&
+	    ParquetPageIndexUtils::RowCount(state.lookup_ranges) * 2 < NumericCast<idx_t>(group.num_rows)) {
+		state.prefetch_mode = false;
+	}
 	uint64_t to_scan_compressed_bytes = 0;
 	for (auto column_chunk : scanned_column_chunks) {
 		to_scan_compressed_bytes += NumericCast<uint64_t>(group.columns[column_chunk].meta_data.total_compressed_size);

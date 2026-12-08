@@ -260,38 +260,6 @@ void DrainAsync(ClientContext &context, AsyncResult result) {
 	}
 }
 
-bool LookupReadsMostOfGroup(std::span<const int64_t> pks, idx_t group_start, idx_t group_end) {
-	idx_t needed_vectors = 0;
-	idx_t last_vector = DConstants::INVALID_INDEX;
-	for (idx_t i = 0; i < pks.size() && NumericCast<idx_t>(pks[i]) < group_end; ++i) {
-		const idx_t vector_idx = (NumericCast<idx_t>(pks[i]) - group_start) / STANDARD_VECTOR_SIZE;
-		if (vector_idx != last_vector) {
-			++needed_vectors;
-			last_vector = vector_idx;
-		}
-	}
-	const idx_t group_vectors = (group_end - group_start + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
-	return needed_vectors * 2 >= group_vectors;
-}
-
-bool LookupUsesPageIndex(ParquetReader &reader, ParquetReaderScanState &scan_state) {
-	if (!scan_state.use_page_index || reader.parquet_options.encryption_config) {
-		return false;
-	}
-	unordered_set<idx_t> column_chunks;
-	for (auto &column_reader : scan_state.column_readers) {
-		column_reader->GatherColumnChunks(column_chunks);
-	}
-	auto &group = reader.GetFileMetadata()->row_groups[scan_state.group_index];
-	for (auto column_chunk_idx : column_chunks) {
-		if (column_chunk_idx < group.columns.size() &&
-		    ParquetPageIndexUtils::HasOffsetIndex(group.columns[column_chunk_idx])) {
-			return true;
-		}
-	}
-	return false;
-}
-
 struct ParquetLookupRange {
 	idx_t group;
 	idx_t begin;
@@ -325,10 +293,7 @@ void LookupRowGroup(ClientContext &context, ParquetReader &reader, ParquetReadGl
 				ranges.push_back({vector_start, vector_end});
 			}
 		}
-		scan_state.prefetch_mode =
-		    cursor.can_prefetch &&
-		    (LookupUsesPageIndex(reader, scan_state) ||
-		     LookupReadsMostOfGroup(pks.subspan(begin, end - begin), group_start, group_start + group_rows));
+		scan_state.prefetch_mode = cursor.can_prefetch;
 		DrainAsync(context, reader.ScheduleIO(context, reader_gstate, cursor.reader_lstate));
 		ranges.clear();
 		cursor.cur_group = group;

@@ -56,12 +56,12 @@ statement ok
 PRAGMA disable_profiling
 
 # the IN list reads four full vectors and the 992 rows of the partial last vector of the table
-# late materialization reads the 59 index hits and the three vectors that hold its row ids
+# late materialization reads the 59 index hits, then looks up its three rows
 query II
 SELECT in_list.query.total_rows_scanned, late.query.total_rows_scanned
 FROM '{TEST_DIR}/rowid_vector_pruning_in.json' in_list, '{TEST_DIR}/rowid_vector_pruning_late.json' late
 ----
-9184	6203
+9184	62
 
 # one row group whose last vector is partial, row id i holds v = i
 statement ok
@@ -108,7 +108,7 @@ statement ok
 PRAGMA disable_profiling
 
 # a row id in the first vector reads that vector and skips the partial last vector of 1697 rows
-# a row id in the last vector reads it, late materialization scans the 100001 rows for its row ids first
+# a row id in the last vector reads it, late materialization scans the 100001 rows for its row ids, then looks them up
 query IIII
 SELECT one_id.query.total_rows_scanned, two_ids.query.total_rows_scanned,
        late_one_id.query.total_rows_scanned, late_two_ids.query.total_rows_scanned
@@ -117,7 +117,7 @@ FROM '{TEST_DIR}/rowid_vector_pruning_first.json' one_id,
      '{TEST_DIR}/rowid_vector_pruning_late_first.json' late_one_id,
      '{TEST_DIR}/rowid_vector_pruning_late_first_last.json' late_two_ids
 ----
-2048	3745	102049	103746
+2048	3745	100002	100003
 
 # segment zonemaps also skip a partial last vector, so a table with one scans as much as the table without it
 statement ok
