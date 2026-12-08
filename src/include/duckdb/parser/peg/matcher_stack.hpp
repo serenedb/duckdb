@@ -17,12 +17,19 @@ struct MatchStackFrame;
 
 class MatchStack {
 public:
+	static constexpr idx_t MAX_RECURSION_DEPTH = 1024;
+
 	MatchStack();
 	~MatchStack();
 
 	MatcherResult Execute(MatchInput input);
 
 private:
+	MatcherResult Match(MatchInput input, idx_t depth);
+	template <class FRAME>
+	MatcherResult RunFrame(FRAME &frame, idx_t depth);
+	optional<MatcherResult> MatchWithoutFrame(MatchInput child, bool checked);
+	MatcherResult ExecuteOnHeap(MatchInput input);
 	MatcherResult ExecuteFrames();
 	MatcherResult ExecuteAtomicMatcher(MatchInput input);
 	optional<MatcherResult> PushFrame(MatchInput input);
