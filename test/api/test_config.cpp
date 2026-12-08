@@ -653,7 +653,7 @@ TEST_CASE("Test warnings_as_errors in the startup config", "[api]") {
 	DuckDB db(nullptr, &config);
 	Connection con(db);
 	auto result = con.Query("SELECT current_setting('warnings_as_errors')");
-	REQUIRE(CHECK_COLUMN(result, 0, {false}));
+	REQUIRE(CHECK_COLUMN(result, 0, {"off"}));
 }
 
 TEST_CASE("Test deprecated extension options warn when set", "[api]") {
@@ -753,7 +753,7 @@ TEST_CASE("Test extension options with a global default scope are global only", 
 	REQUIRE_NO_FAIL(con.Query("RESET ALL"));
 
 	result = con.Query("SELECT current_setting('my_global_option')");
-	REQUIRE(CHECK_COLUMN(result, 0, {true}));
+	REQUIRE(CHECK_COLUMN(result, 0, {"on"}));
 }
 
 TEST_CASE("Test every deprecated setting warns when set", "[api]") {
@@ -801,7 +801,7 @@ TEST_CASE("Test the per-connection progress bar options in the startup config", 
 	REQUIRE_NO_FAIL(con.Query("SET progress_bar_time = 100"));
 	auto result = con.Query("SELECT current_setting('progress_bar_time'), current_setting('enable_progress_bar')");
 	REQUIRE(CHECK_COLUMN(result, 0, {100}));
-	REQUIRE(CHECK_COLUMN(result, 1, {true}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"on"}));
 }
 
 TEST_CASE("Test profiling_renderer_settings is rejected in the startup config", "[api]") {
