@@ -4312,6 +4312,25 @@ TEST_CASE("External file cache shares no blocks of a file opened while it was of
 	REQUIRE(cache.GetCachedFileInformation().size() == 1);
 }
 
+TEST_CASE("A file open through a disable of the external file cache shares its blocks, which the next disable drops",
+          "[external_file_cache]") {
+	DuckDB db(nullptr);
+	CountingSourceFileSystem fs;
+	ExternalFileCache cache(*db.instance);
+	const TestFile file("external_file_cache_disabled_twice.bin", 2 * BLOCK);
+	const auto opened = file.Open(cache, fs);
+	cache.SetEnabled(false);
+	cache.SetEnabled(true);
+	REQUIRE(HoldsExpectedBytes(cache.Pin(*opened, 0), 0));
+	const auto reopened = file.Open(cache, fs);
+	REQUIRE(cache.IsCached(*reopened, 0, BLOCK));
+	REQUIRE(fs.ReadCount() == 1);
+	cache.SetEnabled(false);
+	REQUIRE_FALSE(cache.IsCached(*opened, 0, BLOCK));
+	REQUIRE_FALSE(cache.IsCached(*reopened, 0, BLOCK));
+	cache.SetEnabled(true);
+}
+
 TEST_CASE("External file cache never lets the buffer pool evict a pinned block", "[external_file_cache]") {
 	DBConfig config;
 	LimitMemory(config, 16, "");
