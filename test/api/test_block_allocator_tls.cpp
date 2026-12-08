@@ -1392,7 +1392,7 @@ TEST_CASE("BufferAllocator accounts for ordinary and huge backing operations", "
 		owned.Reset();
 		REQUIRE(manager.GetUsedMemory() == initial_memory);
 	}
-	SECTION("Ordinary reallocation can grow and shrink above the memory limit") {
+	SECTION("Ordinary reallocation grows only within the memory limit and shrinks") {
 		REQUIRE_NO_FAIL(connection.Query("SET memory_limit='12MiB'"));
 		auto current_size = SIZE;
 		auto free_allocation = [&](data_ptr_t pointer) {
@@ -1401,15 +1401,22 @@ TEST_CASE("BufferAllocator accounts for ordinary and huge backing operations", "
 		unique_ptr<data_t, decltype(free_allocation)> owned(allocator.AllocateData(SIZE), free_allocation);
 		owned.get()[0] = 42;
 		owned.get()[SIZE / 2 - 1] = 84;
-		for (auto new_size : {SIZE * 2, SIZE + SIZE / 2, SIZE / 2}) {
-			auto pointer = allocator.ReallocateData(owned.get(), current_size, new_size);
-			owned.release();
-			owned.reset(pointer);
-			current_size = new_size;
+		auto check_allocation = [&]() {
 			CHECK(manager.GetUsedMemory() == initial_memory + current_size);
 			CHECK(live_bytes.load() == current_size);
 			CHECK(owned.get()[0] == 42);
 			CHECK(owned.get()[SIZE / 2 - 1] == 84);
+		};
+		CHECK_THROWS_MATCHES(
+		    allocator.ReallocateData(owned.get(), current_size, SIZE * 2), std::exception,
+		    ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("failed to allocate data of size")));
+		check_allocation();
+		for (auto new_size : {SIZE + SIZE / 4, SIZE / 2}) {
+			auto pointer = allocator.ReallocateData(owned.get(), current_size, new_size);
+			owned.release();
+			owned.reset(pointer);
+			current_size = new_size;
+			check_allocation();
 		}
 		owned.reset();
 		REQUIRE(manager.GetUsedMemory() == initial_memory);
