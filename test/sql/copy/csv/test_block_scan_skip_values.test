@@ -71,10 +71,12 @@ SELECT a FROM read_csv('{TEST_DIR}/mixed.csv', delim=',', quote='"', escape='"',
 3
 
 # mixed values, selecting a, null_padding=true, ignore_errors=true
-statement error
+query I
 SELECT a FROM read_csv('{TEST_DIR}/mixed.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR'}, null_padding=true, ignore_errors=true) ORDER BY ALL
 ----
-CSV Error on Line: 4
+1
+2
+3
 
 # mixed values, selecting a, rejects stored
 statement ok
@@ -95,10 +97,12 @@ y
 z
 
 # mixed values, selecting c, null_padding=true, ignore_errors=true
-statement error
+query I
 SELECT c FROM read_csv('{TEST_DIR}/mixed.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR'}, null_padding=true, ignore_errors=true) ORDER BY ALL
 ----
-CSV Error on Line: 4
+x
+y
+z
 
 # mixed values, selecting c, rejects stored
 statement ok
@@ -119,10 +123,12 @@ SELECT a, c FROM read_csv('{TEST_DIR}/mixed.csv', delim=',', quote='"', escape='
 3	z
 
 # mixed values, selecting a, c, null_padding=true, ignore_errors=true
-statement error
+query II
 SELECT a, c FROM read_csv('{TEST_DIR}/mixed.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR'}, null_padding=true, ignore_errors=true) ORDER BY ALL
 ----
-CSV Error on Line: 4
+1	x
+2	y
+3	z
 
 # mixed values, selecting a, c, rejects stored
 statement ok
@@ -143,10 +149,12 @@ q
 NULL
 
 # mixed values, selecting b, null_padding=true, ignore_errors=true
-statement error
+query I
 SELECT b FROM read_csv('{TEST_DIR}/mixed.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR'}, null_padding=true, ignore_errors=true) ORDER BY ALL
 ----
-CSV Error on Line: 4
+a"b
+q
+NULL
 
 # mixed values, selecting b, rejects stored
 statement ok
