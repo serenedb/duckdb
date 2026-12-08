@@ -137,8 +137,11 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownProjection(unique_ptr<Logica
 		return ReferencesVolatileExpression(proj, *f.filter) || (f.filter->CanThrow() && !f.has_barrier);
 	};
 	auto splits_off = [&](const Filter &f) {
-		return projection_mode == ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS &&
-		       ReferencesComputedExpression(proj, *f.filter);
+		return ReferencesExpression(proj, *f.filter, [&](const Expression &proj_expr) {
+			return (!f.has_barrier && proj_expr.CanThrow()) ||
+			       (projection_mode == ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS &&
+			        proj_expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF);
+		});
 	};
 	// barred expressions may only cross the projection if every other filter does: a filter kept on top of the
 	// projection, or split off below it, would otherwise be evaluated after them
@@ -152,25 +155,29 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownProjection(unique_ptr<Logica
 		auto &f = *filter;
 		D_ASSERT(f.bindings.size() <= 1);
 		if (stays_on_top(f) || (f.has_barrier && hold_back_barriers)) {
-			// Volatile and throwing expressions cannot move across the projection. Expressions carrying a barrier
+			// Volatile inputs and throwing filters cannot move across the projection. Expressions carrying a barrier
 			// are the exception: a projection does not remove any rows, so pushing them through it does not
 			// change which rows they are evaluated on - unless another filter stays behind, see above.
 			remain_expressions.push_back(std::move(f.filter));
-		} else if (splits_off(f)) {
-			// Compute filter-dependent projection expressions once, below the filter.
-			split_expressions.push_back(std::move(f.filter));
-		} else {
+			continue;
+		}
+		const bool splits = splits_off(f);
+		auto result = FilterResult::UNSUPPORTED;
+		if (!splits || projection_mode == ProjectionMode::REWRITE_COMPUTED_EXPRESSIONS) {
 			bool composes_expression = projection_mode != ProjectionMode::ALLOW_COMPUTED_EXPRESSIONS &&
 			                           ReferencesComputedExpression(proj, *f.filter);
 			// rewrite the bindings within this subquery
-			f.filter = ReplaceProjectionBindings(proj, std::move(f.filter));
+			auto composed = ReplaceProjectionBindings(proj, splits ? f.filter->Copy() : std::move(f.filter));
 			// add the filter to the child pushdown
-			auto result = composes_expression ? child_pushdown.RewriteAndAddFilter(std::move(f.filter))
-			                                  : child_pushdown.AddFilter(std::move(f.filter));
-			if (result == FilterResult::UNSATISFIABLE) {
-				// filter statically evaluates to false, strip tree
-				return make_uniq<LogicalEmptyResult>(std::move(op));
-			}
+			result = composes_expression ? child_pushdown.RewriteAndAddFilter(std::move(composed), splits)
+			                             : child_pushdown.AddFilter(std::move(composed));
+		}
+		if (result == FilterResult::UNSUPPORTED) {
+			// Compute filter-dependent projection expressions once, below the filter.
+			split_expressions.push_back(std::move(f.filter));
+		} else if (result == FilterResult::UNSATISFIABLE) {
+			// filter statically evaluates to false, strip tree
+			return make_uniq<LogicalEmptyResult>(std::move(op));
 		}
 	}
 	child_pushdown.GenerateFilters();

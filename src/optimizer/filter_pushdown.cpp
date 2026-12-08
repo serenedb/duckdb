@@ -256,9 +256,14 @@ FilterResult FilterPushdown::AddFilter(unique_ptr<Expression> expr) {
 	return combiner.AddConjuncts(std::move(expr));
 }
 
-FilterResult FilterPushdown::RewriteAndAddFilter(unique_ptr<Expression> expr) {
+FilterResult FilterPushdown::RewriteAndAddFilter(unique_ptr<Expression> expr, bool require_infallible) {
 	LogicalFilter filter(std::move(expr));
 	optimizer.rewriter.VisitOperatorWithoutDerivation(filter);
+	if (require_infallible &&
+	    std::any_of(filter.expressions.begin(), filter.expressions.end(),
+	                [](const unique_ptr<Expression> &rewritten) { return rewritten->CanThrow(); })) {
+		return FilterResult::UNSUPPORTED;
+	}
 	for (auto &rewritten : filter.expressions) {
 		if (AddFilter(std::move(rewritten)) == FilterResult::UNSATISFIABLE) {
 			return FilterResult::UNSATISFIABLE;
