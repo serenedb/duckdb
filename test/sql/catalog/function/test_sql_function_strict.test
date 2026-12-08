@@ -1,0 +1,57 @@
+# name: test/sql/catalog/function/test_sql_function_strict.test
+# description: a STRICT SQL function gives NULL, or no rows, for a NULL argument, whatever its body's columns are named, as in PostgreSQL
+# group: [function]
+
+require noforcestorage
+
+statement ok
+CREATE FUNCTION five_named(a INTEGER) RETURNS INTEGER LANGUAGE sql STRICT BEGIN ATOMIC SELECT 5 AS a; END;
+
+query II
+SELECT five_named(1), five_named(NULL);
+----
+5	NULL
+
+statement ok
+CREATE FUNCTION null_named(a INTEGER) RETURNS SETOF INTEGER LANGUAGE sql STRICT AS 'SELECT NULL::INTEGER AS a';
+
+query I
+SELECT * FROM null_named(1);
+----
+NULL
+
+query I
+SELECT count(*) FROM null_named(NULL);
+----
+0
+
+statement ok
+CREATE FUNCTION strict_split(INOUT total INTEGER, part INTEGER, OUT rest INTEGER) LANGUAGE sql STRICT BEGIN ATOMIC SELECT part, total; END;
+
+query TT
+SELECT strict_split(5, 2), strict_split(NULL, 2);
+----
+{'total': 2, 'rest': 5}	NULL
+
+query II
+SELECT * FROM strict_split(5, 2);
+----
+2	5
+
+query II
+SELECT * FROM strict_split(5, NULL);
+----
+NULL	NULL
+
+statement ok
+CREATE FUNCTION named_pair(INOUT a INTEGER, OUT b INTEGER) LANGUAGE sql STRICT AS 'SELECT 1 AS a, 2 AS b';
+
+query TT
+SELECT named_pair(7), named_pair(NULL);
+----
+{'a': 1, 'b': 2}	NULL
+
+query II
+SELECT * FROM named_pair(NULL);
+----
+NULL	NULL
