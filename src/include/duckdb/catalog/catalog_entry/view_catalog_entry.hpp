@@ -28,6 +28,9 @@ struct ViewColumnInfo {
 	vector<LogicalType> types;
 	vector<Identifier> names;
 	vector<Identifier> query_names;
+
+	DUCKDB_API bool BoundWith(const vector<LogicalType> &query_types,
+	                          const vector<Identifier> &query_result_names) const;
 };
 
 //! A view catalog entry
