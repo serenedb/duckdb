@@ -35,7 +35,7 @@ select count(*) from t where b <=3 and b>=0;
 query II
 explain select count(*) from t where b in (1, 3) ;
 ----
-physical_plan	<REGEX>:.*Column Filter:.*optional:.*b IN.*1, 3.*
+physical_plan	<REGEX>:.*Column Filter: b IN \(1, 3\).*
 
 query I
 select count(*) from t where b in (1, 3) ;
@@ -45,7 +45,7 @@ select count(*) from t where b in (1, 3) ;
 query II
 explain select count(*) from t where b = 1 or b = 3 ;
 ----
-physical_plan	<REGEX>:.*Column Filter:.*optional:.*b IN.*1, 3.*
+physical_plan	<REGEX>:.*Column Filter: b IN \(1, 3\).*
 
 query I
 select count(*) from t where b = 1 or b = 3 ;
@@ -127,7 +127,7 @@ select count(*) from t1 join t2 using (nationkey) where t2.nationkey =2 or n_nam
 query II
 explain select count(*) from t1 join t2 using (nationkey) where t2.n_name in ( 'Nation_1', 'Nation_2');
 ----
-physical_plan	<REGEX>:.*Column Filter:.*optional:.*n_name IN.*'Nation_1'.*'Nation_2'.*
+physical_plan	<REGEX>:.*Column Filter:.*n_name IN \('Nation_1', 'Nation_2'\).*
 
 query I
 select count(*) from t1 join t2 using (nationkey) where t2.n_name in ( 'Nation_1', 'Nation_2');
@@ -334,7 +334,7 @@ SELECT count(*) FROM test_date WHERE a = '1995-12-01';
 query II
 EXPLAIN SELECT count(*) FROM test_date WHERE a IN ('1995-12-01', '1995-12-02');
 ----
-physical_plan	<REGEX>:.*Column Filter:.*optional:.*a IN.*'1995-12-01'::DATE.*'1995-12-02'::DATE.*
+physical_plan	<REGEX>:.*Column Filter:.*a IN \('1995-12-01'::DATE, '1995-12-02'::DATE\).*
 
 query I
 SELECT count(*) FROM test_date WHERE a IN ('1995-12-01', '1995-12-02');
