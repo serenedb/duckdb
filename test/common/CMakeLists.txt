@@ -42,6 +42,7 @@ add_library_unity(
   test_minmax_n_heap.cpp
   test_numeric_utils.cpp
   test_optional_idx.cpp
+  test_page_residency.cpp
   test_time_point.cpp
   test_test_runner.cpp
   test_parse_expression.cpp
