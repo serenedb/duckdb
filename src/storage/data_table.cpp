@@ -1330,11 +1330,6 @@ void DataTable::ResetOptimisticCollection(ClientContext &context, const Physical
 	local_storage.ResetOptimisticCollection(context.GetContext(), *this, collection_index);
 }
 
-OptimisticDataWriter &DataTable::GetOptimisticWriter(ClientContext &context) {
-	auto &local_storage = LocalStorage::Get(context, db);
-	return local_storage.GetOptimisticWriter(context.GetContext(), *this);
-}
-
 void DataTable::LocalMerge(ClientContext &context, DuckTableEntry &table_entry, OptimisticWriteCollection &collection) {
 	auto &local_storage = LocalStorage::Get(context, db);
 	local_storage.LocalMerge(context.GetContext(), *this, table_entry, collection);
