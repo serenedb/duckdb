@@ -102,7 +102,11 @@ void ConstantPropagation::RewriteExpressions(LogicalOperator &op, const Constant
 		}
 		return;
 	}
+	const bool keep_references = op.type == LogicalOperatorType::LOGICAL_PROJECTION;
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) {
+		if (keep_references && (*expr)->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			return;
+		}
 		if ((*expr)->CanThrow()) {
 			auto rewritten = (*expr)->Copy();
 			RewriteExpression(rewritten, constants);
@@ -117,13 +121,20 @@ void ConstantPropagation::RewriteExpressions(LogicalOperator &op, const Constant
 }
 
 ConstantPropagation::ConstantMap
-ConstantPropagation::ExtractConstants(TableIndex table_index, const vector<unique_ptr<Expression>> &expressions) {
+ConstantPropagation::ExtractConstants(TableIndex table_index, const vector<unique_ptr<Expression>> &expressions,
+                                      const ConstantMap &constants) {
 	ConstantMap result;
 	for (idx_t i = 0; i < expressions.size(); i++) {
 		auto &expr = *expressions[i];
+		const ColumnBinding binding(table_index, ProjectionIndex(i));
 		if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
-			result.emplace(ColumnBinding(table_index, ProjectionIndex(i)),
-			               expr.Cast<BoundConstantExpression>().GetValue());
+			result.emplace(binding, expr.Cast<BoundConstantExpression>().GetValue());
+		} else if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			auto &colref = expr.Cast<BoundColumnRefExpression>();
+			auto entry = constants.find(colref.Binding());
+			if (colref.Depth() == 0 && entry != constants.end()) {
+				result.emplace(binding, entry->second);
+			}
 		}
 	}
 	return result;
@@ -134,14 +145,14 @@ ConstantPropagation::ConstantMap ConstantPropagation::GetOutputConstants(Logical
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_PROJECTION: {
 		auto &projection = op.Cast<LogicalProjection>();
-		return ExtractConstants(projection.table_index, projection.expressions);
+		return ExtractConstants(projection.table_index, projection.expressions, constants);
 	}
 	case LogicalOperatorType::LOGICAL_EXPRESSION_GET: {
 		auto &get = op.Cast<LogicalExpressionGet>();
 		if (get.expressions.size() != 1) {
 			return {};
 		}
-		return ExtractConstants(get.table_index, get.expressions[0]);
+		return ExtractConstants(get.table_index, get.expressions[0], constants);
 	}
 	default:
 		break;

@@ -1,0 +1,55 @@
+# name: test/optimizer/constant_propagation_pass_through.test
+# description: Constant propagation keeps the columns a projection passes through, so the projection stays removable
+# group: [optimizer]
+
+statement ok
+CREATE TABLE ins (x BIGINT, y VARCHAR);
+
+statement ok
+CREATE TABLE t AS SELECT range AS g FROM range(100);
+
+query II
+EXPLAIN SELECT x FROM (VALUES (1)) v(x);
+----
+physical_plan	<!REGEX>:.*PROJECTION.*
+
+query I
+SELECT x FROM (VALUES (1)) v(x);
+----
+1
+
+query II
+EXPLAIN SELECT x, x + 1 AS y FROM (VALUES (1)) v(x);
+----
+physical_plan	<!REGEX>:.*PROJECTION.*PROJECTION.*
+
+query II
+SELECT x, x + 1 AS y FROM (VALUES (1)) v(x);
+----
+1	2
+
+query II
+EXPLAIN INSERT INTO ins VALUES (1, 'a');
+----
+physical_plan	<!REGEX>:.*PROJECTION.*
+
+statement ok
+INSERT INTO ins VALUES (1, 'a');
+
+query II
+SELECT * FROM ins;
+----
+1	a
+
+statement ok
+SET explain_output='OPTIMIZED_ONLY';
+
+query II
+EXPLAIN WITH params AS (SELECT 7 AS a), passed AS (SELECT a FROM params) SELECT count(*) FROM t JOIN passed p ON t.g = p.a;
+----
+logical_opt	<REGEX>:.*g = 7.*
+
+query I
+WITH params AS (SELECT 7 AS a), passed AS (SELECT a FROM params) SELECT count(*) FROM t JOIN passed p ON t.g = p.a;
+----
+1
