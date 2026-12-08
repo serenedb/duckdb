@@ -15,7 +15,6 @@ public:
 	explicit ChoiceMatcher(vector<reference<Matcher>> &&matchers_p) : Matcher(TYPE), matchers(std::move(matchers_p)) {
 	}
 
-	DUCKDB_API arena_ptr<MatchProcess> StartMatch(MatchState &state) const override;
 	//! Restrict matching to one child; matchers.size() means none, invalid means ordered choice.
 	virtual optional_idx SelectChild(MatchState &) const {
 		return optional_idx();

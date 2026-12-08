@@ -139,11 +139,7 @@ static void ForEachChild(Matcher &matcher, FUN &&fun) {
 	}
 }
 
-//! Derived matchers can override StartMatch, so only matchers marked as structural follow the semantics of their type
 static bool IsComposite(const Matcher &matcher) {
-	if (!matcher.IsStructural()) {
-		return false;
-	}
 	auto type = matcher.Type();
 	return type == MatcherType::LIST || type == MatcherType::CHOICE || type == MatcherType::OPTIONAL ||
 	       type == MatcherType::REPEAT;

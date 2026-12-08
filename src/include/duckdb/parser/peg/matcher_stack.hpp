@@ -23,19 +23,16 @@ public:
 	MatcherResult Execute(MatchInput input);
 
 private:
-	friend struct MatchStackFrame;
 	static constexpr idx_t INITIAL_FRAME_CAPACITY = 64;
 
-	template <bool SINGLE_STEP>
-	static MatchStep ExecuteInternal(optional_ptr<MatchStack> stack, MatchStackFrame &initial_frame,
-	                                 optional<MatcherResult> child_result);
+	MatcherResult ExecuteFrames();
 	MatcherResult ExecuteAtomicMatcher(MatchInput input);
 	optional<MatcherResult> PushFrame(MatchInput input);
 	void DestroyTopFrame();
 	void Clear();
 
 private:
-	vector<arena_ptr<MatchStackFrame>> frames;
+	vector<MatchStackFrame *> frames;
 };
 
 } // namespace duckdb
