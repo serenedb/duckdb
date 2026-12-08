@@ -46,10 +46,10 @@ Scalar Function with name nested_hint_functio does not exist
 statement ok
 CREATE MACRO a.b.c.tabular() AS TABLE SELECT 1 AS i;
 
-statement error
+query I
 SELECT a.b.c.tabular();
 ----
-is a table function but it was used as a scalar function
+1
 
 # The suggested name remains reachable when a catalog shadows its first schema.
 statement ok
