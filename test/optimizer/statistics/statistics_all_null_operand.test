@@ -86,17 +86,17 @@ EXPLAIN SELECT count(*) FROM t JOIN u USING (id) WHERE contains(v, s);
 physical_plan	<REGEX>:.*EMPTY_RESULT.*
 
 query II
-EXPLAIN SELECT count(*) FROM t JOIN u USING (id) WHERE regexp_matches(s, v);
+EXPLAIN SELECT count(*) FROM t JOIN u USING (id) WHERE s LIKE v ESCAPE '!';
 ----
 physical_plan	<REGEX>:.*EMPTY_RESULT.*
 
 query II
-EXPLAIN SELECT count(*) FROM t JOIN u USING (id) WHERE regexp_matches(v, s);
+EXPLAIN SELECT count(*) FROM t JOIN u USING (id) WHERE v NOT ILIKE s ESCAPE '!';
 ----
 physical_plan	<REGEX>:.*EMPTY_RESULT.*
 
 query I
-SELECT count(*) FROM t JOIN u USING (id) WHERE regexp_matches(s, v) OR regexp_matches(v, s);
+SELECT count(*) FROM t JOIN u USING (id) WHERE s LIKE v ESCAPE '!' OR v NOT ILIKE s ESCAPE '!';
 ----
 0
 
@@ -592,12 +592,12 @@ SELECT count(*) FROM sbad WHERE s LIKE CAST(CAST(v AS INTEGER) AS VARCHAR);
 <REGEX>:Conversion Error.*
 
 query II
-EXPLAIN SELECT count(*) FROM sbad WHERE regexp_matches(CAST(CAST(v AS INTEGER) AS VARCHAR), s);
+EXPLAIN SELECT count(*) FROM sbad WHERE CAST(CAST(v AS INTEGER) AS VARCHAR) LIKE s ESCAPE '!';
 ----
 physical_plan	<REGEX>:.*CAST\(v AS INTEGER\).*SEQ_SCAN.*
 
 statement error
-SELECT count(*) FROM sbad WHERE regexp_matches(CAST(CAST(v AS INTEGER) AS VARCHAR), s);
+SELECT count(*) FROM sbad WHERE CAST(CAST(v AS INTEGER) AS VARCHAR) LIKE s ESCAPE '!';
 ----
 <REGEX>:Conversion Error.*
 
