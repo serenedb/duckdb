@@ -116,3 +116,22 @@ TEST_CASE("Test that the cost of nested casts does not overflow the stack", "[ap
 		REQUIRE(CHECK_COLUMN(result, 0, {1}));
 	}
 }
+
+TEST_CASE("Test that copying a table macro of nested common table expressions does not overflow the stack", "[api]") {
+	constexpr idx_t STACK_SIZE = 1024 * 1024;
+
+	DuckDB db(nullptr);
+	Connection con(db);
+	for (idx_t levels = 256;; levels += 256) {
+		auto body = StringUtil::Repeat("WITH t AS (", levels) + "SELECT 1 AS x" +
+		            StringUtil::Repeat(") SELECT * FROM t", levels);
+		auto created = QueryOnStack(con, "CREATE OR REPLACE MACRO deep_ctes() AS TABLE " + body, STACK_SIZE);
+		if (ExceedsStackDepth(*created)) {
+			break;
+		}
+		auto result = QueryOnStack(con, "SELECT * FROM deep_ctes()", STACK_SIZE);
+		if (!ExceedsStackDepth(*result)) {
+			REQUIRE(CHECK_COLUMN(result, 0, {1}));
+		}
+	}
+}

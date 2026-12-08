@@ -1,6 +1,7 @@
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/expression_util.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 
 namespace duckdb {
@@ -159,6 +160,7 @@ bool SelectNode::Equals(const QueryNode *other_p) const {
 }
 
 unique_ptr<QueryNode> SelectNode::Copy() const {
+	StackDepth::Check();
 	auto result = make_uniq<SelectNode>();
 	for (auto &child : select_list) {
 		result->select_list.push_back(child->Copy());

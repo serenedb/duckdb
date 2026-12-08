@@ -1,6 +1,7 @@
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 
 namespace duckdb {
@@ -18,6 +19,7 @@ CommonTableExpressionInfo::CommonTableExpressionInfo(unique_ptr<SelectStatement>
 }
 
 unique_ptr<CommonTableExpressionInfo> CommonTableExpressionInfo::Copy() const {
+	StackDepth::Check();
 	auto result = make_uniq<CommonTableExpressionInfo>();
 	result->aliases = aliases;
 	if (query_node) {
