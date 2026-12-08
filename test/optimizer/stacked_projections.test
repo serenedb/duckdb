@@ -65,6 +65,39 @@ SELECT a + 1 AS b FROM (SELECT v * 2 AS a FROM sp) WHERE a > 10 ORDER BY b LIMIT
 15
 17
 
+# a TRY captures the errors of its own expression, not those of the projection below it
+query II
+EXPLAIN (FORMAT JSON) SELECT TRY(a + 1) AS b FROM (SELECT ('x' || v)::INTEGER AS a, w FROM sp) WHERE w = 1
+----
+physical_plan	<REGEX>:.*"name": "PROJECTION",\s+"children": \[\s+\{\s+"name": "PROJECTION".*
+
+statement error
+SELECT TRY(a + 1) AS b FROM (SELECT ('x' || v)::INTEGER AS a, w FROM sp) WHERE w = 1
+----
+Conversion Error
+
+statement error
+SELECT TRY(invoke(lambda x: x + 1, a)) AS b FROM (SELECT ('x' || v)::INTEGER AS a, w FROM sp) WHERE w = 1
+----
+Conversion Error
+
+statement error
+SELECT invoke(lambda x: TRY(x + 1), a) AS b FROM (SELECT ('x' || v)::INTEGER AS a, w FROM sp) WHERE w = 1
+----
+Conversion Error
+
+# a TRY over a projection that can't fail still takes it in
+query II
+EXPLAIN (FORMAT JSON) SELECT TRY(a || 'x') AS b FROM (SELECT v::VARCHAR AS a, w FROM sp) WHERE w = 1
+----
+physical_plan	<!REGEX>:.*"name": "PROJECTION",\s+"children": \[\s+\{\s+"name": "PROJECTION".*
+
+query I
+SELECT TRY(a || 'x') AS b FROM (SELECT v::VARCHAR AS a, w FROM sp) WHERE w = 1 ORDER BY b LIMIT 2
+----
+100x
+103x
+
 statement ok
 SET disabled_optimizers TO ''
 

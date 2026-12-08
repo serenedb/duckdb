@@ -69,7 +69,9 @@ bool LogicalProjection::TryInline(optional_ptr<LogicalOperator> op, std::span<un
 		return false;
 	}
 	absl::InlinedVector<idx_t, 16> uses(inputs.size(), 0);
+	bool captures_errors = false;
 	for (auto &expr : projection->expressions) {
+		captures_errors = captures_errors || ExpressionIterator::CapturesErrors(*expr);
 		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(*expr, [&](const BoundColumnRefExpression &ref) {
 			const optional_idx input = input_of(ref);
 			if (input.IsValid()) {
@@ -79,7 +81,8 @@ bool LogicalProjection::TryInline(optional_ptr<LogicalOperator> op, std::span<un
 		});
 	}
 	for (idx_t i = 0; i < inputs.size(); i++) {
-		if (inputs[i] && IsComputed(*inputs[i]) && (uses[i] > 1 || inputs[i]->IsVolatile())) {
+		if (inputs[i] && IsComputed(*inputs[i]) &&
+		    (uses[i] > 1 || inputs[i]->IsVolatile() || (captures_errors && inputs[i]->CanThrow()))) {
 			return false;
 		}
 	}

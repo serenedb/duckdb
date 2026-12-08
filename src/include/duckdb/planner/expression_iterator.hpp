@@ -105,6 +105,8 @@ public:
 		return AnyExpressionClass(expr, T::TYPE, [&](const Expression &child) { return predicate(child.Cast<T>()); });
 	}
 
+	static bool CapturesErrors(const Expression &expr, bool lazy_arguments = false);
+
 private:
 	template <class F>
 	static void Invoke(F &callback, unique_ptr<Expression> &child) {
