@@ -214,7 +214,8 @@ vector<AutoCompleteSuggestion> GenerateAutoCompleteSuggestions(AutoCompleteCatal
 		ArenaAllocator process_allocator(Allocator::DefaultAllocator());
 		// memoize match results so backtracking over unbalanced input stays polynomial
 		ArenaAllocator packrat_allocator(Allocator::DefaultAllocator());
-		ParserPackratCache packrat_cache(packrat_allocator, token_iterator.Position(), token_iterator.Size());
+		ParserPackratCache packrat_cache(packrat_allocator, token_iterator.Position(),
+		                                 compiled_grammar.PackratSlotCount());
 		MatchContext match_context(suggestions, parse_allocator, process_allocator, max_token_index,
 		                           MatchMode::RECOGNIZE_ONLY, IdentifierCaseMode::PRESERVE_CASE, &packrat_cache);
 		MatchState state(token_iterator, match_context);

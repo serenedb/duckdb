@@ -113,7 +113,7 @@ bool Recognize(vector<MatcherToken> &statement_tokens, const CompiledGrammar &gr
 	ParseResultAllocator parse_result_allocator;
 	ArenaAllocator process_allocator(Allocator::DefaultAllocator());
 	ArenaAllocator packrat_allocator(Allocator::DefaultAllocator());
-	ParserPackratCache packrat_cache(packrat_allocator);
+	ParserPackratCache packrat_cache(packrat_allocator, 0, grammar.PackratSlotCount());
 	furthest = 0;
 	MatchContext match_context(suggestions ? *suggestions : unused_suggestions, parse_result_allocator,
 	                           process_allocator, furthest, MatchMode::BUILD_PARSE_RESULT, options.identifier_case_mode,

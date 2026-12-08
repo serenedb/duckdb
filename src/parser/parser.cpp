@@ -492,7 +492,7 @@ QueryCompleteness Parser::GetQueryCompleteness(std::string_view query_p) {
 		ParseResultAllocator parse_result_allocator;
 		ArenaAllocator process_allocator(Allocator::DefaultAllocator());
 		ArenaAllocator packrat_allocator(Allocator::DefaultAllocator());
-		ParserPackratCache packrat_cache(packrat_allocator, token_iterator.Position(), token_iterator.Size());
+		ParserPackratCache packrat_cache(packrat_allocator, token_iterator.Position(), grammar.PackratSlotCount());
 		idx_t max_token_index = token_iterator.Position();
 		MatchContext match_context(suggestions, parse_result_allocator, process_allocator, max_token_index,
 		                           MatchMode::BUILD_PARSE_RESULT, options.identifier_case_mode, &packrat_cache);
