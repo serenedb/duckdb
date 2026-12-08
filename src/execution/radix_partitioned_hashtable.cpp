@@ -512,8 +512,8 @@ public:
 	idx_t generation_count = 0;
 
 	unique_ptr<GroupedAggregateHashTable> admitted;
-	AggregateHTLookupState lookup_state;
-	AggregateHTLookupState full_lookup_state;
+	unique_ptr<AggregateHTLookupState> lookup_state;
+	unique_ptr<AggregateHTLookupState> full_lookup_state;
 	SelectionVector admitted_sel {STANDARD_VECTOR_SIZE};
 	DataChunk admitted_groups;
 	DataChunk admitted_payload;
@@ -549,8 +549,8 @@ void RadixHTLocalSinkState::ResetForReuse(const RadixPartitionedHashTable &radix
 	generations.clear();
 	generation_count = 0;
 	admitted.reset();
-	lookup_state.initialized = false;
-	full_lookup_state.initialized = false;
+	lookup_state.reset();
+	full_lookup_state.reset();
 	bound.reset();
 	if (!ht) {
 		adapted = false;
@@ -659,8 +659,12 @@ void CopyGroups(GroupedAggregateHashTable &source, GroupedAggregateHashTable &ta
 
 idx_t AdmitGroups(ClientContext &context, const RadixPartitionedHashTable &radix_ht, RadixHTGlobalSinkState &gstate,
                   RadixHTLocalSinkState &lstate, DataChunk &groups) {
+	if (!lstate.lookup_state) {
+		lstate.lookup_state = make_uniq<AggregateHTLookupState>();
+		lstate.full_lookup_state = make_uniq<AggregateHTLookupState>();
+	}
 	if (const auto full = gstate.full_admitted.load(std::memory_order_acquire)) {
-		return full->LookupGroups(groups, lstate.full_lookup_state, lstate.admitted_sel);
+		return full->LookupGroups(groups, *lstate.full_lookup_state, lstate.admitted_sel);
 	}
 	auto &allocator = BufferAllocator::Get(context);
 	if (!lstate.admitted) {
@@ -668,7 +672,7 @@ idx_t AdmitGroups(ClientContext &context, const RadixPartitionedHashTable &radix
 		    make_uniq<GroupedAggregateHashTable>(context, allocator, radix_ht.group_types, radix_ht.group_validity);
 	}
 	auto &local = *lstate.admitted;
-	const auto found = local.LookupGroups(groups, lstate.lookup_state, lstate.admitted_sel);
+	const auto found = local.LookupGroups(groups, *lstate.lookup_state, lstate.admitted_sel);
 	if (found == groups.size()) {
 		return found;
 	}
@@ -709,11 +713,11 @@ idx_t AdmitGroups(ClientContext &context, const RadixPartitionedHashTable &radix
 		}
 		if (global.Count() >= limit) {
 			gstate.full_admitted.store(&global, std::memory_order_release);
-			return global.LookupGroups(groups, lstate.full_lookup_state, lstate.admitted_sel);
+			return global.LookupGroups(groups, *lstate.full_lookup_state, lstate.admitted_sel);
 		}
 		CopyGroups(global, local, radix_ht.group_types);
 	}
-	return local.LookupGroups(groups, lstate.lookup_state, lstate.admitted_sel);
+	return local.LookupGroups(groups, *lstate.lookup_state, lstate.admitted_sel);
 }
 
 void FreezeGroupBound(ClientContext &context, const RadixPartitionedHashTable &radix_ht,

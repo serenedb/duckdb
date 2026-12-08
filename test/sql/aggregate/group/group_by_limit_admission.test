@@ -277,6 +277,21 @@ SELECT count(*), bool_and(c = 1) FROM (SELECT range AS v, count(*) AS c FROM ran
 ----
 10	true
 
+query II
+EXPLAIN SELECT (range % 30000) * 1000003 AS v, count(*) AS c FROM range(60000) GROUP BY v LIMIT 20000
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*Group Limit: 20000.*
+
+query II
+EXPLAIN SELECT (range % 30000) * 1000003 AS v, count(*) AS c FROM range(60000) GROUP BY v LIMIT 20000
+----
+physical_plan	<!REGEX>:.*Dynamic Filter.*
+
+query II
+SELECT count(*), bool_and(c = 2) FROM (SELECT (range % 30000) * 1000003 AS v, count(*) AS c FROM range(60000) GROUP BY v LIMIT 20000) r
+----
+20000	true
+
 statement ok
 BEGIN
 
@@ -303,6 +318,25 @@ WITH RECURSIVE q(i, x) AS (SELECT 0, range FROM range(10000) UNION ALL SELECT i 
 1	100	100000	100099
 2	100	200000	200099
 3	100	300000	300099
+
+statement ok
+SET threads = 4
+
+query II
+EXPLAIN WITH RECURSIVE q(i, m, c) AS (SELECT 0, MAP {1: CASE WHEN range % 2 = 0 THEN INTERVAL 30 DAY ELSE INTERVAL 1 MONTH END}, 1::BIGINT FROM range(4096) UNION ALL SELECT i + 1, m, c FROM (SELECT i, m, sum(c)::BIGINT AS c FROM q GROUP BY i, m LIMIT 1) t WHERE i < 3) SELECT i, count(*), max(c) FROM q GROUP BY i ORDER BY i
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*Group Limit: 1.*
+
+query III
+WITH RECURSIVE q(i, m, c) AS (SELECT 0, MAP {1: CASE WHEN range % 2 = 0 THEN INTERVAL 30 DAY ELSE INTERVAL 1 MONTH END}, 1::BIGINT FROM range(4096) UNION ALL SELECT i + 1, m, c FROM (SELECT i, m, sum(c)::BIGINT AS c FROM q GROUP BY i, m LIMIT 1) t WHERE i < 3) SELECT i, count(*), max(c) FROM q GROUP BY i ORDER BY i
+----
+0	4096	1
+1	1	4096
+2	1	4096
+3	1	4096
+
+statement ok
+SET threads = 1
 
 query IIII
 WITH RECURSIVE q(i, x) AS (SELECT 0, range FROM range(10000) UNION ALL SELECT i + 1, x + 100000 * c FROM (SELECT i, x, count(*) AS c FROM q GROUP BY i, x ORDER BY x DESC LIMIT 100) t WHERE i < 3) SELECT i, count(*), min(x), max(x) FROM q GROUP BY i ORDER BY i
