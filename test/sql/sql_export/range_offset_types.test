@@ -1039,12 +1039,12 @@ sql	<REGEX>:.*RANGE BETWEEN CAST\(0 AS BIGINT\) PRECEDING AND CAST\(1 AS BIGINT\
 query TT
 EXPLAIN (SQL) SELECT count(*) OVER (ORDER BY 5::DOUBLE RANGE BETWEEN 0 PRECEDING AND CURRENT ROW) FROM range_edge
 ----
-sql	<REGEX>:.*RANGE BETWEEN CAST\(0\.0 AS DOUBLE\) PRECEDING AND CURRENT ROW.*
+sql	<REGEX>:.*RANGE BETWEEN CAST\(0 AS DOUBLE\) PRECEDING AND CURRENT ROW.*
 
 query TT
 EXPLAIN (SQL) SELECT count(*) OVER (ORDER BY 1e300::DOUBLE RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM range_edge
 ----
-sql	<REGEX>:.*RANGE BETWEEN CAST\(0\.0 AS DOUBLE\) PRECEDING AND CURRENT ROW.*
+sql	<REGEX>:.*RANGE BETWEEN CAST\(0 AS DOUBLE\) PRECEDING AND CURRENT ROW.*
 
 # an endpoint that is neither the recorded call nor the ordering key is refused: a constant key with a non-zero offset
 # folded into it, and a zero offset that is not numeric

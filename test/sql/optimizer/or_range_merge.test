@@ -455,7 +455,7 @@ SELECT count(*) FROM dbl WHERE v BETWEEN 1 AND 20 OR v BETWEEN 21 AND 40;
 query II
 EXPLAIN SELECT count(*) FROM dbl WHERE v BETWEEN 1 AND 20 OR v BETWEEN 20 AND 40;
 ----
-logical_opt	<REGEX>:.*v >= 1.0.*v <= 40.0.*
+logical_opt	<REGEX>:.*\(v >= 1\) AND \(v <= 40\).*
 
 query I nosort double_overlap
 SELECT count(*) FROM dbl WHERE v BETWEEN 1 AND 20 OR v BETWEEN 20 AND 40;

@@ -211,12 +211,12 @@ CREATE TABLE doubles_b AS SELECT range::DOUBLE AS x FROM range(50);
 query II
 EXPLAIN SELECT * FROM (SELECT x FROM doubles_a EXCEPT SELECT x FROM doubles_b) WHERE x = 7;
 ----
-physical_plan	<REGEX>:.*Filters: x = 7.0.*Filters: x = 7.0.*
+physical_plan	<REGEX>:.*Filters: x = 7 .*Filters: x = 7 .*
 
 query II
 EXPLAIN SELECT * FROM (SELECT x FROM doubles_a EXCEPT SELECT x FROM doubles_b) WHERE 1 / x = 7;
 ----
-physical_plan	<!REGEX>:.*1.0 / x.*1.0 / x.*
+physical_plan	<!REGEX>:.*\(1 / x\).*\(1 / x\).*
 
 # a comparison by the collation key the operation compares with returns the correct rows
 statement ok

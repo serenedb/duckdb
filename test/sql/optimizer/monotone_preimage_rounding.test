@@ -9,23 +9,23 @@ CREATE TABLE r AS SELECT (range - 250000) / 1000 AS d, ((range - 250000) / 1000)
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM r WHERE floor(d) = 5;
 ----
-analyzed_plan	<REGEX>:.*Filters: \(d >= 5\.0\) AND \(d < 6\.0\).*
+analyzed_plan	<REGEX>:.*Filters: \(d >= 5\) AND \(d < 6\).*
 
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM r WHERE ceil(d) = 5;
 ----
-analyzed_plan	<REGEX>:.*Filters: \(d > 4\.0\) AND \(d <= 5\.0\).*
+analyzed_plan	<REGEX>:.*Filters: \(d > 4\) AND \(d <= 5\).*
 
 # trunc rounds toward zero
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM r WHERE trunc(d) = -3;
 ----
-analyzed_plan	<REGEX>:.*Filters: \(d > -4\.0\) AND \(d <= -3\.0\).*
+analyzed_plan	<REGEX>:.*Filters: \(d > -4\) AND \(d <= -3\).*
 
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM r WHERE floor(f) = 5;
 ----
-analyzed_plan	<REGEX>:.*Filters: \(f >= 5\.0\) AND \(f < 6\.0\).*
+analyzed_plan	<REGEX>:.*Filters: \(f >= 5\) AND \(f < 6\).*
 
 # DECIMAL columns are bisected over their unscaled integers
 query II
@@ -37,7 +37,7 @@ analyzed_plan	<REGEX>:.*Filters: \(dec >= 4\.01\) AND \(dec <= 5\.00\).*
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM r WHERE round(d) = 5;
 ----
-analyzed_plan	<REGEX>:.*Filters: round\(d\) = 5\.0.*
+analyzed_plan	<REGEX>:.*Filters: round\(d\) = 5.*
 
 # correctness on NaN, the infinities, signed zero, NULL and the edges of the exact integers (2^24 for FLOAT, 2^53 for
 # DOUBLE, 10^18 - 1 unscaled for DECIMAL(18,3)). The reference wraps the rounding in a volatile CASE that always takes

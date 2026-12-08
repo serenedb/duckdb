@@ -831,25 +831,25 @@ SELECT id, count(*) FROM cz, UNNEST([s, upper(s)]) AS u(v) WHERE v = 'A' GROUP B
 query ITT
 SELECT id, v, signbit(v.x) FROM z, UNNEST([{'x': a}, {'x': f::DOUBLE}]) AS u(v) WHERE id < 4 ORDER BY id, 3, v.x
 ----
-1	{'x': 0.0}	false
-1	{'x': 1.0}	false
+1	{'x': 0}	false
+1	{'x': 1}	false
 2	{'x': nan}	false
-2	{'x': -0.0}	true
-3	{'x': 2.0}	false
-3	{'x': -0.0}	true
+2	{'x': -0}	true
+3	{'x': 2}	false
+3	{'x': -0}	true
 
 query ITR
 SELECT id, v, w FROM z, UNNEST([[a], [f::DOUBLE, a]]) AS u(v), UNNEST(v) AS x(w) WHERE id < 4 ORDER BY id, len(v), signbit(w), w
 ----
-1	[0.0]	0.0
-1	[1.0, 0.0]	0.0
-1	[1.0, 0.0]	1.0
+1	[0]	0.0
+1	[1, 0]	0.0
+1	[1, 0]	1.0
 2	[nan]	nan
-2	[-0.0, nan]	nan
-2	[-0.0, nan]	-0.0
-3	[-0.0]	-0.0
-3	[2.0, -0.0]	2.0
-3	[2.0, -0.0]	-0.0
+2	[-0, nan]	nan
+2	[-0, nan]	-0.0
+3	[-0]	-0.0
+3	[2, -0]	2.0
+3	[2, -0]	-0.0
 
 # 38: a filter on the left columns guards the list expression: the rows it removes are not unnested
 statement ok
