@@ -1438,19 +1438,31 @@ private:
 		vector<reference<LogicalOperator>> expression_sources;
 		const auto expanded_bindings = GetExpandedColumnBindings(op, scans, expression_sources);
 		const auto canonical_bindings = GetCanonicalBindings(expanded_bindings);
+		unordered_map<TableIndex, TableIndex> inputs;
+		unordered_set<TableIndex> repeated_inputs;
+		for (idx_t i = 0; i < expanded_bindings.size(); i++) {
+			const auto table_index = expanded_bindings[i].table_index;
+			auto input = inputs.emplace(canonical_bindings[i].table_index, table_index);
+			if (!input.second && input.first->second != table_index) {
+				repeated_inputs.insert(canonical_bindings[i].table_index);
+			}
+		}
+		const auto is_repeated = [&](TableIndex table_index) {
+			return repeated_inputs.find(table_index) != repeated_inputs.end();
+		};
 		SubplanBindings result;
 		for (idx_t i = 0; i < expanded_bindings.size(); i++) {
-			result.bindings.emplace(canonical_bindings[i], expanded_bindings[i]);
+			if (!is_repeated(canonical_bindings[i].table_index)) {
+				result.bindings.emplace(canonical_bindings[i], expanded_bindings[i]);
+			}
 		}
 		for (auto &scan : scans) {
 			if (!CanExpandScan(scan)) {
 				continue;
 			}
 			const auto table_index = to_canonical_table_index.at(scan.get().table_index);
-			auto entry = result.scans.emplace(table_index, scan.get());
-			if (!entry.second) {
-				// Multiple occurrences of the same scan do not identify an unambiguous column source.
-				entry.first->second = nullptr;
+			if (!is_repeated(table_index)) {
+				result.scans.emplace(table_index, scan.get());
 			}
 		}
 		for (auto &op : expression_sources) {
@@ -1459,7 +1471,7 @@ private:
 				continue; // Generated CTE reader projections expose only their existing bindings.
 			}
 			auto expressions = canonical_expressions.find(table_index->second);
-			if (expressions == canonical_expressions.end()) {
+			if (expressions == canonical_expressions.end() || is_repeated(table_index->second)) {
 				continue;
 			}
 			auto source = make_uniq<SubplanBindings::ExpressionSource>(op, expressions->second,
