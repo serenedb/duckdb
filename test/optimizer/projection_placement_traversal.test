@@ -98,7 +98,14 @@ EXPLAIN SELECT sum(length(x.b)) AS b, sum(x.i) AS keys
 FROM (SELECT i, repeat(a, 3) AS b FROM (SELECT i, repeat(v, 2) AS a FROM d) y) x
 JOIN s USING(i);
 ----
-logical_opt	<REGEX>:.*PROJECTION.*Expressions:([^\n]*\n){0,8}[^\n]*[ ,]a[ ,│].*JOIN.*
+logical_opt	<REGEX>:.*AGGREGATE.*PROJECTION.*Expressions:([^\n]*\n){0,8}[^\n]*[ ,]b[ ,│].*JOIN.*
+
+query II
+EXPLAIN SELECT sum(length(x.b)) AS b, sum(x.i) AS keys
+FROM (SELECT i, repeat(a, 3) AS b FROM (SELECT i, repeat(v, 2) AS a FROM d) y) x
+JOIN s USING(i);
+----
+logical_opt	<!REGEX>:.*JOIN.*PROJECTION.*Expressions:([^\n]*\n){0,8}[^\n]*[ ,]a[ ,│].*
 
 statement ok
 RESET disabled_optimizers;

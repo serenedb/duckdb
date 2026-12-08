@@ -1,7 +1,10 @@
+#include <absl/algorithm/container.h>
+
 #include "duckdb/execution/operator/join/physical_lookup_join.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 
@@ -35,9 +38,25 @@ static bool TryProjectColumns(PhysicalOperator &plan, const vector<idx_t> &colum
 	}
 }
 
+static PhysicalOperator &SkipColumnSelection(PhysicalOperator &child, vector<unique_ptr<Expression>> &expressions) {
+	if (child.type != PhysicalOperatorType::PROJECTION) {
+		return child;
+	}
+	auto &select_list = child.Cast<PhysicalProjection>().select_list;
+	const bool selects_columns = absl::c_all_of(select_list, [](const unique_ptr<Expression> &expr) {
+		return expr->GetExpressionType() == ExpressionType::BOUND_REF;
+	});
+	if (!selects_columns ||
+	    !ExpressionIterator::TryInline<BoundReferenceExpression>(
+	        expressions, select_list, [](const BoundReferenceExpression &ref) { return optional_idx(ref.Index()); })) {
+		return child;
+	}
+	return child.children[0].get();
+}
+
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalProjection &op) {
 	D_ASSERT(op.children.size() == 1);
-	auto &plan = CreatePlanRecursive(*op.children[0]);
+	auto &plan = SkipColumnSelection(CreatePlanRecursive(*op.children[0]), op.expressions);
 
 #ifdef DEBUG
 	for (auto &expr : op.expressions) {

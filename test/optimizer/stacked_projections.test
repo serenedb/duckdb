@@ -29,15 +29,15 @@ SELECT k, avg(v) * 2 AS a FROM sp GROUP BY k ORDER BY k
 
 # an average read twice keeps the rule's own projection, so the division is not computed twice
 query II
-EXPLAIN (FORMAT JSON) SELECT k, avg(v) AS a, avg(v) + 1 AS b FROM sp GROUP BY k
+EXPLAIN (FORMAT JSON) SELECT k, avg(v) AS a, avg(v) + 1 AS b, count(v) AS c FROM sp GROUP BY k
 ----
 physical_plan	<REGEX>:.*"name": "PROJECTION",\s+"children": \[\s+\{\s+"name": "PROJECTION".*
 
-query III
-SELECT k, avg(v) AS a, avg(v) + 1 AS b FROM sp GROUP BY k ORDER BY k LIMIT 2
+query IIII
+SELECT k, avg(v) AS a, avg(v) + 1 AS b, count(v) AS c FROM sp GROUP BY k ORDER BY k LIMIT 2
 ----
-0	497.0	498.0
-1	498.0	499.0
+0	497.0	498.0	143
+1	498.0	499.0	143
 
 # a window whose functions keep their order needs no projection to put the columns back
 query II

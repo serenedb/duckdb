@@ -39,7 +39,7 @@ EXPLAIN SELECT g, sum(CASE WHEN c THEN v END), count(CASE WHEN c THEN v END) FRO
 physical_plan	<REGEX>:(?s).*FILTER \(WHERE.*FILTER \(WHERE.*
 
 query II
-EXPLAIN SELECT g, sum(CASE WHEN c THEN v END), count(CASE WHEN c THEN v END) FROM t GROUP BY g
+EXPLAIN SELECT g, sum(CASE WHEN c THEN v END) AS s, count(CASE WHEN c THEN v END) AS n FROM t GROUP BY g
 ----
 physical_plan	<!REGEX>:(?s).*WHEN \(c\) THEN.*
 

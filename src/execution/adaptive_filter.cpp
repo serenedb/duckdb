@@ -22,7 +22,7 @@ AdaptiveFilter::AdaptiveFilter(const Expression &expr, FilterReorder reorder_p)
 	for (idx_t idx = 0; idx < conj_expr.GetChildren().size(); idx++) {
 		permutation.push_back(idx);
 		can_throw.push_back(conj_expr.GetChildren()[idx]->CanThrow());
-		if (ExpressionBarrier::Contains(*conj_expr.GetChildren()[idx])) {
+		if (ExpressionBarrier::Contains(*conj_expr.GetChildren()[idx]) || conj_expr.GetChildren()[idx]->IsVolatile()) {
 			disable_permutations = true;
 		}
 		if (idx != conj_expr.GetChildren().size() - 1) {

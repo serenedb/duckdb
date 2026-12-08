@@ -92,6 +92,7 @@ public:
 	                                                 ExpressionType comparison);
 	//! Update filter statistics from a TableFilter
 	static void UpdateFilterStatistics(BaseStatistics &input, const TableFilter &filter);
+	static void AdjustGroupStatistics(const LogicalAggregate &aggr, idx_t group_idx, BaseStatistics &stats);
 
 private:
 	//! Update filter statistics from a filter with a constant

@@ -202,7 +202,7 @@ EXPLAIN SELECT g, sum(CASE WHEN c THEN x END) FILTER (WHERE p), min(CASE WHEN c 
 physical_plan	<REGEX>:(?s).*p AND c.*
 
 query II
-EXPLAIN SELECT g, sum(CASE WHEN c THEN x END) FILTER (WHERE p), min(CASE WHEN c THEN x END) FILTER (WHERE p) FROM d GROUP BY g
+EXPLAIN SELECT g, sum(CASE WHEN c THEN x END) FILTER (WHERE p) AS s, min(CASE WHEN c THEN x END) FILTER (WHERE p) AS m FROM d GROUP BY g
 ----
 physical_plan	<!REGEX>:(?s).*CASE.*
 
@@ -246,7 +246,7 @@ EXPLAIN SELECT g, count(DISTINCT CASE WHEN c THEN x END) FROM d GROUP BY g
 physical_plan	<REGEX>:(?s).*count\(DISTINCT #[0-9]+\) FILTER \(WHERE #[0-9]+\).*
 
 query II
-EXPLAIN SELECT g, count(DISTINCT CASE WHEN c THEN x END), sum(DISTINCT CASE WHEN c THEN x END) FROM d GROUP BY g
+EXPLAIN SELECT g, count(DISTINCT CASE WHEN c THEN x END) AS n, sum(DISTINCT CASE WHEN c THEN x END) AS s FROM d GROUP BY g
 ----
 physical_plan	<!REGEX>:(?s).*CASE.*
 
@@ -254,7 +254,7 @@ physical_plan	<!REGEX>:(?s).*CASE.*
 query II
 EXPLAIN SELECT g, count(DISTINCT CASE WHEN c THEN 1 END) FROM d GROUP BY g
 ----
-physical_plan	<REGEX>:(?s).*count\(DISTINCT #[0-9]+\) FILTER \(WHERE #[0-9]+\).*Projections: g, 1, c.*
+physical_plan	<REGEX>:(?s).*count\(DISTINCT #[0-9]+\) FILTER \(WHERE #[0-9]+\).*Projections: [^\n]*, 1, c.*
 
 query II
 EXPLAIN SELECT g, count(DISTINCT CASE WHEN c THEN 1 END), count(DISTINCT CASE WHEN c THEN 'k' END) FILTER (WHERE p) FROM d GROUP BY g

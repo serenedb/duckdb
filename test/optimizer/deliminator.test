@@ -81,6 +81,18 @@ CREATE TABLE storm_votes(id INTEGER, post_id INTEGER);
 statement ok
 CREATE TABLE storm_badges(user_id INTEGER, class INTEGER);
 
+statement ok
+INSERT INTO storm_posts VALUES (1, 10, 1, 'a', DATE '2024-01-01', 5), (2, 20, 2, 'b', DATE '2024-01-02', 3);
+
+statement ok
+INSERT INTO storm_comments VALUES (1, 1);
+
+statement ok
+INSERT INTO storm_votes VALUES (1, 1);
+
+statement ok
+INSERT INTO storm_badges VALUES (10, 1);
+
 query II
 EXPLAIN WITH ranked_posts AS (
 	SELECT p.id AS post_id, p.title, p.creation_date, p.score,

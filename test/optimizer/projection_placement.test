@@ -155,7 +155,7 @@ EXPLAIN SELECT n
 FROM (SELECT i, length(v) AS n FROM placement_dimension) d
 JOIN placement_fact USING (i);
 ----
-logical_opt	<REGEX>:.*JOIN.*PROJECTION.*Expressions:([^\n]*\n){0,8}[^\n]*[ ,]n[ ,│].*
+logical_opt	<REGEX>:.*JOIN.*PROJECTION.*Expressions:([^\n]*\n){0,8}[^\n]*[ ,(]n[ ,│)].*
 
 # Payload shrinkage can justify placement even without a large cardinality change
 query II

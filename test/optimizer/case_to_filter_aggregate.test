@@ -328,7 +328,7 @@ EXPLAIN SELECT g, sum(CASE WHEN c THEN v ELSE 0 END), count(CASE WHEN c THEN v E
 physical_plan	<REGEX>:(?s).*FILTER.*
 
 query II
-EXPLAIN SELECT g, sum(CASE WHEN c THEN v ELSE 0 END), count(CASE WHEN c THEN v END) FROM t GROUP BY g
+EXPLAIN SELECT g, sum(CASE WHEN c THEN v ELSE 0 END) AS s, count(CASE WHEN c THEN v END) AS n FROM t GROUP BY g
 ----
 physical_plan	<!REGEX>:(?s).*CASE.*
 
@@ -381,7 +381,7 @@ physical_plan	<!REGEX>:(?s).*(FILTER|sum.*sum).*
 
 # the same holds for a user-written FILTER
 query II
-EXPLAIN SELECT g, sum(v) FILTER (WHERE i >= 0) FROM t GROUP BY g
+EXPLAIN SELECT g, sum(v) FILTER (WHERE i >= 0) AS s FROM t GROUP BY g
 ----
 physical_plan	<!REGEX>:(?s).*FILTER.*
 
@@ -395,7 +395,7 @@ EXPLAIN SELECT sum(v) FILTER (WHERE pred >= 0) FROM w
 physical_plan	<!REGEX>:(?s).*pred.*
 
 query II
-EXPLAIN SELECT sum(CASE WHEN pred >= 0 THEN v ELSE 0 END), min(CASE WHEN pred >= 0 THEN v END) FROM w
+EXPLAIN SELECT sum(CASE WHEN pred >= 0 THEN v ELSE 0 END) AS s, min(CASE WHEN pred >= 0 THEN v END) AS m FROM w
 ----
 physical_plan	<!REGEX>:(?s).*pred.*
 
@@ -441,7 +441,7 @@ physical_plan	<REGEX>:(?s).*FILTER.*
 # 23. decimal arithmetic that cannot overflow (DECIMAL(7,2) * INTEGER = DECIMAL(17,2), DECIMAL(7,2) + DECIMAL(15,2) =
 # DECIMAL(16,2)) is rewritten, grouped and ungrouped
 query II
-EXPLAIN SELECT g, sum(CASE WHEN c THEN p * v ELSE 0 END), sum(CASE WHEN c THEN p * v END), count(CASE WHEN c THEN p + d END) FROM t GROUP BY g
+EXPLAIN SELECT g, sum(CASE WHEN c THEN p * v ELSE 0 END) AS s1, sum(CASE WHEN c THEN p * v END) AS s2, count(CASE WHEN c THEN p + d END) AS n FROM t GROUP BY g
 ----
 physical_plan	<!REGEX>:(?s).*CASE.*
 
@@ -470,7 +470,7 @@ EXPLAIN SELECT g, sum(CASE WHEN c THEN d::DECIMAL(20,2) * d::DECIMAL(20,2) END),
 physical_plan	<REGEX>:(?s).*FILTER \(WHERE.*FILTER \(WHERE.*
 
 query II
-EXPLAIN SELECT g, sum(CASE WHEN c THEN d::DECIMAL(20,2) * d::DECIMAL(20,2) END), count(CASE WHEN c THEN d::DECIMAL(20,2) * d::DECIMAL(20,2) END) FROM t GROUP BY g
+EXPLAIN SELECT g, sum(CASE WHEN c THEN d::DECIMAL(20,2) * d::DECIMAL(20,2) END) AS s, count(CASE WHEN c THEN d::DECIMAL(20,2) * d::DECIMAL(20,2) END) AS n FROM t GROUP BY g
 ----
 physical_plan	<!REGEX>:(?s).*CASE.*
 
