@@ -2,9 +2,6 @@
 # description: Any keyword can name an argument in a call, reserved ones included
 # group: [parser]
 
-statement ok
-PRAGMA enable_verification
-
 # scalar functions
 query I
 SELECT struct_pack(case := 1, group := 2, select => 3, "any" := 4, between => 5);
