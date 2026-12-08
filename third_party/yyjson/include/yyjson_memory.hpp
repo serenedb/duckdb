@@ -22,15 +22,15 @@ class JSONAllocator;
 
 class JSONStringVectorBuffer : public AuxiliaryDataHolder {
 public:
-	explicit JSONStringVectorBuffer(shared_ptr<JSONAllocator> allocator_p) : allocator(std::move(allocator_p)) {
+	explicit JSONStringVectorBuffer(buffer_ptr<JSONAllocator> allocator_p) : allocator(std::move(allocator_p)) {
 	}
 
 private:
-	shared_ptr<JSONAllocator> allocator;
+	buffer_ptr<JSONAllocator> allocator;
 };
 
 //! JSON allocator is a custom allocator for yyjson that prevents many tiny allocations
-class JSONAllocator : public enable_shared_from_this<JSONAllocator> {
+class JSONAllocator : public enable_buffer_from_this<JSONAllocator> {
 public:
 	explicit JSONAllocator(Allocator &allocator)
 	    : arena_allocator(allocator), yyjson_allocator({Allocate, Reallocate, Free, this}) {
@@ -48,7 +48,7 @@ public:
 	void AddBuffer(Vector &vector) {
 		switch (vector.GetType().InternalType()) {
 		case PhysicalType::VARCHAR:
-			StringVector::AddAuxiliaryData(vector, make_uniq<JSONStringVectorBuffer>(shared_from_this()));
+			StringVector::AddAuxiliaryData(vector, make_uniq<JSONStringVectorBuffer>(buffer_from_this()));
 			break;
 		case PhysicalType::STRUCT:
 			for (auto &child : StructVector::GetEntries(vector)) {

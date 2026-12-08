@@ -75,7 +75,7 @@ public:
 
 public:
 	Allocator &allocator;
-	shared_ptr<JSONAllocator> json_allocator;
+	buffer_ptr<JSONAllocator> json_allocator;
 };
 
 class JSONFunctions {

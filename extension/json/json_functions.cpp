@@ -141,7 +141,7 @@ unique_ptr<FunctionData> JSONReadManyFunctionData::Bind(BindScalarFunctionInput 
 }
 
 JSONFunctionLocalState::JSONFunctionLocalState(Allocator &allocator)
-    : allocator(allocator), json_allocator(make_shared_ptr<JSONAllocator>(allocator)) {
+    : allocator(allocator), json_allocator(make_buffer<JSONAllocator>(allocator)) {
 }
 
 JSONFunctionLocalState::JSONFunctionLocalState(Context &context)
@@ -168,7 +168,7 @@ void JSONFunctionLocalState::Reset() {
 	if (json_allocator.use_count() == 1) {
 		json_allocator->Reset();
 	} else {
-		json_allocator = make_shared_ptr<JSONAllocator>(allocator);
+		json_allocator = make_buffer<JSONAllocator>(allocator);
 	}
 }
 
