@@ -63,6 +63,8 @@ public:
 	explicit TestRemoteQueryCatalog(AttachedDatabase &db) : TestPushdownCatalog(db) {
 	}
 
+	using TestPushdownCatalog::SupportsPushdown;
+
 	bool Supports(RemoteCapability capability) const override {
 		return capability == RemoteCapability::EXECUTE_STATEMENT || TestPushdownCatalog::Supports(capability);
 	}
