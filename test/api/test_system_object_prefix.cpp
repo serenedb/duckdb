@@ -147,6 +147,7 @@ TEST_CASE("The TPC generators take the system object prefix", "[api][system_obje
 	auto db = OpenDatabase("serenedb_");
 	Connection con(*db);
 	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA \"a.b\""));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA \"c.d\""));
 	if (db->ExtensionIsLoaded("tpch")) {
 		REQUIRE_NO_FAIL(con.Query("CALL dbgen(sf=0)"));
 		auto result = con.Query("SELECT count(*) FROM region");
@@ -156,8 +157,8 @@ TEST_CASE("The TPC generators take the system object prefix", "[api][system_obje
 		REQUIRE(CHECK_COLUMN(result, 0, {0}));
 	}
 	if (db->ExtensionIsLoaded("tpcds")) {
-		REQUIRE_NO_FAIL(con.Query("CALL dsdgen(sf=0, catalog='memory', schema='a.b')"));
-		auto result = con.Query("SELECT count(*) FROM \"a.b\".reason");
+		REQUIRE_NO_FAIL(con.Query("CALL dsdgen(sf=0, catalog='memory', schema='c.d')"));
+		auto result = con.Query("SELECT count(*) FROM \"c.d\".reason");
 		REQUIRE(CHECK_COLUMN(result, 0, {0}));
 	}
 }
