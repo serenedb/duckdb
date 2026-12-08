@@ -19,9 +19,6 @@ statement ok
 SET GLOBAL threads=1;
 
 statement ok
-SET external_threads=1;
-
-statement ok
 SET max_execution_time=100000;
 
 # the keyed source machine suspends through its own iteration phase
