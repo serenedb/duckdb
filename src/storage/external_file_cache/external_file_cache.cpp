@@ -1920,17 +1920,15 @@ void ExternalFileCache::SetEnabled(bool enabled_p) {
 	if (!enabled.exchange(enabled_p) || enabled_p) {
 		return;
 	}
-	vector<FileRecord> forgotten;
+	vector<shared_ptr<ExternalFileCacheBlocks>> versions;
 	{
 		annotated_lock_guard<annotated_mutex> guard(file_lock);
 		for (auto &file : files) {
-			forgotten.push_back(std::move(file.second));
+			versions.push_back(file.second.blocks);
 		}
-		files.clear();
-		sweep_at = MIN_SWEEP_RECORDS;
 	}
-	for (auto &record : forgotten) {
-		DropBlocks(*record.blocks);
+	for (auto &blocks : versions) {
+		DropBlocks(*blocks);
 	}
 }
 
