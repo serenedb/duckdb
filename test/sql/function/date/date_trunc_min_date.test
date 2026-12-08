@@ -5,12 +5,12 @@
 statement error
 SELECT date_trunc('week', DATE '-5877641-06-25')
 ----
-Date out of range
+Date and time not in timestamp range
 
 statement error
 SELECT date_trunc('isoyear', DATE '-5877641-06-25')
 ----
-Date out of range
+Date and time not in timestamp range
 
 query III
 SELECT date_trunc('week', DATE '2024-10-06'), date_trunc('isoyear', DATE '2024-10-06'), date_trunc('week', DATE 'infinity')
