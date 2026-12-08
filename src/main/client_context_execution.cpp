@@ -236,6 +236,7 @@ void ClientContext::CleanupInternal(ClientContextLock &lock, BaseQueryResult *re
 		}
 		active_query->executor->CancelTasks();
 	}
+	StopReadingProgressInternal();
 	active_query->progress_bar.reset();
 
 	// Relaunch the threads if a SET THREADS command was issued
@@ -315,17 +316,15 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 	auto &executor = *active_query->executor;
 
 	auto &config = ClientConfig::GetConfig(*this);
-	const bool host_tracks_progress = config.progress_update_interval_ms > 0;
-	if (host_tracks_progress || Settings::Get<EnableProgressBarSetting>(*this)) {
+	if (config.host_reads_progress || Settings::Get<EnableProgressBarSetting>(*this)) {
 		progress_bar_display_create_func_t display_create_func = nullptr;
-		if (!host_tracks_progress && Settings::Get<EnableProgressBarPrintSetting>(*this)) {
+		if (!config.host_reads_progress && Settings::Get<EnableProgressBarPrintSetting>(*this)) {
 			// Use either a custom display function, or the default.
 			display_create_func =
 			    config.display_create_func ? config.display_create_func : ProgressBar::DefaultProgressBarDisplay;
 		}
-		active_query->progress_bar =
-		    make_uniq<ProgressBar>(executor, NumericCast<idx_t>(Settings::Get<ProgressBarTimeSetting>(*this)),
-		                           NumericCast<idx_t>(config.progress_update_interval_ms), display_create_func);
+		active_query->progress_bar = make_uniq<ProgressBar>(
+		    executor, NumericCast<idx_t>(Settings::Get<ProgressBarTimeSetting>(*this)), display_create_func);
 		active_query->progress_bar->Start();
 		lock_guard<mutex> guard(query_progress_lock);
 		query_progress.Restart();
@@ -408,6 +407,10 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 		execution.statement->CountExecution(execution.planned);
 	}
 	executor.Initialize(std::move(collector));
+	if (active_query->progress_bar && !active_query->progress_bar->PrintEnabled()) {
+		lock_guard<mutex> guard(query_progress_lock);
+		read_progress_bar = active_query->progress_bar.get();
+	}
 
 	D_ASSERT(executor.GetTypes() == statement_data.types);
 	if (expands) {
@@ -517,15 +520,19 @@ QueryResultState ClientContext::PollInternal(ClientContextLock &lock, BaseQueryR
 }
 
 void ClientContext::UpdateProgressInternal(QueryResultState state) {
-	if (!active_query->progress_bar) {
+	if (!active_query->progress_bar || !active_query->progress_bar->PrintEnabled()) {
 		return;
 	}
 	// todo: this is not correct for streaming results
-	if (active_query->progress_bar->Update(IsObservable(state))) {
-		auto progress = active_query->progress_bar->GetDetailedQueryProgress();
-		lock_guard<mutex> guard(query_progress_lock);
-		query_progress = progress;
-	}
+	active_query->progress_bar->Update(IsObservable(state));
+	auto progress = active_query->progress_bar->GetDetailedQueryProgress();
+	lock_guard<mutex> guard(query_progress_lock);
+	query_progress = progress;
+}
+
+void ClientContext::StopReadingProgressInternal() {
+	lock_guard<mutex> guard(query_progress_lock);
+	read_progress_bar = nullptr;
 }
 
 QueryResultState ClientContext::FailQueryInternal(ClientContextLock &lock, BaseQueryResult &result, ErrorData error) {
@@ -654,6 +661,7 @@ unique_ptr<QueryResult> ClientContext::RunToResultStatementInternal(ClientContex
 }
 
 ErrorData ClientContext::EndStatementInternal(ClientContextLock &lock, bool success, optional_ptr<ErrorData> error) {
+	StopReadingProgressInternal();
 	if (active_query->executor) {
 		active_query->executor->CancelTasks();
 		active_query->executor.reset();

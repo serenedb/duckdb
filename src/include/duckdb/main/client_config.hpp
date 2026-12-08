@@ -41,9 +41,9 @@ struct ClientConfig {
 
 	//! system-wide progress bar disable.
 	const char *system_progress_bar_disable_reason = nullptr;
-	//! A host that tracks the progress of every query itself sets the minimum interval between recomputations; such
-	//! progress is never printed, whatever the progress bar settings say
-	int progress_update_interval_ms = 0;
+	//! A host that reads the progress of every query sets this: each query tracks its progress whatever the progress
+	//! bar settings say, and never prints it
+	bool host_reads_progress = false;
 	//! Called per chunk flowing into a write sink (INSERT, COPY ... TO) so an embedding server can report progress
 	std::function<void(idx_t rows, idx_t bytes)> sink_progress_callback;
 
