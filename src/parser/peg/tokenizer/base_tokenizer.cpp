@@ -41,7 +41,8 @@ void MatcherToken::RefreshLiteralInfo(const GrammarLiteralTable &table) {
 TokenizerBehavior::TokenizerBehavior(std::string_view sql) : sql(sql) {
 }
 
-Tokenizer::Tokenizer(const PEGKeywordHelper &keyword_helper_p) : keyword_helper(keyword_helper_p) {
+Tokenizer::Tokenizer(const PEGKeywordHelper &keyword_helper_p)
+    : keyword_helper(keyword_helper_p), literal_table(keyword_helper_p.GetLiteralTable()) {
 }
 
 void Tokenizer::HandleLastToken(TokenizerBehavior &behavior, TokenizeState state, std::string_view sql,
@@ -335,7 +336,7 @@ bool Tokenizer::TokenizeInput(TokenizerBehavior &behavior) const {
 		tokens.emplace_back("", sql.size(), TokenType::END_OF_INPUT);
 	}
 	// look every token up once here instead of lazily inside the matcher loop
-	auto &table = keyword_helper.GetLiteralTable();
+	auto &table = literal_table;
 	for (idx_t i = first_token; i < tokens.size(); i++) {
 		auto &token = tokens[i];
 		if (!token.HasLiteralInfo(table)) {
@@ -375,7 +376,7 @@ void Tokenizer::PushOperatorToken(TokenizerBehavior &behavior, idx_t start, idx_
 
 //! Classify a word once: its literal info decides between keyword and identifier and is kept on the token
 void Tokenizer::PushWordToken(TokenizerBehavior &behavior, idx_t start, idx_t end) const {
-	auto &table = keyword_helper.GetLiteralTable();
+	auto &table = literal_table;
 	auto info = table.Lookup(behavior.sql.data() + start, end - start);
 	behavior.PushWordToken(start, end, info.IsKeyword() ? TokenType::KEYWORD : TokenType::IDENTIFIER, table, info);
 }
@@ -518,7 +519,7 @@ bool Tokenizer::TokenizeInputInternal(TokenizerBehavior &behavior) const {
 	auto &byte_tables = GetByteTables();
 	auto &classes = byte_tables.standard_classes;
 	const bool *is_word = CharacterTable().is_word;
-	auto &table = keyword_helper.GetLiteralTable();
+	auto &table = literal_table;
 	for (idx_t i = 0; i < sql.size(); i++) {
 		auto c = sql[i];
 		switch (state) {
