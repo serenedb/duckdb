@@ -37,7 +37,7 @@ query IIII
 SELECT '0'::DECIMAL(40,0)::FLOAT::VARCHAR, '0.00'::DECIMAL(40,2)::DOUBLE::VARCHAR,
        NULL::DECIMAL(40,0)::FLOAT, NULL::DECIMAL(45,10)::DOUBLE
 ----
-0.0	0.0	NULL	NULL
+0	0	NULL	NULL
 
 # values from a table, so the cast runs on a vector rather than on a constant
 statement ok
@@ -60,9 +60,9 @@ SELECT i, d::FLOAT::DOUBLE::VARCHAR, d::DOUBLE::VARCHAR FROM wide ORDER BY i
 2	-1.1529216420458004e+18	-1.1529215733263237e+18
 3	1.1529216420458004e+18	1.1529215733263237e+18
 4	1.7014124430769804e+38	1.7014123416649324e+38
-5	9007199254740992.0	9007199254740992.0
+5	9007199254740992	9007199254740992
 6	NULL	NULL
-7	0.0	0.0
+7	0	0
 
 # the largest value that rounds to the maximum FLOAT, and the first value that does not
 query I
@@ -97,13 +97,13 @@ SELECT d::FLOAT FROM large
 query I
 SELECT TRY_CAST(d AS FLOAT) FROM large ORDER BY 1
 ----
-1.0
+1
 NULL
 
 query I
 SELECT d::DOUBLE::VARCHAR FROM large ORDER BY 1
 ----
-1.0
+1
 1e+44
 
 # small values become subnormal or zero, like a DOUBLE cast to FLOAT
@@ -112,4 +112,4 @@ SELECT ('0.' || repeat('0', 44) || '1')::DECIMAL(45,45)::FLOAT::DOUBLE::VARCHAR,
        ('0.' || repeat('0', 99) || '1')::DECIMAL(100,100)::FLOAT::VARCHAR,
        ('0.' || repeat('0', 99) || '1')::DECIMAL(100,100)::DOUBLE::VARCHAR
 ----
-1.401298464324817e-45	0.0	1e-100
+1.401298464324817e-45	0	1e-100

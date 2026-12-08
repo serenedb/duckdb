@@ -232,7 +232,7 @@ statement ok
 INSERT INTO frac VALUES (1, ('0.' || repeat('9', 112))::DECIMAL(112,112)), (2, ('0.' || repeat('0', 111) || '1')::DECIMAL(112,112)), (3, NULL);
 
 query IIII
-SELECT s.max = ('0.' || repeat('9', 112))::DECIMAL(112,112), s.max::VARCHAR = '.' || repeat('9', 112), s.min = ('0.' || repeat('0', 111) || '1')::DECIMAL(112,112), s.max_exact FROM (SELECT STATS(d) s FROM frac LIMIT 1);
+SELECT s.max = ('0.' || repeat('9', 112))::DECIMAL(112,112), s.max::VARCHAR = '0.' || repeat('9', 112), s.min = ('0.' || repeat('0', 111) || '1')::DECIMAL(112,112), s.max_exact FROM (SELECT STATS(d) s FROM frac LIMIT 1);
 ----
 true	true	true	false
 
@@ -240,7 +240,7 @@ statement ok
 INSERT INTO frac VALUES (4, ('-0.' || repeat('9', 112))::DECIMAL(112,112)), (5, ('-0.' || repeat('0', 111) || '1')::DECIMAL(112,112));
 
 query IIII
-SELECT s.min = ('-0.' || repeat('9', 112))::DECIMAL(112,112), s.min::VARCHAR = '-.' || repeat('9', 112), s.min_exact, s.max_exact FROM (SELECT STATS(d) s FROM frac LIMIT 1);
+SELECT s.min = ('-0.' || repeat('9', 112))::DECIMAL(112,112), s.min::VARCHAR = '-0.' || repeat('9', 112), s.min_exact, s.max_exact FROM (SELECT STATS(d) s FROM frac LIMIT 1);
 ----
 true	true	false	false
 
