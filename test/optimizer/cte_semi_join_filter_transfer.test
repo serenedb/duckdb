@@ -591,7 +591,7 @@ logical_opt	<!REGEX>:(?s).*Column Filter:[^│\n]*│[^\n]*\n[^\n]*│ Table: \S
 query II
 EXPLAIN SELECT v FROM dfact f WHERE EXISTS (SELECT 1 FROM ddim d WHERE d.k = f.k AND f.k > '-0.0'::DOUBLE);
 ----
-logical_opt	<REGEX>:(?s).*Column Filter: k > '-0\.0'::DOUBLE *│[^\n]*\n[^\n]*│ Table: \S*dfact .*
+logical_opt	<REGEX>:(?s).*Column Filter: k > '-0'::DOUBLE *│[^\n]*\n[^\n]*│ Table: \S*dfact .*
 
 # 39 a function of the outer key is not transferred
 query II

@@ -196,7 +196,7 @@ query I
 SELECT count(*)
 FROM (
     SELECT x FROM (VALUES ('-0'::DOUBLE, 1)) a(x, h)
-    WHERE x::VARCHAR = '-0.0' AND h = 1
+    WHERE x::VARCHAR = '-0' AND h = 1
 ) p
 JOIN (VALUES ('0'::DOUBLE)) t(x) ON p.x = t.x;
 ----

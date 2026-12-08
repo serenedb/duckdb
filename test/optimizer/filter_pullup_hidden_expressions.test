@@ -256,7 +256,7 @@ INSERT INTO float_keys VALUES ('0', '-0'), ('-0', '0'), (NULL, NULL);
 
 query I
 SELECT count(*)
-FROM (SELECT k FROM float_keys WHERE k = hidden AND hidden::VARCHAR = '-0.0') p
+FROM (SELECT k FROM float_keys WHERE k = hidden AND hidden::VARCHAR = '-0') p
 JOIN (VALUES ('0'::DOUBLE), ('-0'::DOUBLE)) t(k) USING (k);
 ----
 2
