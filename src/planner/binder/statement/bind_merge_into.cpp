@@ -11,7 +11,6 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
-#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_binder/insert_binder.hpp"
 #include "duckdb/parser/tableref/joinref.hpp"
 #include "duckdb/parser/expression/default_expression.hpp"
@@ -185,17 +184,12 @@ Binder::BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, 
 		unique_ptr<LogicalOperator> stage =
 		    StageProjection(make_uniq<LogicalProjection>(values_index, std::move(values)));
 		while (!stage->children.empty()) {
-			for (auto &value : stage->expressions) {
-				ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
-				    value, [](BoundColumnRefExpression &colref, unique_ptr<Expression> &child) {
-					    child = make_uniq<BoundReferenceExpression>(colref.GetAlias(), colref.GetReturnType(),
-					                                                colref.Binding().column_index);
-				    });
-			}
+			result->stage_inputs.push_back(stage->children[0]->Cast<LogicalProjection>().table_index);
 			result->stages.push_back(std::move(stage->expressions));
 			stage = std::move(stage->children[0]);
 		}
 		std::reverse(result->stages.begin(), result->stages.end());
+		std::reverse(result->stage_inputs.begin(), result->stage_inputs.end());
 		result->expressions = std::move(stage->expressions);
 		break;
 	}
