@@ -1,0 +1,23 @@
+# name: test/sql/function/timestamp/date_part_coarse_timestamp_range.test
+# description: date parts of second and millisecond timestamps and of dates outside the nanosecond range
+# group: [timestamp]
+
+query IIII
+SELECT year('3000-01-01'::TIMESTAMP_S), epoch('3000-01-01'::TIMESTAMP_MS), date_part('year', '1500-06-01'::TIMESTAMP_S), extract(year FROM '1500-06-01'::TIMESTAMP_MS)
+----
+3000	32503680000	1500	1500
+
+query II
+SELECT strftime('3000-01-01 10:00:00'::TIMESTAMP_S, '%Y-%m-%d %H'), strftime('1500-06-01 10:00:00'::TIMESTAMP_MS, '%Y-%m-%d %H')
+----
+3000-01-01 10	1500-06-01 10
+
+query III
+SELECT typeof(epoch_ms('2000-01-01'::TIMESTAMP_MS)), epoch_ms('3000-01-01'::TIMESTAMP_S), epoch_ms(DATE '3000-01-01')
+----
+BIGINT	32503680000000	32503680000000
+
+query I
+SELECT epoch_ns('2000-01-01 00:00:00.123456789'::TIMESTAMP_NS)
+----
+946684800123456789

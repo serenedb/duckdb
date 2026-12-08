@@ -237,9 +237,14 @@ static int64_t ImplicitCastUhugeint(const LogicalType &to) {
 	}
 }
 
+static int64_t ImplicitCastToCoarseTimestamp() {
+	return TargetTypeCost(LogicalType::TIMESTAMP_NS) - 1;
+}
+
 static int64_t ImplicitCastDate(const LogicalType &to) {
 	switch (to.id()) {
 	case LogicalTypeId::TIMESTAMP:
+		return ImplicitCastToCoarseTimestamp();
 	case LogicalTypeId::TIMESTAMP_TZ:
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
 	case LogicalTypeId::TIMESTAMP_MS:
@@ -263,6 +268,7 @@ static int64_t ImplicitCastEnum(const LogicalType &to) {
 static int64_t ImplicitCastTimestampSec(const LogicalType &to) {
 	switch (to.id()) {
 	case LogicalTypeId::TIMESTAMP:
+		return ImplicitCastToCoarseTimestamp();
 	case LogicalTypeId::TIMESTAMP_MS:
 	case LogicalTypeId::TIMESTAMP_NS:
 	case LogicalTypeId::TIMESTAMP_TZ:
@@ -276,6 +282,7 @@ static int64_t ImplicitCastTimestampSec(const LogicalType &to) {
 static int64_t ImplicitCastTimestampMS(const LogicalType &to) {
 	switch (to.id()) {
 	case LogicalTypeId::TIMESTAMP:
+		return ImplicitCastToCoarseTimestamp();
 	case LogicalTypeId::TIMESTAMP_NS:
 	case LogicalTypeId::TIMESTAMP_TZ:
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
