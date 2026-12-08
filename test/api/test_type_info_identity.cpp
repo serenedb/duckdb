@@ -44,3 +44,19 @@ TEST_CASE("The raw type constructor normalizes a parameterless info carrying met
 	                           make_uniq<LogicalTypeInfo>(LogicalTypeInfoType::INVALID_TYPE_INFO, string("my_alias")));
 	REQUIRE(RoundTrip(aliased).GetAlias() == "my_alias");
 }
+
+TEST_CASE("Equal types are equal TYPE values however their extension properties were built", "[api]") {
+	vector<Value> encodings;
+	for (idx_t i = 0; i < 64; i++) {
+		auto info = make_uniq<ExtensionTypeInfo>();
+		for (auto name : {"function_name", "parameters", "order_bys", "constants"}) {
+			info->properties.emplace(name, Value(name));
+		}
+		auto type = LogicalType(LogicalTypeId::INTEGER).WithExtensionInfo(std::move(info));
+		encodings.push_back(Value::TYPE(type));
+		encodings.push_back(Value::TYPE(RoundTrip(type)));
+	}
+	for (auto &encoding : encodings) {
+		REQUIRE(StringValue::Get(encoding) == StringValue::Get(encodings[0]));
+	}
+}
