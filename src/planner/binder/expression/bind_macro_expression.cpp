@@ -423,8 +423,7 @@ MacroFunctionLookup ExpressionBinder::LookupMacroFunction(const FunctionExpressi
 		return cached->second;
 	}
 	MacroFunctionLookup lookup;
-	auto entry = GetCatalogEntry(AclMode::NoRights, EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, qualified_name),
-	                             OnEntryNotFound::RETURN_NULL);
+	auto entry = ProbeCatalogEntry(EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, qualified_name));
 	if (entry) {
 		switch (entry->type) {
 		case CatalogType::SCALAR_FUNCTION_ENTRY: {
@@ -453,10 +452,8 @@ MacroFunctionLookup ExpressionBinder::LookupMacroFunction(const FunctionExpressi
 
 MacroEvaluation ExpressionBinder::TableFunctionEvaluation(unique_ptr<ParsedExpression> &call,
                                                           DummyBinding &parameters) {
-	auto entry = GetCatalogEntry(
-	    AclMode::NoRights,
-	    EntryLookupInfo(CatalogType::TABLE_FUNCTION_ENTRY, call->Cast<FunctionExpression>().GetQualifiedName()),
-	    OnEntryNotFound::RETURN_NULL);
+	auto entry = ProbeCatalogEntry(
+	    EntryLookupInfo(CatalogType::TABLE_FUNCTION_ENTRY, call->Cast<FunctionExpression>().GetQualifiedName()));
 	if (entry && entry->type == CatalogType::TABLE_FUNCTION_ENTRY &&
 	    absl::c_none_of(entry->Cast<TableFunctionCatalogEntry>().functions.functions,
 	                    [](const shared_ptr<const TableFunction> &overload) { return overload->in_out_function; })) {
@@ -953,13 +950,11 @@ void ExpressionBinder::UnfoldParameterDotCall(FunctionExpression &function, Dumm
 		column.push_back(name.Catalog());
 	}
 	column.push_back(name.Schema());
-	if (GetCatalogEntry(AclMode::NoRights, EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, name),
-	                    OnEntryNotFound::RETURN_NULL)) {
+	if (ProbeCatalogEntry(EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, name))) {
 		return;
 	}
 	QualifiedName unqualified(name.Name());
-	if (!GetCatalogEntry(AclMode::NoRights, EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, unqualified),
-	                     OnEntryNotFound::RETURN_NULL)) {
+	if (!ProbeCatalogEntry(EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, unqualified))) {
 		return;
 	}
 	unique_ptr<ParsedExpression> parameter = make_uniq<ColumnRefExpression>(std::move(column));
@@ -1084,7 +1079,7 @@ void ExpressionBinder::FindAggregateExprs(ParsedExpression &expr, vector<referen
 
 		// Look up the function in the catalog, check to see if it is actually an aggregate function
 		EntryLookupInfo fn_entry(CatalogType::AGGREGATE_FUNCTION_ENTRY, fn_expr.GetQualifiedName());
-		auto entry = GetCatalogEntry(AclMode::NoRights, fn_entry, OnEntryNotFound::RETURN_NULL);
+		auto entry = ProbeCatalogEntry(fn_entry);
 
 		if (entry && entry->type == CatalogType::AGGREGATE_FUNCTION_ENTRY) {
 			exprs.push_back(fn_expr);
@@ -1246,14 +1241,11 @@ bool ExpressionBinder::IsSetReturningFunction(const FunctionExpression &function
 	if (IsUnnestFunction(name) || IsSelectListSetReturningFunction(name)) {
 		return true;
 	}
-	if (GetCatalogEntry(AclMode::NoRights,
-	                    EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName()),
-	                    OnEntryNotFound::RETURN_NULL)) {
+	if (ProbeCatalogEntry(EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName()))) {
 		return false;
 	}
-	return GetCatalogEntry(AclMode::NoRights,
-	                       EntryLookupInfo(CatalogType::TABLE_FUNCTION_ENTRY, function.GetQualifiedName()),
-	                       OnEntryNotFound::RETURN_NULL) != nullptr;
+	return ProbeCatalogEntry(EntryLookupInfo(CatalogType::TABLE_FUNCTION_ENTRY, function.GetQualifiedName())) !=
+	       nullptr;
 }
 
 bool ExpressionBinder::HasSetReturningFunction(const ParsedExpression &expr) {
