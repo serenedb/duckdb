@@ -98,7 +98,11 @@ private:
 
 inline void UseTestRoles(DBConfig &config) {
 	config.create_internal_catalog = [](AttachedDatabase &db) {
-		return InternalCatalog {make_uniq<TestSystemCatalog>(db), make_uniq<DuckTransactionManager>(db)};
+		InternalCatalog result;
+		if (db.IsSystem()) {
+			result.catalog = make_uniq<TestSystemCatalog>(db);
+		}
+		return result;
 	};
 }
 

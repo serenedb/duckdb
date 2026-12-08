@@ -135,13 +135,19 @@ AttachedDatabase::AttachedDatabase(DatabaseInstance &db, AttachedDatabaseType ty
 	// This database does not have storage, or uses temporary_objects for in-memory storage.
 	D_ASSERT(type == AttachedDatabaseType::TEMP_DATABASE || type == AttachedDatabaseType::SYSTEM_DATABASE);
 	internal = true;
+	InternalCatalog internal_catalog;
 	if (auto &create_internal_catalog = DBConfig::GetConfig(db).create_internal_catalog) {
+		internal_catalog = create_internal_catalog(*this);
+	}
+	if (internal_catalog.catalog) {
 		if (type == AttachedDatabaseType::SYSTEM_DATABASE) {
 			visibility = AttachVisibility::HIDDEN;
 		}
-		auto internal_catalog = create_internal_catalog(*this);
 		catalog = std::move(internal_catalog.catalog);
 		transaction_manager = std::move(internal_catalog.transaction_manager);
+		if (!transaction_manager) {
+			transaction_manager = make_uniq<DuckTransactionManager>(*this);
+		}
 		return;
 	}
 	if (type == AttachedDatabaseType::TEMP_DATABASE) {
