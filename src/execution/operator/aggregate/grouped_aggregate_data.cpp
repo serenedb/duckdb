@@ -51,10 +51,10 @@ bool HasUncollatedComparison(const LogicalType &type, bool collated) {
 bool GroupedAggregateData::CanLimitGroups(const vector<unique_ptr<Expression>> &groups,
                                           const vector<unique_ptr<Expression>> &aggregates,
                                           const vector<GroupingSet> &grouping_sets, bool has_grouping_functions) {
-	if (groups.empty() || grouping_sets.size() != 1 || has_grouping_functions) {
+	if (groups.empty() || grouping_sets.size() > 1 || has_grouping_functions) {
 		return false;
 	}
-	D_ASSERT(grouping_sets[0].size() == groups.size());
+	D_ASSERT(grouping_sets.empty() || grouping_sets[0].size() == groups.size());
 	for (auto &aggregate : aggregates) {
 		auto &bound = aggregate->Cast<BoundAggregateExpression>();
 		if (bound.IsDistinct() || bound.GetOrderBys()) {

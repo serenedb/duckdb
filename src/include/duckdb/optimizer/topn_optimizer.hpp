@@ -10,6 +10,7 @@
 
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/enums/expression_type.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/planner/column_binding.hpp"
 #include "duckdb/planner/expression.hpp"
@@ -32,7 +33,8 @@ public:
 	static bool CanOptimize(LogicalOperator &op, optional_ptr<ClientContext> context = nullptr);
 	static shared_ptr<DynamicFilterData> PushDynamicFilterIntoScans(ClientContext &context, LogicalOperator &child,
 	                                                                ColumnBinding binding, const LogicalType &type,
-	                                                                bool nulls_first, ExpressionType comparison_type);
+	                                                                bool nulls_first, ExpressionType comparison_type,
+	                                                                optional_idx max_pipeline_breakers);
 
 private:
 	void PushdownDynamicFilters(LogicalTopN &op);

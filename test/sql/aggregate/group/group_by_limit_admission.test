@@ -248,6 +248,183 @@ SELECT DISTINCT k FROM d ORDER BY k DESC LIMIT 3
 1999998
 1999997
 
+query II
+EXPLAIN SELECT k, count(DISTINCT s) FROM d GROUP BY k ORDER BY k DESC LIMIT 10
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*Group Limit: 10.*
+
+query II
+EXPLAIN SELECT k, count(DISTINCT s) FROM d GROUP BY k ORDER BY k DESC LIMIT 10
+----
+physical_plan	<!REGEX>:.*Dynamic Filter.*
+
+query II
+EXPLAIN SELECT k, count(DISTINCT s) FROM d GROUP BY k LIMIT 10
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*Group Limit: 10.*
+
+query II
+EXPLAIN SELECT k, count(DISTINCT s) FROM d GROUP BY k LIMIT 10
+----
+physical_plan	<!REGEX>:.*Dynamic Filter.*
+
+query II
+SELECT k, count(DISTINCT s) FROM d GROUP BY k ORDER BY k DESC LIMIT 3
+----
+1999999	1
+1999998	1
+1999997	1
+
+query II
+EXPLAIN SELECT k, mode(s) FROM d GROUP BY k ORDER BY k DESC LIMIT 10
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*(Group Limit|Top): 10.*
+
+query II
+EXPLAIN SELECT k, mode(s) FROM d GROUP BY k ORDER BY k DESC LIMIT 10
+----
+physical_plan	<!REGEX>:.*Dynamic Filter.*
+
+query II
+EXPLAIN SELECT k, count(*) FROM (SELECT DISTINCT k, s FROM d) GROUP BY k ORDER BY k DESC LIMIT 10
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*(Group Limit|Top): 10.*
+
+query II
+EXPLAIN SELECT k, count(*) FROM (SELECT DISTINCT k, s FROM d) GROUP BY k ORDER BY k DESC LIMIT 10
+----
+physical_plan	<!REGEX>:.*Dynamic Filter.*
+
+statement ok
+CREATE TABLE so1 AS SELECT i * 1000003 AS k FROM range(100000) r(i)
+
+statement ok
+CREATE TABLE so2 AS SELECT i * 2000006 AS k FROM range(50000) r(i)
+
+query II
+EXPLAIN SELECT k, count(*) FROM (SELECT k FROM so1 UNION ALL SELECT k FROM so2) GROUP BY k ORDER BY k LIMIT 10
+----
+physical_plan	<REGEX>:.*Dynamic Filter \(k ?<= ?\?\).*Dynamic Filter \(k ?<= ?\?\).*
+
+query II
+SELECT k, count(*) FROM (SELECT k FROM so1 UNION ALL SELECT k FROM so2) GROUP BY k ORDER BY k LIMIT 3
+----
+0	2
+1000003	1
+2000006	2
+
+query II
+EXPLAIN SELECT k, count(*) FROM (SELECT k FROM so1 UNION SELECT k FROM so2) GROUP BY k ORDER BY k LIMIT 10
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*(Group Limit|Top): 10.*
+
+query II
+EXPLAIN SELECT k, count(*) FROM (SELECT k FROM so1 UNION SELECT k FROM so2) GROUP BY k ORDER BY k LIMIT 10
+----
+physical_plan	<!REGEX>:.*Dynamic Filter.*
+
+query II
+SELECT k, count(*) FROM (SELECT k FROM so1 UNION SELECT k FROM so2) GROUP BY k ORDER BY k LIMIT 3
+----
+0	1
+1000003	1
+2000006	1
+
+query II
+EXPLAIN SELECT k FROM so1 INTERSECT SELECT k FROM so2 ORDER BY k LIMIT 10
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*(Group Limit|Top): 10.*
+
+query II
+EXPLAIN SELECT k FROM so1 INTERSECT SELECT k FROM so2 ORDER BY k LIMIT 10
+----
+physical_plan	<!REGEX>:.*Dynamic Filter.*
+
+query I
+SELECT k FROM so1 INTERSECT SELECT k FROM so2 ORDER BY k LIMIT 3
+----
+0
+2000006
+4000012
+
+query II
+EXPLAIN SELECT k, count(*) FROM (SELECT k FROM so1 EXCEPT ALL SELECT k FROM so2) GROUP BY k ORDER BY k LIMIT 10
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*(Group Limit|Top): 10.*
+
+query II
+EXPLAIN SELECT k, count(*) FROM (SELECT k FROM so1 EXCEPT ALL SELECT k FROM so2) GROUP BY k ORDER BY k LIMIT 10
+----
+physical_plan	<!REGEX>:.*Dynamic Filter.*
+
+query II
+SELECT k, count(*) FROM (SELECT k FROM so1 EXCEPT ALL SELECT k FROM so2) GROUP BY k ORDER BY k LIMIT 3
+----
+1000003	1
+3000009	1
+5000015	1
+
+query II
+EXPLAIN SELECT k, count(*) FROM (SELECT k FROM so1 INTERSECT ALL SELECT k FROM so2) GROUP BY k ORDER BY k LIMIT 10
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*(Group Limit|Top): 10.*
+
+query II
+EXPLAIN SELECT k, count(*) FROM (SELECT k FROM so1 INTERSECT ALL SELECT k FROM so2) GROUP BY k ORDER BY k LIMIT 10
+----
+physical_plan	<!REGEX>:.*Dynamic Filter.*
+
+query II
+SELECT k, count(*) FROM (SELECT k FROM so1 INTERSECT ALL SELECT k FROM so2) GROUP BY k ORDER BY k LIMIT 3
+----
+0	1
+2000006	1
+4000012	1
+
+query II
+EXPLAIN SELECT k FROM so1 EXCEPT SELECT k FROM so2 ORDER BY k LIMIT 10
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*(Group Limit|Top): 10.*
+
+query II
+EXPLAIN SELECT k FROM so1 EXCEPT SELECT k FROM so2 ORDER BY k LIMIT 10
+----
+physical_plan	<!REGEX>:.*Dynamic Filter.*
+
+query I
+SELECT k FROM so1 EXCEPT SELECT k FROM so2 ORDER BY k LIMIT 3
+----
+1000003
+3000009
+5000015
+
+query II
+EXPLAIN SELECT k, count(*) FROM (SELECT k FROM so1 UNION ALL (SELECT k FROM so2 INTERSECT ALL SELECT k FROM so1)) GROUP BY k ORDER BY k LIMIT 10
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*(Group Limit|Top): 10.*Dynamic Filter \(k ?<= ?\?\).*
+
+query II
+EXPLAIN SELECT k, count(*) FROM (SELECT k FROM so1 UNION ALL (SELECT k FROM so2 INTERSECT ALL SELECT k FROM so1)) GROUP BY k ORDER BY k LIMIT 10
+----
+physical_plan	<!REGEX>:.*Dynamic Filter.*Dynamic Filter.*
+
+query II
+SELECT k, count(*) FROM (SELECT k FROM so1 UNION ALL (SELECT k FROM so2 INTERSECT ALL SELECT k FROM so1)) GROUP BY k ORDER BY k LIMIT 3
+----
+0	2
+1000003	1
+2000006	2
+
+query II
+EXPLAIN WITH RECURSIVE u(k) AS (SELECT k FROM so1 UNION SELECT k FROM so2) SELECT k, count(*) FROM u GROUP BY k ORDER BY k LIMIT 10
+----
+physical_plan	<REGEX>:.*HASH_GROUP_BY.*(Group Limit|Top): 10.*
+
+query II
+EXPLAIN WITH RECURSIVE u(k) AS (SELECT k FROM so1 UNION SELECT k FROM so2) SELECT k, count(*) FROM u GROUP BY k ORDER BY k LIMIT 10
+----
+physical_plan	<!REGEX>:.*Dynamic Filter.*
+
 statement ok
 CREATE TABLE skewed AS SELECT CASE WHEN i % 10 = 0 THEN i ELSE 0 END AS k FROM range(1000000) r(i)
 
