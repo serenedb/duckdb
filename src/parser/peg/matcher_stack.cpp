@@ -74,10 +74,13 @@ static MatcherResult MakeEmptyOptionalResult(MatchState &state) {
 	return MatcherResult::Success(shared_empty.Get());
 }
 
-static MatcherResult MakeChoiceResult(MatchState &state, const MatcherResult &child, idx_t index,
-                                      optional_idx start_offset) {
+static MatcherResult MakeChoiceResult(const ChoiceMatcher &matcher, MatchState &state, const MatcherResult &child,
+                                      idx_t index, optional_idx start_offset) {
 	if (!child.HasParseResult()) {
 		return MatcherResult::Success();
+	}
+	if (matcher.IsCollapsible() && child.GetParseResult()->GetRule()) {
+		return child;
 	}
 	return state.AllocateParseResult<ChoiceParseResult>(*child.GetParseResult(), index, start_offset);
 }
@@ -257,7 +260,7 @@ public:
 			list_state.added_suggestions = nullptr;
 			list_state.rule = first_choice->GetRule();
 			if (child_result->IsSuccess()) {
-				child_result = MakeChoiceResult(list_state, *child_result, choice_index, start_offset);
+				child_result = MakeChoiceResult(*first_choice, list_state, *child_result, choice_index, start_offset);
 				first_choice = nullptr;
 				return ListStep::CHILDREN;
 			}
@@ -743,7 +746,7 @@ MatcherResult MatchStack::ExecuteFrames() {
 				}
 				if (child_result->IsSuccess()) {
 					f.state.token_iterator.SetPosition(f.child_state->token_iterator);
-					completed = MakeChoiceResult(f.state, *child_result, f.child_index, f.start_offset);
+					completed = MakeChoiceResult(f.matcher, f.state, *child_result, f.child_index, f.start_offset);
 					break;
 				}
 				if (f.single_child) {

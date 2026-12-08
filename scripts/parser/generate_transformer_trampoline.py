@@ -440,6 +440,7 @@ class UseGramPreviewEmitter:
     def __init__(self, rules, rule_types, excluded_rules, matcher_overrides, rule_config):
         self.frame_plans = None
         self.passthrough_slots = None
+        self.forwarding_choice_rules = set()
         self.rules = rules
         self.rule_types = rule_types
         self.excluded_rules = excluded_rules
@@ -513,6 +514,47 @@ class UseGramPreviewEmitter:
 
     def emitted_ops_rules(self):
         return list(SPECIAL_DISPATCH_RULES.keys()) + list(IDENTIFIER_OR_KEYWORD_RULES) + self.emitted_rules()
+
+    def reads_child_parse_results(self, rule_name):
+        if rule_name in SPECIAL_DISPATCH_RULES or rule_name in IDENTIFIER_OR_KEYWORD_RULES:
+            return True
+        if self.rule_capabilities[rule_name].status != RuleCapabilityStatus.GENERATED:
+            return True
+        if parse_result_manual_body_exists(rule_name):
+            return True
+        config = self.rule_config_entry(rule_name)
+        if config is not None and (config.init or config.finalize):
+            return True
+        plan = self.frame_plan_of(rule_name)
+        if plan is None or plan.choice is None:
+            return False
+        dispatch = plan.choice
+        return bool(
+            dispatch.early_types or dispatch.fallback_types or dispatch.early_empty_name or dispatch.fallback_names
+        )
+
+    def forwards_choice_alternative(self, rule_name):
+        if rule_name in SPECIAL_DISPATCH_RULES or rule_name in IDENTIFIER_OR_KEYWORD_RULES:
+            return False
+        capability = self.rule_capabilities[rule_name]
+        if capability.status != RuleCapabilityStatus.GENERATED or not isinstance(capability.ast, ChoiceNode):
+            return False
+        config = self.rule_config_entry(rule_name)
+        if config is not None and (config.init or config.finalize):
+            return False
+        return self.passthrough_slot_of(rule_name) == 0 or rule_name in self.forwarding_choice_rules
+
+    def collapsible_choice_rules(self):
+        parents = {}
+        for rule_name, rule in self.rules.items():
+            for reference in rule.references():
+                parents.setdefault(reference, set()).add(rule_name)
+        return sorted(
+            rule_name
+            for rule_name in self.rule_capabilities
+            if self.forwards_choice_alternative(rule_name)
+            and not any(self.reads_child_parse_results(parent) for parent in parents.get(rule_name, ()))
+        )
 
     def initialize_hook(self, rule_name):
         if rule_name in IDENTIFIER_OR_KEYWORD_RULES:
@@ -1379,6 +1421,7 @@ class UseGramPreviewEmitter:
             lines.append(f"\t\tresult = process.TakeResult<{cpp_type}>(0);")
             lines.append("\t}")
         else:
+            self.forwarding_choice_rules.add(rule_name)
             lines.append(f"\tauto result = process.TakeResult<{cpp_type}>(0);")
         lines.append(f"\treturn {typed_result_expr(cpp_type, 'result', by_value)};")
         lines.append("}")
@@ -1831,6 +1874,14 @@ def main():
         write_matcher_rule_overrides(matcher_override_config)
         packrat_rules = load_packrat_memoized_rules(grammar_types_file, all_rules.keys())
         collapsible_rules = load_collapsible_rules(grammar_types_file, emitter.emitted_ops_rules())
+        choice_rules = emitter.collapsible_choice_rules()
+        for rule_name in collapsible_rules:
+            capability = emitter.rule_capabilities.get(rule_name)
+            if capability is not None and isinstance(capability.ast, ChoiceNode) and rule_name not in choice_rules:
+                raise Exception(
+                    f"collapsible rule '{rule_name}' is a choice that cannot hand out its alternative's result"
+                )
+        collapsible_rules = list(collapsible_rules) + [name for name in choice_rules if name not in collapsible_rules]
         write_packrat_memoized_rules(packrat_rules)
         write_rule_labels(load_rule_labels(grammar_types_file, all_rules.keys()))
         write_collapsible_rules(collapsible_rules)
