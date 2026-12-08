@@ -99,7 +99,7 @@ statement ok
 PRAGMA disable_profiling;
 
 query I
-SELECT query.total_bytes_scanned = (SELECT sum(size) FROM sizes WHERE filename SIMILAR TO '.*bytes_scanned_[12]\.csv')
+SELECT query.total_bytes_scanned = (SELECT sum(size) FROM sizes WHERE filename SIMILAR TO '%bytes_scanned_[12]\.csv')
 FROM '{TEST_DIR}/bytes_scanned_csv_two.json';
 ----
 true
@@ -182,7 +182,7 @@ statement ok
 PRAGMA disable_profiling;
 
 query I
-SELECT query.total_bytes_scanned = (SELECT sum(size) FROM sizes WHERE filename SIMILAR TO '.*bytes_scanned_many_[1-5]\.csv')
+SELECT query.total_bytes_scanned = (SELECT sum(size) FROM sizes WHERE filename SIMILAR TO '%bytes_scanned_many_[1-5]\.csv')
 FROM '{TEST_DIR}/bytes_scanned_csv_many.json';
 ----
 true

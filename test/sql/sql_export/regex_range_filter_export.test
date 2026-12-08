@@ -18,7 +18,7 @@ goose
 gooxe
 
 query I
-SELECT * FROM (VALUES ('v1'), ('w2'), ('v\x5C')) t(s) WHERE s SIMILAR TO 'v.*' ORDER BY s;
+SELECT * FROM (VALUES ('v1'), ('w2'), ('v\x5C')) t(s) WHERE s SIMILAR TO 'v%' ORDER BY s;
 ----
 v1
 v\x5C

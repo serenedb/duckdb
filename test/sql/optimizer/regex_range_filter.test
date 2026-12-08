@@ -65,11 +65,11 @@ statement ok
 CREATE TABLE t1 AS SELECT 1 AS a;
 
 query II
-EXPLAIN ANALYZE SELECT * FROM t1 JOIN t0 USING (a) FULL JOIN t1 x ON t0.a <> x.a WHERE t0.c SIMILAR TO '0040.*';
+EXPLAIN ANALYZE SELECT * FROM t1 JOIN t0 USING (a) FULL JOIN t1 x ON t0.a <> x.a WHERE t0.c SIMILAR TO '0040%';
 ----
 analyzed_plan	<REGEX>:.*encode\(c\).*Row Groups Scanned: 2 / 3.*
 
 query I
-SELECT count(*) FROM t1 JOIN t0 USING (a) FULL JOIN t1 x ON t0.a <> x.a WHERE t0.c SIMILAR TO '0040.*';
+SELECT count(*) FROM t1 JOIN t0 USING (a) FULL JOIN t1 x ON t0.a <> x.a WHERE t0.c SIMILAR TO '0040%';
 ----
 50

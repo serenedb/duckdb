@@ -25,6 +25,6 @@ statement ok
 EXPLAIN SELECT * FROM range(10) LIMIT 40 PERCENT OFFSET 2;
 
 statement error
-RESET GLOBAL current_dialect;
+RESET GLOBAL enable_profiling;
 ----
-option "current_dialect" cannot be reset globally
+option "enable_profiling" cannot be reset globally
