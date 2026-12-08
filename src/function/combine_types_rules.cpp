@@ -363,9 +363,16 @@ static bool CombineStringLiteral(LogicalTypeResolver &, const LogicalType &left,
 	return true;
 }
 
-// BIGNUM has no implicit cast to or from FLOAT and DECIMAL; like their arithmetic, these pairs meet in DOUBLE
-static bool CombineBignumFloatOrDecimal(LogicalTypeResolver &, const LogicalType &, const LogicalType &,
-                                        LogicalType &result) {
+static bool CombineBignumFloatOrDecimal(LogicalTypeResolver &logical_type_resolver, const LogicalType &left,
+                                        const LogicalType &right, LogicalType &result) {
+	const auto &other = left.id() == LogicalTypeId::BIGNUM ? right : left;
+	if (other.id() == LogicalTypeId::DECIMAL) {
+		const auto width = logical_type_resolver.GetDecimalWidthLimit().ResultWidth(DecimalType::GetWidth(other));
+		if (Decimal::IsWide(width)) {
+			result = LogicalType::DECIMAL(width, DecimalType::GetScale(other));
+			return true;
+		}
+	}
 	result = LogicalType::DOUBLE;
 	return true;
 }
