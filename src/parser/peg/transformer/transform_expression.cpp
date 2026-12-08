@@ -1438,9 +1438,40 @@ static bool HasNoType(const ParsedExpression &expr) {
 	return kind == LiteralKind::STRING || kind == LiteralKind::NULL_LITERAL;
 }
 
+static bool IsConstantPatternArray(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::OPERATOR ||
+	    expr.GetExpressionType() != ExpressionType::ARRAY_CONSTRUCTOR) {
+		return false;
+	}
+	auto &elements = expr.Cast<OperatorExpression>().GetChildren();
+	if (elements.empty()) {
+		return false;
+	}
+	for (auto &element : elements) {
+		if (element->GetExpressionClass() != ExpressionClass::CONSTANT ||
+		    element->Cast<ConstantExpression>().GetLiteral().kind != LiteralKind::STRING) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static unique_ptr<ParsedExpression> TransformPatternAnyAll(PEGTransformer &transformer, const string &op, bool is_any,
                                                            unique_ptr<ParsedExpression> text,
                                                            unique_ptr<ParsedExpression> patterns) {
+	if (text->GetExpressionClass() == ExpressionClass::COLUMN_REF && IsConstantPatternArray(*patterns)) {
+		vector<unique_ptr<ParsedExpression>> matches;
+		for (auto &element : patterns->Cast<OperatorExpression>().GetChildrenMutable()) {
+			auto pattern = make_uniq<CastExpression>(LogicalType::VARCHAR, std::move(element));
+			matches.push_back(MakePatternMatch(transformer, op, text->Copy(), std::move(pattern)));
+		}
+		if (matches.size() == 1) {
+			return std::move(matches[0]);
+		}
+		transformer.AddDepth(1);
+		return make_uniq<ConjunctionExpression>(
+		    is_any ? ExpressionType::CONJUNCTION_OR : ExpressionType::CONJUNCTION_AND, std::move(matches));
+	}
 	if (HasNoType(*text)) {
 		text = make_uniq<CastExpression>(LogicalType::VARCHAR, std::move(text));
 	}
