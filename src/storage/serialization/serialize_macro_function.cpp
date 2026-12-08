@@ -113,12 +113,16 @@ void ScalarMacroFunction::Serialize(Serializer &serializer) const {
 	if (serializer.ShouldSerialize(StorageVersion::SDB_V1)) {
 		serializer.WritePropertyWithDefault<bool>(16487, "query_body", query_body, false);
 	}
+	if (serializer.ShouldSerialize(StorageVersion::SDB_V1)) {
+		serializer.WritePropertyWithDefault<bool>(16585, "inlined_select", inlined_select, false);
+	}
 }
 
 unique_ptr<MacroFunction> ScalarMacroFunction::Deserialize(Deserializer &deserializer) {
 	auto result = duckdb::unique_ptr<ScalarMacroFunction>(new ScalarMacroFunction());
 	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(200, "expression", result->expression);
 	deserializer.ReadPropertyWithExplicitDefault<bool>(16487, "query_body", result->query_body, false);
+	deserializer.ReadPropertyWithExplicitDefault<bool>(16585, "inlined_select", result->inlined_select, false);
 	return std::move(result);
 }
 

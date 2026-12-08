@@ -2316,7 +2316,7 @@ struct FilterReorderSetting {
 	static constexpr const char *Description =
 	    "How far filter reordering may move conjuncts that can throw: 'never' does not reorder filters at all; 'safe' "
 	    "reorders only between them; 'fast' may move other conjuncts ahead of them, which can skip an error; 'always' "
-	    "orders by cost alone";
+	    "orders by cost alone. In every mode a volatile conjunct keeps its place and no conjunct moves across it";
 	static constexpr const char *InputType = "VARCHAR";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;
