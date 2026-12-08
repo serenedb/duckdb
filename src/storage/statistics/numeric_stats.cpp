@@ -409,6 +409,16 @@ Value NumericStats::Max(const BaseStatistics &stats) {
 	return NumericValueUnionToValue(stats.GetType(), NumericStats::GetDataUnsafe(stats).max);
 }
 
+bool NumericStats::TryGetLocalTimeBounds(const BaseStatistics &stats, dtime_t &min, dtime_t &max) {
+	if (stats.GetType().id() != LogicalTypeId::TIME_TZ || !NumericStats::GetDataUnsafe(stats).has_min ||
+	    !NumericStats::GetDataUnsafe(stats).has_max || GetMinUnsafe<int64_t>(stats) > GetMaxUnsafe<int64_t>(stats)) {
+		return false;
+	}
+	min = dtime_tz_t(uint64_t(GetMinUnsafe<int64_t>(stats))).time();
+	max = dtime_tz_t(uint64_t(GetMaxUnsafe<int64_t>(stats))).time();
+	return true;
+}
+
 Value NumericStats::MinOrNull(const BaseStatistics &stats) {
 	if (!NumericStats::HasMin(stats)) {
 		return Value(stats.GetType());

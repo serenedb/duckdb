@@ -84,6 +84,23 @@ static void SetNumericMinMax(BaseStatistics &stats, const Value &min, const Valu
 	}
 }
 
+static bool TryGetSourceBounds(const BaseStatistics &input, const LogicalType &target, Value &min, Value &max) {
+	dtime_t local_min;
+	dtime_t local_max;
+	if ((target.id() == LogicalTypeId::TIME || target.id() == LogicalTypeId::TIME_NS) &&
+	    NumericStats::TryGetLocalTimeBounds(input, local_min, local_max)) {
+		min = Value::TIME(local_min);
+		max = Value::TIME(local_max);
+		return true;
+	}
+	if (!HasNumericMinMax(input)) {
+		return false;
+	}
+	min = NumericMin(input);
+	max = NumericMax(input);
+	return true;
+}
+
 static unique_ptr<BaseStatistics> StatisticsOperationsNumericNumericCast(const BaseStatistics &input,
                                                                          const LogicalType &target) {
 	// Bail out if the stats are not numeric
@@ -95,11 +112,13 @@ static unique_ptr<BaseStatistics> StatisticsOperationsNumericNumericCast(const B
 		result.CopyBase(input);
 		return result.ToUnique();
 	}
-	if (!HasNumericMinMax(input)) {
+	Value source_min;
+	Value source_max;
+	if (!TryGetSourceBounds(input, target, source_min, source_max)) {
 		return nullptr;
 	}
-	auto min = NumericMin(input).DefaultTryCastAs(target);
-	auto max = NumericMax(input).DefaultTryCastAs(target);
+	auto min = source_min.DefaultTryCastAs(target);
+	auto max = source_max.DefaultTryCastAs(target);
 	if (!min || !max || !WidenByInfinities(input, target, *min, *max)) {
 		// overflow in cast: bailout
 		return nullptr;
