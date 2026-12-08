@@ -2,6 +2,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/literal.hpp"
@@ -342,10 +343,13 @@ static unique_ptr<TableRef> ExecuteJsonSerializedSqlBindReplace(ClientContext &c
 	if (stmts.size() != 1) {
 		throw BinderException("json_execute_serialized_sql expects exactly one statement");
 	}
-	if (deserialized.has_parameters && BindsParameters(context, *stmts[0]->node)) {
+	unique_ptr<SQLStatement> statement = std::move(stmts[0]);
+	Optimizer::OptimizeStatement(*input.binder, context, statement);
+	auto select = unique_ptr_cast<SQLStatement, SelectStatement>(std::move(statement));
+	if (deserialized.has_parameters && BindsParameters(context, *select->node)) {
 		throw BinderException("json_execute_serialized_sql cannot execute a statement with parameters");
 	}
-	return make_uniq<SubqueryRef>(std::move(stmts[0]));
+	return make_uniq<SubqueryRef>(std::move(select));
 }
 
 TableFunctionSet JSONFunctions::GetExecuteJsonSerializedSqlFunction() {
