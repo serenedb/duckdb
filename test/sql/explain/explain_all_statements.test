@@ -93,11 +93,15 @@ explain INSTALL json
 statement ok
 explain FORCE INSTALL json
 
-statement ok
+statement error
 explain UPDATE EXTENSIONS
+----
+UPDATE EXTENSIONS is not supported by SereneDB
 
-statement ok
+statement error
 explain UPDATE EXTENSIONS (json)
+----
+UPDATE EXTENSIONS is not supported by SereneDB
 
 statement ok
 explain BEGIN TRANSACTION
