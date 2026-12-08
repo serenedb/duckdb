@@ -111,3 +111,331 @@ query II
 SELECT * FROM outer_pair(nextval('in_inner_table_macro'))
 ----
 1	1
+
+statement ok
+CREATE MACRO two_rows() AS unnest([1, 2])
+
+statement ok
+CREATE SEQUENCE unnest_table_macro
+
+statement ok
+CREATE MACRO shifted(x) AS TABLE SELECT x + unnest([1, 2]) AS v
+
+query I
+SELECT v FROM shifted(nextval('unnest_table_macro')) ORDER BY v
+----
+2
+3
+
+statement ok
+CREATE SEQUENCE series_table_macro
+
+statement ok
+CREATE MACRO shifted_series(x) AS TABLE SELECT x + generate_series(1, 2) AS v
+
+query I
+SELECT v FROM shifted_series(nextval('series_table_macro')) ORDER BY v
+----
+2
+3
+
+statement ok
+CREATE SEQUENCE macro_table_macro
+
+statement ok
+CREATE MACRO shifted_rows(x) AS TABLE SELECT x + two_rows() AS v
+
+query I
+SELECT v FROM shifted_rows(nextval('macro_table_macro')) ORDER BY v
+----
+2
+3
+
+statement ok
+CREATE SEQUENCE unnest_setof_function
+
+statement ok
+CREATE FUNCTION shifted_set(x BIGINT) RETURNS SETOF BIGINT LANGUAGE sql AS 'SELECT x + unnest([1, 2])'
+
+query I
+SELECT * FROM shifted_set(nextval('unnest_setof_function')) ORDER BY 1
+----
+2
+3
+
+statement ok
+CREATE SEQUENCE series_setof_function
+
+statement ok
+CREATE FUNCTION shifted_series_set(x BIGINT) RETURNS SETOF BIGINT LANGUAGE sql AS 'SELECT x + generate_series(1, 2)'
+
+query I
+SELECT * FROM shifted_series_set(nextval('series_setof_function')) ORDER BY 1
+----
+2
+3
+
+statement ok
+CREATE SEQUENCE unnest_sql_function
+
+statement ok
+CREATE FUNCTION last_shifted(x BIGINT) RETURNS BIGINT LANGUAGE sql AS 'SELECT x + unnest([1, 2]) ORDER BY 1 DESC'
+
+query I
+SELECT last_shifted(nextval('unnest_sql_function'))
+----
+3
+
+query I
+SELECT currval('unnest_sql_function')
+----
+1
+
+statement ok
+CREATE SEQUENCE series_sql_function
+
+statement ok
+CREATE FUNCTION last_generated(x BIGINT) RETURNS BIGINT LANGUAGE sql AS 'SELECT x + generate_series(1, 2) ORDER BY 1 DESC'
+
+query I
+SELECT last_generated(nextval('series_sql_function'))
+----
+3
+
+query I
+SELECT currval('series_sql_function')
+----
+1
+
+statement ok
+CREATE SEQUENCE macro_sql_function
+
+statement ok
+CREATE FUNCTION last_of_two(x BIGINT) RETURNS BIGINT LANGUAGE sql AS 'SELECT x + two_rows() ORDER BY 1 DESC'
+
+query I
+SELECT last_of_two(nextval('macro_sql_function'))
+----
+3
+
+statement ok
+CREATE FUNCTION first_of_two(x BIGINT) RETURNS BIGINT LANGUAGE sql AS 'SELECT x + two_rows()'
+
+query I
+SELECT first_of_two(10)
+----
+11
+
+statement ok
+CREATE SEQUENCE unnest_macro
+
+statement ok
+CREATE MACRO plus_rows(x) AS x + unnest([1, 2])
+
+query I
+SELECT plus_rows(nextval('unnest_macro')) AS v ORDER BY v
+----
+2
+3
+
+statement ok
+CREATE SEQUENCE unnest_macro_per_row
+
+query I
+SELECT plus_rows(nextval('unnest_macro_per_row')) AS v FROM range(2) ORDER BY v
+----
+2
+3
+3
+4
+
+statement ok
+CREATE SEQUENCE series_macro
+
+statement ok
+CREATE MACRO plus_series(x) AS x + generate_series(1, 2)
+
+query I
+SELECT plus_series(nextval('series_macro')) AS v ORDER BY v
+----
+2
+3
+
+statement ok
+CREATE SEQUENCE subquery_macro
+
+statement ok
+CREATE MACRO plus_selected_rows(x) AS x + unnest((SELECT [1, 2]))
+
+query I
+SELECT plus_selected_rows(nextval('subquery_macro')) AS v ORDER BY v
+----
+2
+3
+
+statement ok
+CREATE SEQUENCE values_beside_unnest
+
+statement ok
+CREATE MACRO valued_plus_rows(x) AS (SELECT v FROM (VALUES (x)) t(v)) + unnest([1, 2])
+
+query I
+SELECT valued_plus_rows(nextval('values_beside_unnest')) AS v ORDER BY v
+----
+2
+3
+
+statement ok
+CREATE SEQUENCE beside_recursive_unnest
+
+statement ok
+CREATE MACRO beside_levels(x) AS unnest([x]) + unnest([[1], [2]], recursive := true)
+
+query I
+SELECT beside_levels(nextval('beside_recursive_unnest')) AS v ORDER BY v
+----
+2
+3
+
+statement ok
+CREATE MACRO two_numbers() AS TABLE SELECT unnest([1, 2]) AS n
+
+statement ok
+CREATE SEQUENCE table_macro_rows
+
+statement ok
+CREATE MACRO plus_table_rows(x) AS x + two_numbers()
+
+query I
+SELECT plus_table_rows(nextval('table_macro_rows')) AS v ORDER BY v
+----
+2
+3
+
+statement ok
+CREATE SEQUENCE table_macro_per_row
+
+statement ok
+CREATE MACRO numbered_rows(n) AS TABLE SELECT nextval('table_macro_per_row') AS v, i FROM range(n) t(i)
+
+query I
+SELECT (numbered_rows(2)).v AS v FROM range(2) ORDER BY v
+----
+1
+2
+3
+4
+
+statement ok
+CREATE SEQUENCE after_qualify
+
+query I
+SELECT plus_rows(nextval('after_qualify')) AS v FROM range(3) QUALIFY row_number() OVER () = 1 ORDER BY v
+----
+2
+3
+
+query I
+SELECT currval('after_qualify')
+----
+1
+
+statement ok
+CREATE MACRO self_corr(x) AS corr(x, x)
+
+query I
+SELECT abs(self_corr(random()) - 1) < 1e-9 FROM range(100)
+----
+true
+
+query I
+SELECT DISTINCT abs(self_corr(random()) OVER () - 1) < 1e-9 FROM range(100)
+----
+true
+
+statement ok
+CREATE MACRO correlation(a, b) AS corr(a, b)
+
+statement ok
+CREATE MACRO self_correlation(x) AS correlation(x, x)
+
+query I
+SELECT abs(self_correlation(random()) - 1) < 1e-9 FROM range(100)
+----
+true
+
+statement ok
+CREATE SEQUENCE in_filter
+
+statement ok
+CREATE MACRO filtered_sum(x) AS sum(x) FILTER (WHERE x > 1)
+
+query I
+SELECT filtered_sum(nextval('in_filter')) FROM range(3)
+----
+5
+
+statement ok
+CREATE SEQUENCE in_order
+
+statement ok
+CREATE MACRO ordered_list(x) AS list(x ORDER BY x % 2, x)
+
+query I
+SELECT ordered_list(nextval('in_order')) FROM range(3)
+----
+[2, 1, 3]
+
+statement ok
+CREATE SEQUENCE in_window_order
+
+statement ok
+CREATE MACRO running(x) AS sum(x) OVER (ORDER BY x % 2, x)
+
+query I
+SELECT running(nextval('in_window_order')) AS r FROM range(3) ORDER BY r
+----
+2
+3
+6
+
+statement ok
+CREATE SEQUENCE in_two_aggregates
+
+statement ok
+CREATE MACRO sum_and_max(x) AS sum(x) + max(x)
+
+query I
+SELECT sum_and_max(nextval('in_two_aggregates')) FROM range(3)
+----
+9
+
+statement ok
+CREATE SEQUENCE in_window_argument
+
+statement ok
+CREATE MACRO doubled_plus_count(x) AS x + count(*) + x
+
+query I
+SELECT sum(doubled_plus_count(nextval('in_window_argument'))) OVER () FROM range(3)
+----
+5
+
+statement ok
+CREATE SEQUENCE in_having
+
+statement ok
+CREATE MACRO odd_twice(x) AS x % 2 = 1 AND count(*) > 0 AND x % 2 = 1
+
+query I
+SELECT count(*) FROM range(3) HAVING odd_twice(nextval('in_having'))
+----
+3
+
+statement ok
+CREATE SEQUENCE in_qualify
+
+query II
+SELECT count(*), row_number() OVER () FROM range(3) QUALIFY odd_twice(nextval('in_qualify'))
+----
+3	1
