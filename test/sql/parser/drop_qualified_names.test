@@ -50,9 +50,9 @@ CREATE MACRO s.sm(a) AS a + 1;
 statement error
 DROP MACRO TABLE s.sm;
 ----
-<REGEX>:Catalog Error:.*Table Macro Function with name sm does not exist.*
+Catalog Error: could not find a function named "s.sm"
 
 statement error
 DROP MACRO TABLE s.tm1, s.tm2;
 ----
-Can only drop one object at a time
+Catalog Error: could not find a function named "s.tm1"

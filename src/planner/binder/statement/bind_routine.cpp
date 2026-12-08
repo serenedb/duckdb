@@ -47,7 +47,7 @@ static bool TakesParameterTypes(const CatalogEntry &entry, const vector<LogicalT
 optional_ptr<CatalogEntry> Binder::BindRoutine(const QualifiedName &name, RoutineReference &routine, AclMode use,
                                                OnEntryNotFound if_not_found, CatalogType type, bool every_overload,
                                                bool named_by_statement) {
-	auto &routine_name = name.Name().GetIdentifierName();
+	const auto routine_name = StringUtil::Join(name.Path(), ".");
 	const auto throw_not_unique = [&]() {
 		const auto kind =
 		    StringUtil::Lower(ParseInfo::RoutineKeyword(routine.include_functions, routine.include_procedures));
@@ -127,7 +127,7 @@ optional_ptr<CatalogEntry> Binder::BindRoutine(const QualifiedName &name, Routin
 	const bool procedure = overload ? overload->is_procedure : macro && macro->is_procedure;
 	if (postgres && (procedure ? !routine.include_procedures : !routine.include_functions)) {
 		throw CatalogException(Exception::InitializeExtraInfo("WRONG_OBJECT_TYPE", QueryLocation()),
-		                       StringUtil::Format("%s(%s) is not a %s", entry->name.GetIdentifierName(),
+		                       StringUtil::Format("%s(%s) is not a %s", routine_name,
 		                                          MacroFunction::ParameterTypesToString(
 		                                              overload ? overload->ParameterTypes() : routine.func_parameters),
 		                                          procedure ? "function" : "procedure"));
