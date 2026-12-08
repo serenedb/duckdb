@@ -377,7 +377,7 @@ DROP MACRO TABLE shared(INTEGER);
 statement error
 SELECT v FROM shared(7);
 ----
-<REGEX>:.*Table Function with name shared does not exist!.*
+<REGEX>:.*Macro shared\(\) does not support the supplied arguments.*
 
 query T
 SELECT shared();
