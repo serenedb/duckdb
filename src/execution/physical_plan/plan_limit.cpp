@@ -77,35 +77,10 @@ static optional_idx GetLimit(BoundLimitNode &limit_val, BoundLimitNode &offset_v
 	return optional_idx(total);
 }
 
-static bool CanUseLimitedDistinct(const PhysicalHashAggregate &hash_aggregate) {
-	if (hash_aggregate.grouped_aggregate_data.groups.empty()) {
-		return false;
-	}
-	if (hash_aggregate.grouping_sets.size() != 1) {
-		return false;
-	}
-	if (!hash_aggregate.grouped_aggregate_data.GetGroupingFunctions().empty()) {
-		return false;
-	}
-	if (!hash_aggregate.grouped_aggregate_data.aggregates.empty()) {
-		return false;
-	}
-	return true;
-}
-
 static void TrySetGroupLimit(PhysicalOperator &plan, idx_t limit) {
-	auto *child = &plan;
-	if (child->type == PhysicalOperatorType::PROJECTION && child->children.size() == 1) {
-		child = &child->children[0].get();
-	}
-	if (child->type != PhysicalOperatorType::HASH_GROUP_BY) {
-		return;
-	}
-	auto &hash_aggregate = child->Cast<PhysicalHashAggregate>();
-	auto &data = hash_aggregate.grouped_aggregate_data;
-	if (GroupedAggregateData::CanLimitGroups(data.groups, data.aggregates, hash_aggregate.grouping_sets,
-	                                         !data.GetGroupingFunctions().empty())) {
-		data.group_limit.limit = limit;
+	auto aggregate = PhysicalHashAggregate::GetLimitable(plan);
+	if (aggregate) {
+		aggregate->grouped_aggregate_data.group_limit.limit = limit;
 	}
 }
 
@@ -121,32 +96,15 @@ static PhysicalOperator &CreateLimitedDistinct(PhysicalPlanGenerator &generator,
 
 static PhysicalOperator *TryCreateLimitedDistinct(PhysicalPlanGenerator &generator, PhysicalOperator &plan,
                                                   idx_t limit) {
-	if (plan.type == PhysicalOperatorType::HASH_GROUP_BY) {
-		auto &hash_aggregate = plan.Cast<PhysicalHashAggregate>();
-		if (!CanUseLimitedDistinct(hash_aggregate)) {
-			return nullptr;
-		}
-		return &CreateLimitedDistinct(generator, hash_aggregate, limit);
+	auto aggregate = PhysicalHashAggregate::GetLimitable(plan);
+	if (!aggregate || !aggregate->grouped_aggregate_data.aggregates.empty()) {
+		return nullptr;
 	}
+	auto &limited = CreateLimitedDistinct(generator, *aggregate, limit);
 	if (plan.type != PhysicalOperatorType::PROJECTION) {
-		return nullptr;
+		return &limited;
 	}
-
 	auto &projection = plan.Cast<PhysicalProjection>();
-	if (projection.children.size() != 1) {
-		return nullptr;
-	}
-	auto &child = projection.children[0].get();
-	if (child.type != PhysicalOperatorType::HASH_GROUP_BY) {
-		return nullptr;
-	}
-
-	auto &hash_aggregate = child.Cast<PhysicalHashAggregate>();
-	if (!CanUseLimitedDistinct(hash_aggregate)) {
-		return nullptr;
-	}
-
-	auto &limited = CreateLimitedDistinct(generator, hash_aggregate, limit);
 	auto &new_projection = generator.Make<PhysicalProjection>(projection.types, std::move(projection.select_list),
 	                                                          projection.estimated_cardinality);
 	new_projection.children.push_back(limited);

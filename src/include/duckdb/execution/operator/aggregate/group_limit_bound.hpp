@@ -8,11 +8,8 @@
 
 #pragma once
 
-#include "duckdb/common/limits.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/sorting/sort_key_boundary.hpp"
-#include "duckdb/common/types/string_heap.hpp"
-#include "duckdb/common/types/vector_cache.hpp"
 #include "duckdb/execution/aggregate_hashtable.hpp"
 #include "duckdb/planner/group_limit.hpp"
 
@@ -25,35 +22,24 @@ public:
 	virtual bool Add(DataChunk &groups, const vector<OrderModifiers> &order) = 0;
 	virtual string_t LimitKey() = 0;
 	virtual void AppendKeys(string &bytes, vector<idx_t> &ends) = 0;
+	virtual void MayRepeat() = 0;
+};
 
-	void MayRepeat() {
-		may_repeat = true;
-	}
+class AdmittedGroups {
+public:
+	idx_t Add(GroupedAggregateHashTable &table, DataChunk &groups, DataChunk &payload,
+	          const unsafe_vector<idx_t> &filter, const SelectionVector &sel, idx_t admitted);
 
-protected:
-	explicit GroupBoundKeys(idx_t limit_p) : limit(limit_p), next_compaction(limit_p) {
-	}
-
-	const idx_t limit;
-	bool full = false;
-	bool may_repeat = false;
-	idx_t next_compaction;
+private:
+	DataChunk admitted_groups;
+	DataChunk admitted_payload;
 };
 
 class GroupLimitBound {
 public:
-	static constexpr idx_t MINIMUM_COMPACTION_BATCH = 128;
-
 	GroupLimitBound(const vector<LogicalType> &group_types, const GroupLimit &group_limit);
 
 	static unique_ptr<GroupLimitBound> TryCreate(const vector<LogicalType> &group_types, const GroupLimit &group_limit);
-	static idx_t NextCompaction(idx_t limit, idx_t kept) {
-		const auto filled = MaxValue(limit, kept);
-		return filled + MinValue(MaxValue(filled, MINIMUM_COMPACTION_BATCH), NumericLimits<idx_t>::Maximum() - filled);
-	}
-	static bool CompactAtChunkEnd(idx_t limit, idx_t size) {
-		return size / 2 >= limit;
-	}
 
 	bool Ordered() const {
 		return ordered;
@@ -76,6 +62,10 @@ public:
 
 	unique_ptr<GroupBoundKeys> CreateKeys(Allocator &allocator) const;
 	void Publish(GroupBoundKeys &keys);
+	void PublishKey(string_t key) {
+		D_ASSERT(ordered);
+		boundary.Update(key);
+	}
 	bool Freeze(vector<string_t> &keys);
 	void Reset();
 
@@ -93,36 +83,42 @@ private:
 	bool frozen DUCKDB_GUARDED_BY(lock) = false;
 };
 
+class GroupLimitBoundFilter {
+public:
+	GroupLimitBoundFilter(Allocator &allocator, const GroupLimitBound &bound);
+
+	idx_t Admit(const GroupLimitBound &bound, DataChunk &groups, SelectionVector &sel);
+	idx_t SelectBefore(DataChunk &ordered_groups, SelectionVector &sel);
+	bool Filtered() const {
+		return filtered;
+	}
+
+private:
+	SortKeyBoundaryFilter filter;
+	DataChunk ordered;
+	bool filtered = false;
+};
+
 class GroupLimitBoundSink {
 public:
 	GroupLimitBoundSink(Allocator &allocator, const GroupLimitBound &bound);
 
-	idx_t Select(GroupLimitBound &bound, DataChunk &groups, SelectionVector &sel);
+	idx_t Admit(const GroupLimitBound &bound, DataChunk &groups, SelectionVector &sel) {
+		return admission.Admit(bound, groups, sel);
+	}
 	void AddNewGroups(GroupLimitBound &bound, GroupedAggregateHashTable &ht, idx_t new_groups,
 	                  const vector<LogicalType> &group_types);
 
 private:
 	void Add(GroupLimitBound &bound, DataChunk &groups);
 
-	SortKeyBoundaryFilter filter;
+	GroupLimitBoundFilter admission;
 	DataChunk ordered;
-	bool filtered = false;
 	SelectionVector candidate_sel;
 	DataChunk candidate_groups;
 	DataChunk new_group_chunk;
 	unique_ptr<GroupBoundKeys> keys;
 	idx_t table_groups = 0;
-};
-
-class GroupLimitBoundSource {
-public:
-	GroupLimitBoundSource(Allocator &allocator, const GroupLimitBound &bound);
-
-	optional_idx Select(const GroupLimitBound &bound, DataChunk &groups, SelectionVector &sel);
-
-private:
-	SortKeyBoundaryFilter filter;
-	DataChunk ordered;
 };
 
 } // namespace duckdb

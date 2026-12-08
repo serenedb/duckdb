@@ -431,6 +431,23 @@ static void SaltIncrementAndWrap(idx_t &offset, const idx_t &salt, const idx_t &
 	offset &= capacity_mask;
 }
 
+void GroupedAggregateHashTable::InsertRow(const data_ptr_t row_location) {
+	const auto hash = Load<hash_t>(row_location + hash_offset);
+	const auto salt = ht_entry_t::ExtractSalt(hash);
+
+	// Find an empty entry
+	auto ht_offset = ApplyBitMask(hash);
+	D_ASSERT(ht_offset == hash % capacity);
+	while (entries[ht_offset].IsOccupied()) {
+		SaltIncrementAndWrap(ht_offset, salt, bitmask);
+	}
+	auto &entry = entries[ht_offset];
+	D_ASSERT(!entry.IsOccupied());
+	entry.SetSalt(salt);
+	entry.SetPointer(row_location);
+	D_ASSERT(entry.IsOccupied());
+}
+
 void GroupedAggregateHashTable::ReinsertTuples(PartitionedTupleData &data) {
 	for (auto &data_collection : data.GetPartitions()) {
 		if (data_collection->Count() == 0) {
@@ -439,22 +456,9 @@ void GroupedAggregateHashTable::ReinsertTuples(PartitionedTupleData &data) {
 		TupleDataChunkIterator iterator(*data_collection, TupleDataPinProperties::ALREADY_PINNED, false);
 		const auto row_locations = iterator.GetRowLocations();
 		do {
-			for (idx_t i = 0; i < iterator.GetCurrentChunkCount(); i++) {
-				const auto &row_location = row_locations[i];
-				const auto hash = Load<hash_t>(row_location + hash_offset);
-				const auto salt = ht_entry_t::ExtractSalt(hash);
-
-				// Find an empty entry
-				auto ht_offset = ApplyBitMask(hash);
-				D_ASSERT(ht_offset == hash % capacity);
-				while (entries[ht_offset].IsOccupied()) {
-					SaltIncrementAndWrap(ht_offset, salt, bitmask);
-				}
-				auto &entry = entries[ht_offset];
-				D_ASSERT(!entry.IsOccupied());
-				entry.SetSalt(salt);
-				entry.SetPointer(row_location);
-				D_ASSERT(entry.IsOccupied());
+			const auto chunk_count = iterator.GetCurrentChunkCount();
+			for (idx_t i = 0; i < chunk_count; i++) {
+				InsertRow(row_locations[i]);
 			}
 		} while (iterator.Next());
 	}
@@ -1501,8 +1505,10 @@ void GroupedAggregateHashTable::Combine(GroupedAggregateHashTable &other) {
 	auto other_partitioned_data = other.AcquirePartitionedData();
 	auto other_data = other_partitioned_data->GetUnpartitioned();
 	Combine(*other_data);
+	AdoptAllocators(other);
+}
 
-	// Inherit ownership to all stored aggregate allocators
+void GroupedAggregateHashTable::AdoptAllocators(GroupedAggregateHashTable &other) {
 	stored_allocators.emplace_back(other.aggregate_allocator);
 	for (const auto &stored_allocator : other.stored_allocators) {
 		stored_allocators.emplace_back(stored_allocator);
@@ -1686,7 +1692,7 @@ idx_t GroupedAggregateHashTable::CombineSliced(unique_ptr<TupleDataCollection> &
 	return group_count;
 }
 
-static vector<column_t> GroupColumns(const TupleDataLayout &layout) {
+vector<column_t> GroupedAggregateHashTable::GroupColumns(const TupleDataLayout &layout) {
 	vector<column_t> group_indexes(layout.ColumnCount() - 1);
 	for (idx_t i = 0; i < group_indexes.size(); i++) {
 		group_indexes[i] = i;
