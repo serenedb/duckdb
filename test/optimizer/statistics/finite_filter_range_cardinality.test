@@ -25,7 +25,7 @@ physical_plan	<REGEX>:(?s).*"Expression"[^}]*"Estimated Cardinality": "1000".*
 query II
 EXPLAIN (FORMAT JSON) SELECT b FROM finite_bounds WHERE b IN (4,13,4,NULL);
 ----
-physical_plan	<REGEX>:(?s).*"Filters"[^}]*"Estimated Cardinality": "1000".*
+physical_plan	<REGEX>:(?s).*"Column Filter"[^}]*"Estimated Cardinality": "1000".*
 
 query II
 EXPLAIN (FORMAT JSON) SELECT s FROM finite_bounds WHERE s IN ('v4','v9');

@@ -46,7 +46,7 @@ SELECT count(*) FROM noon WHERE {source}::{target} <> {noon_time};
 query II
 EXPLAIN SELECT count(*) FROM noon WHERE {source}::{target} = {noon_time};
 ----
-logical_opt	<!REGEX>:.*Empty Result.*
+logical_opt	<!REGEX>:.*EMPTY_RESULT.*
 
 endloop
 
@@ -153,7 +153,7 @@ SELECT count(*) FROM hours WHERE {source}::TIMETZ::TIME BETWEEN TIME '01:00:00' 
 query II
 EXPLAIN SELECT count(*) FROM hours WHERE {source}::TIMETZ::TIME > TIME '03:00:00';
 ----
-logical_opt	<!REGEX>:.*Empty Result.*
+logical_opt	<!REGEX>:.*EMPTY_RESULT.*
 
 query II
 SELECT s.min, s.max FROM (SELECT stats({source}::TIMETZ::TIME) s FROM hours LIMIT 1);
@@ -186,7 +186,7 @@ SELECT s.min, s.max FROM (SELECT stats(tzns::TIMESTAMPTZ) s FROM noon LIMIT 1);
 query II
 EXPLAIN SELECT count(*) FROM noon WHERE ns::DATE = DATE '2020-01-03';
 ----
-logical_opt	<REGEX>:.*Empty Result.*
+logical_opt	<REGEX>:.*EMPTY_RESULT.*
 
 statement ok
 CREATE TEMPORARY TABLE times AS
@@ -211,7 +211,7 @@ SELECT s.min, s.max FROM (SELECT stats(ttz::TIME) s FROM times LIMIT 1);
 query II
 EXPLAIN SELECT count(*) FROM times WHERE t::TIME_NS > TIME_NS '23:00:00.000000001';
 ----
-logical_opt	<REGEX>:.*Empty Result.*
+logical_opt	<REGEX>:.*EMPTY_RESULT.*
 
 # TIMETZ statistics are in the order of the stored value, the local time first, which the cast to TIME keeps.
 # The order of TIMETZ values in SQL is by their UTC time: 12:00:00+05 sorts before 09:30:00-08.
@@ -238,7 +238,7 @@ FROM (SELECT ttz::TIME AS t FROM offsets);
 query II
 EXPLAIN SELECT count(*) FROM offsets WHERE ttz::TIME > TIME '12:00:00';
 ----
-logical_opt	<REGEX>:.*Empty Result.*
+logical_opt	<REGEX>:.*EMPTY_RESULT.*
 
 # row groups of four hours each, from the day before 1970 into the day after
 statement ok

@@ -22,14 +22,14 @@ SELECT sum(v) FROM amounts JOIN keys USING(k) HAVING sum(v) > 10;
 query II
 EXPLAIN SELECT sum(v) FROM amounts JOIN keys USING(k) HAVING sum(v) > 180;
 ----
-physical_plan	<REGEX>:.*Empty Result.*
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
 
 query II
 EXPLAIN WITH grouped AS MATERIALIZED (
 	SELECT amounts.k, sum(v) AS total FROM amounts JOIN keys USING(k) GROUP BY amounts.k
 ) SELECT sum(total) FROM grouped HAVING sum(total) < 0;
 ----
-physical_plan	<REGEX>:.*Empty Result.*
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
 
 query I
 SELECT sum(v) FROM amounts POSITIONAL JOIN keys HAVING sum(v) > 40;
@@ -39,7 +39,7 @@ SELECT sum(v) FROM amounts POSITIONAL JOIN keys HAVING sum(v) > 40;
 query II
 EXPLAIN SELECT sum(v) FROM amounts POSITIONAL JOIN keys HAVING sum(v) > 90;
 ----
-physical_plan	<REGEX>:.*Empty Result.*
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
 
 # A fresh empty table has a zero maximum, unlike a table with deleted rows.
 statement ok
@@ -88,7 +88,7 @@ query II
 EXPLAIN SELECT sum(coalesce(l.v,r.v)) FROM left_row l FULL OUTER JOIN right_row r USING(k)
 HAVING sum(coalesce(l.v,r.v)) > 40;
 ----
-physical_plan	<REGEX>:.*Empty Result.*
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
 
 # Unknown-cardinality scans must not inherit another subtree's row bound.
 statement ok
@@ -194,7 +194,7 @@ EXPLAIN SELECT sum(k) FROM (
     GROUP BY GROUPING SETS ((i),(i),(i))
 ) g HAVING sum(k) > 100000000000000000000000000000000000000::HUGEINT;
 ----
-physical_plan	<!REGEX>:.*Empty Result.*
+physical_plan	<!REGEX>:.*EMPTY_RESULT.*
 
 # UNION accepts unsigned grouping-set bounds and withdraws bounds on overflow.
 query II
@@ -203,7 +203,7 @@ EXPLAIN SELECT sum(v) FROM (
 	UNION ALL SELECT 1::HUGEINT AS v FROM range(1) r(i)
 ) u HAVING sum(v) > 18446744073709551615::HUGEINT;
 ----
-physical_plan	<REGEX>:.*Empty Result.*
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
 
 query II
 EXPLAIN SELECT sum(v) FROM (
@@ -211,4 +211,4 @@ EXPLAIN SELECT sum(v) FROM (
 	UNION ALL SELECT 1::HUGEINT AS v FROM range(2) r(i)
 ) u HAVING sum(v) > 18446744073709551615::HUGEINT;
 ----
-physical_plan	<!REGEX>:.*Empty Result.*
+physical_plan	<!REGEX>:.*EMPTY_RESULT.*

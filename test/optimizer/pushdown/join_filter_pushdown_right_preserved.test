@@ -40,7 +40,7 @@ SELECT count(*) FROM (
     SELECT o.k FROM join_filter_lineitem l RIGHT JOIN join_filter_orders o ON l.k = o.k
 ) p JOIN join_filter_keys f ON p.k = f.k;
 ----
-analyzed_plan	<REGEX>:(?s).*"Join Type": "RIGHT".*"Table": "[^"]*[.]join_filter_orders"[^}]*"Dynamic Filters": [^}]*k IN (PRF|BF)\(k\).*
+analyzed_plan	<REGEX>:(?s).*"Join Type": "RIGHT".*"Table": "[^"]*[.]join_filter_orders"[^}]*"Dynamic Column Filter": [^}]*k IN (PRF|BF)\(k\).*
 
 query I
 SELECT count(*) FROM (
@@ -55,7 +55,7 @@ SELECT count(*) FROM (
     SELECT s.k FROM join_filter_small s SEMI JOIN join_filter_big b ON s.k = b.k
 ) p JOIN join_filter_keys f ON p.k = f.k;
 ----
-analyzed_plan	<REGEX>:(?s).*"Join Type": "RIGHT_SEMI".*"Table": "[^"]*[.]join_filter_small"[^}]*"Dynamic Filters": [^}]*k IN (PRF|BF)\(k\).*
+analyzed_plan	<REGEX>:(?s).*"Join Type": "RIGHT_SEMI".*"Table": "[^"]*[.]join_filter_small"[^}]*"Dynamic Column Filter": [^}]*k IN (PRF|BF)\(k\).*
 
 query I
 SELECT count(*) FROM (
@@ -70,7 +70,7 @@ SELECT count(*) FROM (
     SELECT s.k FROM join_filter_small s ANTI JOIN join_filter_big b ON s.k = b.k
 ) p JOIN join_filter_keys f ON p.k = f.k;
 ----
-analyzed_plan	<REGEX>:(?s).*"Join Type": "RIGHT_ANTI".*"Table": "[^"]*[.]join_filter_small"[^}]*"Dynamic Filters": [^}]*k IN (PRF|BF)\(k\).*
+analyzed_plan	<REGEX>:(?s).*"Join Type": "RIGHT_ANTI".*"Table": "[^"]*[.]join_filter_small"[^}]*"Dynamic Column Filter": [^}]*k IN (PRF|BF)\(k\).*
 
 query I
 SELECT count(*) FROM (

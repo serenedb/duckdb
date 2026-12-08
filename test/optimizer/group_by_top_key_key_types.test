@@ -90,142 +90,142 @@ SET disabled_optimizers = '';
 query II
 EXPLAIN SELECT k, count(*) FROM td GROUP BY k ORDER BY k LIMIT 2
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k, count(*) FROM tf GROUP BY k ORDER BY k DESC LIMIT 2
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT s, count(*) FROM ts GROUP BY s ORDER BY s LIMIT 2
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT l, count(*) FROM ts GROUP BY l ORDER BY l LIMIT 2
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT l, st, count(*) FROM tl GROUP BY l, st ORDER BY l DESC, st NULLS FIRST LIMIT 7
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 # a group key that is an expression with a DOUBLE result is the group key itself
 query II
 EXPLAIN SELECT k / 7.0 AS q, count(*) FROM te GROUP BY q ORDER BY q LIMIT 2
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 # an expression over a DOUBLE / FLOAT group key: 1 / -0.0 is not 1 / 0.0, although both rows are in one group
 query II
 EXPLAIN SELECT k, count(*) FROM td GROUP BY k ORDER BY 1.0 / k LIMIT 1
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k, count(*) FROM tf GROUP BY k ORDER BY 1.0 / k LIMIT 1
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k, count(*) FROM td GROUP BY k ORDER BY k::VARCHAR LIMIT 2
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k, count(*) FROM td GROUP BY k ORDER BY signbit(k), k LIMIT 2
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 # ... also inside a nested key
 query II
 EXPLAIN SELECT s, count(*) FROM ts GROUP BY s ORDER BY 1.0 / s.a LIMIT 1
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT l, count(*) FROM ts GROUP BY l ORDER BY 1.0 / l[1] LIMIT 1
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 # an expression that only reads the exact key of several keys passes; one that reads the DOUBLE key does not
 query II
 EXPLAIN SELECT k, d, count(*) FROM te GROUP BY k, d ORDER BY k + 1 LIMIT 2
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k, d, count(*) FROM te GROUP BY k, d ORDER BY k + d LIMIT 2
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 # INTERVAL (equal values have different sort keys) and TIME WITH TIME ZONE are not among the supported key types
 query II
 EXPLAIN SELECT k, count(*) FROM ti GROUP BY k ORDER BY k LIMIT 2
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k, count(*) FROM tz GROUP BY k ORDER BY k LIMIT 2
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k, count(*), sum(v) FROM ti GROUP BY k LIMIT 2
 ----
-logical_opt	<!REGEX>:.*Top N.*
+logical_opt	<!REGEX>:.*TOP_N.*
 
 query II
 EXPLAIN SELECT k, count(*), sum(v) FROM tz GROUP BY k LIMIT 2
 ----
-logical_opt	<!REGEX>:.*Top N.*
+logical_opt	<!REGEX>:.*TOP_N.*
 
 # ... also as the result of an expression over an exact key
 query II
 EXPLAIN SELECT k, count(*) FROM te GROUP BY k ORDER BY to_days(k) LIMIT 2
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 # a LIMIT without ORDER BY skips a key of such a type for the next one
 query II
 EXPLAIN SELECT k, v % 3 AS m, count(*), sum(v) FROM ti GROUP BY k, v % 3 LIMIT 2
 ----
-logical_opt	<!REGEX>:.*Top N.*
+logical_opt	<!REGEX>:.*TOP_N.*
 
 query II
 EXPLAIN SELECT ti.k, te.k, count(*), sum(ti.v) FROM ti JOIN te ON ti.v = te.v GROUP BY ti.k, te.k LIMIT 2
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 # an expression over an exact key that cannot throw
 query II
 EXPLAIN SELECT k, count(*) FROM te GROUP BY k ORDER BY k + 1 LIMIT 2
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k, count(*) FROM te GROUP BY k ORDER BY k::DOUBLE / 7 LIMIT 2
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 # ... and one that can (the cast overflows for the larger keys)
 query II
 EXPLAIN SELECT k, count(*) FROM te GROUP BY k ORDER BY (k * 1000)::SMALLINT LIMIT 2
 ----
-logical_opt	<!REGEX>:.*Top Key Filter.*
+logical_opt	<!REGEX>:.*TOP_KEY_FILTER.*
 
 # exact key types of other kinds
 query II
 EXPLAIN SELECT dt, count(*) FROM te GROUP BY dt ORDER BY dt DESC LIMIT 2
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT s, count(*) FROM te GROUP BY s ORDER BY s LIMIT 2
 ----
-logical_opt	<REGEX>:.*Top Key Filter.*
+logical_opt	<REGEX>:.*TOP_KEY_FILTER.*
 
 # ---------------------------------------------------------------------------------------------------------------
 # Results: hand-checked rows, the same with the rule disabled and enabled, with one and eight threads

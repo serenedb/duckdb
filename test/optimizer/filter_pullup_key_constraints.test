@@ -16,7 +16,7 @@ SELECT count(*) FROM (SELECT k, sum(v) AS n FROM key_source WHERE k <> 7 GROUP B
 query II
 EXPLAIN (FORMAT JSON) SELECT sum(n) FROM (SELECT k, sum(v) AS n FROM key_source WHERE k <> 7 GROUP BY k) p JOIN key_target t USING (k);
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Filters": [^}]*k != 7.*
+physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Column Filter": [^}]*k != 7.*
 
 # Aggregate windows preserve their arguments and the complete surviving partitions.
 query I
@@ -27,7 +27,7 @@ SELECT sum(n) FROM (SELECT k, sum(v) OVER (PARTITION BY k) AS n FROM key_source 
 query II
 EXPLAIN (FORMAT JSON) SELECT sum(n) FROM (SELECT k, sum(v) OVER (PARTITION BY k) AS n FROM key_source WHERE k <> 7) p JOIN key_target t USING (k);
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Filters": [^}]*k != 7.*
+physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Column Filter": [^}]*k != 7.*
 
 query I
 SELECT count(*) FROM (SELECT DISTINCT k FROM key_source WHERE k <> 7) p JOIN key_target t USING (k);
@@ -37,7 +37,7 @@ SELECT count(*) FROM (SELECT DISTINCT k FROM key_source WHERE k <> 7) p JOIN key
 query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM (SELECT DISTINCT k FROM key_source WHERE k <> 7) p JOIN key_target t USING (k);
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Filters": [^}]*k != 7.*
+physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Column Filter": [^}]*k != 7.*
 
 # Only exact common facts escape UNION branches.
 query I
@@ -48,7 +48,7 @@ SELECT count(*) FROM (SELECT k FROM key_source WHERE k <> 7 UNION ALL SELECT k F
 query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM (SELECT k FROM key_source WHERE k <> 7 UNION ALL SELECT k FROM key_source WHERE k <> 7 AND v = 1) p JOIN key_target t USING (k);
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Filters": [^}]*k != 7.*
+physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Column Filter": [^}]*k != 7.*
 
 query I
 SELECT count(*) FROM (SELECT k FROM key_source WHERE k <> 7 UNION SELECT k FROM key_source WHERE k <> 7 AND v = 1) p JOIN key_target t USING (k);
@@ -69,7 +69,7 @@ SELECT count(*) FROM (SELECT k AS alias FROM (SELECT k FROM key_source WHERE k <
 query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM (SELECT k AS alias FROM (SELECT k FROM key_source WHERE k <> 7 EXCEPT ALL SELECT k FROM key_source WHERE v = 1)) p JOIN key_target t ON p.alias = t.k;
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Filters": [^}]*k != 7.*
+physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Column Filter": [^}]*k != 7.*
 
 statement ok
 CREATE TABLE nullable_keys(k INTEGER, v INTEGER);
@@ -175,12 +175,12 @@ A
 query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM (SELECT k AS alias FROM (SELECT k FROM key_source WHERE k <> 7 EXCEPT SELECT k FROM key_source WHERE v = 1 AND k = 8)) p JOIN key_target t ON p.alias = t.k;
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Filters": [^}]*k != 7.*
+physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Column Filter": [^}]*k != 7.*
 
 query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM (SELECT k AS alias FROM (SELECT k FROM key_source INTERSECT SELECT k FROM key_source WHERE k <> 7)) p JOIN key_target t ON p.alias = t.k;
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Filters": [^}]*k != 7.*
+physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Column Filter": [^}]*k != 7.*
 
 query I
 SELECT count(*) FROM (SELECT k AS alias FROM (SELECT k FROM key_source WHERE k <> 7 EXCEPT SELECT k FROM key_source WHERE v = 1 AND k = 8)) p JOIN key_target t ON p.alias = t.k;
@@ -196,7 +196,7 @@ SELECT count(*) FROM (SELECT k AS alias FROM (SELECT k FROM key_source INTERSECT
 query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM (SELECT k FROM key_source WHERE k IN (2, 8) GROUP BY k) p JOIN key_target t USING (k);
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Filters": [^}]*k IN.*
+physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Column Filter": [^}]*k IN.*
 
 # The compared operand can be matched even when a DOUBLE constant remains in the comparison.
 statement ok
@@ -209,7 +209,7 @@ CREATE TABLE floating_targets AS SELECT k FROM floating_keys;
 query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM (SELECT floor(k) AS k FROM floating_keys WHERE floor(k) > 7.0::DOUBLE) p JOIN floating_targets t USING (k);
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*floating_targets"[^}]*"Filters": [^}]*k (> 7\.0|>= 8\.0).*
+physical_plan	<REGEX>:.*"Table": "[^"]*floating_targets"[^}]*"Column Filter": [^}]*k (> 7\.0|>= 8\.0).*
 
 statement ok
 CREATE TABLE null_target AS SELECT * FROM nullable_keys;
@@ -222,7 +222,7 @@ SELECT count(*) FROM null_target t SEMI JOIN (SELECT k FROM nullable_keys WHERE 
 query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM null_target t SEMI JOIN (SELECT k FROM nullable_keys WHERE k IS NULL GROUP BY k) p ON p.k IS NOT DISTINCT FROM t.k;
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*null_target"[^}]*"Filters": [^}]*IS NULL.*
+physical_plan	<REGEX>:.*"Table": "[^"]*null_target"[^}]*"Column Filter": [^}]*IS NULL.*
 
 query I
 SELECT count(*) FROM null_target t SEMI JOIN (SELECT k FROM nullable_keys WHERE k IS NULL OR k = 2 GROUP BY k) p ON p.k IS NOT DISTINCT FROM t.k;
@@ -249,7 +249,7 @@ SELECT count(*) FROM (SELECT k, v, count(*) n FROM key_source WHERE k <> 7 GROUP
 query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM (SELECT k, v, count(*) n FROM key_source WHERE k <> 7 GROUP BY GROUPING SETS ((k), (k, v))) p JOIN key_target t USING (k);
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Filters": [^}]*k != 7.*
+physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Column Filter": [^}]*k != 7.*
 
 # Computed keys compose with projection export and retain the unrelated input predicate.
 statement ok
@@ -266,7 +266,7 @@ SELECT sum(n) FROM (SELECT length(s) AS k, sum(v) AS n FROM text_keys WHERE leng
 query II
 EXPLAIN (FORMAT JSON) SELECT sum(n) FROM (SELECT length(s) AS k, sum(v) AS n FROM text_keys WHERE length(s) = 2 AND v = 1 GROUP BY length(s)) p JOIN key_target t USING (k);
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Filters": [^}]*CAST\(k AS BIGINT\) = 2.*
+physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Column Filter": [^}]*CAST\(k AS BIGINT\) = 2.*
 
 query I
 SELECT sum(n) FROM (SELECT length(s) AS k, sum(v) OVER (PARTITION BY length(s)) AS n FROM text_keys WHERE length(s) = 2 AND v = 1) p JOIN key_target t USING (k);
@@ -310,4 +310,4 @@ SELECT currval('window_calls');
 query II
 EXPLAIN (FORMAT JSON) SELECT sum(n) FROM (SELECT k, sum(v) AS n FROM key_source WHERE k <> 7 GROUP BY k, k <> 7, 7 + 0) p JOIN key_target t USING (k);
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Filters": [^}]*k != 7.*
+physical_plan	<REGEX>:.*"Table": "[^"]*key_target"[^}]*"Column Filter": [^}]*k != 7.*

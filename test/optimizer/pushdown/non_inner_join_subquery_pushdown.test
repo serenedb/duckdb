@@ -22,7 +22,7 @@ FROM q LEFT JOIN fact c
  AND contains(c.payload, q.f)
 GROUP BY 1;
 ----
-physical_plan	<REGEX>:.*Condition: contains\(payload, f\)\n.*Join Type: SEMI;.*\n *SEQ_SCAN [^\n]*Table: [^\n]*\.fact;[^\n]*Filters: [^\n]*ts >= [^\n]*ts < .*
+physical_plan	<REGEX>:.*Condition: contains\(payload, f\)\n.*Join Type: SEMI;.*\n *SEQ_SCAN [^\n]*Table: [^\n]*\.fact;[^\n]*Column Filter: [^\n]*ts >= [^\n]*ts < .*
 
 query III
 SELECT count(*), count(*) FILTER (WHERE matches > 0), sum(matches) FROM (

@@ -12,17 +12,17 @@ CREATE TABLE ints_b AS SELECT range AS i FROM range(50);
 query II
 EXPLAIN SELECT * FROM ints_a SEMI JOIN ints_b USING (i) WHERE i = 7;
 ----
-physical_plan	<REGEX>:.*Filters: i = 7.*Filters: i = 7.*
+physical_plan	<REGEX>:.*Column Filter: i = 7.*Column Filter: i = 7.*
 
 query II
 EXPLAIN SELECT * FROM ints_a ANTI JOIN ints_b USING (i) WHERE i = 7;
 ----
-physical_plan	<REGEX>:.*Filters: i = 7.*Filters: i = 7.*
+physical_plan	<REGEX>:.*Column Filter: i = 7.*Column Filter: i = 7.*
 
 query II
 EXPLAIN SELECT * FROM ints_a SEMI JOIN ints_b ON ints_a.i IS NOT DISTINCT FROM ints_b.i WHERE ints_a.i BETWEEN 3 AND 5;
 ----
-physical_plan	<REGEX>:.*Filters: \(i >= 3\) AND \(i <= 5\).*Filters: \(i >= 3\) AND \(i <= 5\).*
+physical_plan	<REGEX>:.*Column Filter: \(i >= 3\) AND \(i <= 5\).*Column Filter: \(i >= 3\) AND \(i <= 5\).*
 
 query I
 SELECT * FROM ints_a SEMI JOIN ints_b USING (i) WHERE i = 7;
@@ -38,13 +38,13 @@ SELECT count(*) FROM ints_a ANTI JOIN ints_b USING (i) WHERE i = 7 OR i = 70;
 query II
 EXPLAIN SELECT * FROM ints_a SEMI JOIN (SELECT * FROM ints_b WHERE i = 7) b ON ints_a.i IS NOT DISTINCT FROM b.i;
 ----
-physical_plan	<REGEX>:.*Filters: i = 7.*Filters: i = 7.*
+physical_plan	<REGEX>:.*Column Filter: i = 7.*Column Filter: i = 7.*
 
 # also through a window, when every window expression partitions by the filtered columns
 query II
 EXPLAIN SELECT * FROM (SELECT i, row_number() OVER (PARTITION BY i) AS rn FROM ints_a WHERE i = 7) a SEMI JOIN ints_b ON a.i IS NOT DISTINCT FROM ints_b.i;
 ----
-physical_plan	<REGEX>:.*Filters: i = 7.*Filters: i = 7.*
+physical_plan	<REGEX>:.*Column Filter: i = 7.*Column Filter: i = 7.*
 
 query II
 SELECT count(*), sum(rn) FROM (SELECT i, p, row_number() OVER (PARTITION BY p ORDER BY i) AS rn FROM (SELECT i, i % 2 AS p FROM ints_a) WHERE i < 10) a SEMI JOIN ints_b ON a.i IS NOT DISTINCT FROM ints_b.i;

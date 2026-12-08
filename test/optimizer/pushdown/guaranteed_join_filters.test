@@ -127,17 +127,17 @@ SET explain_output = 'optimized_only';
 query II
 EXPLAIN SELECT lhs.i FROM lhs SEMI JOIN (SELECT i FROM rhs WHERE i <> 7 ORDER BY i LIMIT 10) r USING (i);
 ----
-logical_opt	<REGEX>:(?s).*Filters: i != 7 *│[^\n]*\n[^\n]*│ Table: \S*lhs .*
+logical_opt	<REGEX>:(?s).*Column Filter: i != 7 *│[^\n]*\n[^\n]*│ Table: \S*lhs .*
 
 query II
 EXPLAIN SELECT i FROM lhs WHERE i IN (SELECT i FROM rhs WHERE i <> 7 ORDER BY i LIMIT 10);
 ----
-logical_opt	<REGEX>:(?s).*Filters: i != 7 *│[^\n]*\n[^\n]*│ Table: \S*lhs .*
+logical_opt	<REGEX>:(?s).*Column Filter: i != 7 *│[^\n]*\n[^\n]*│ Table: \S*lhs .*
 
 query II
 EXPLAIN SELECT lhs.i FROM lhs ANTI JOIN (SELECT i FROM rhs WHERE i <> 7 ORDER BY i LIMIT 10) r USING (i);
 ----
-logical_opt	<!REGEX>:(?s).*Filters: i != 7 *│[^\n]*\n[^\n]*│ Table: \S*lhs .*
+logical_opt	<!REGEX>:(?s).*Column Filter: i != 7 *│[^\n]*\n[^\n]*│ Table: \S*lhs .*
 
 statement ok
 RESET explain_output;

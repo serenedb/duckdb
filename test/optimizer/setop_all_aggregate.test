@@ -43,40 +43,40 @@ CREATE TABLE typed_r AS SELECT k::BIGINT AS k, k::DECIMAL(9,3) AS d, (DATE '2024
 query II
 EXPLAIN SELECT * FROM l EXCEPT ALL SELECT * FROM r
 ----
-physical_plan	<REGEX>:.*Unnest.*Unnest.*Group By.*Union.*
+physical_plan	<REGEX>:.*UNNEST.*UNNEST.*GROUP_BY.*UNION.*
 
 query II
 EXPLAIN SELECT * FROM l EXCEPT ALL SELECT * FROM r
 ----
-physical_plan	<!REGEX>:.*(Window|Join).*
+physical_plan	<!REGEX>:.*(WINDOW|JOIN).*
 
 query II
 EXPLAIN SELECT * FROM l INTERSECT ALL SELECT * FROM r
 ----
-physical_plan	<REGEX>:.*Unnest.*Unnest.*Group By.*Union.*
+physical_plan	<REGEX>:.*UNNEST.*UNNEST.*GROUP_BY.*UNION.*
 
 query II
 EXPLAIN SELECT * FROM l INTERSECT ALL SELECT * FROM r
 ----
-physical_plan	<!REGEX>:.*(Window|Join).*
+physical_plan	<!REGEX>:.*(WINDOW|JOIN).*
 
 # nested types whose leaves qualify
 query II
 EXPLAIN SELECT * FROM nested_l EXCEPT ALL SELECT * FROM nested_r
 ----
-physical_plan	<REGEX>:.*Unnest.*Group By.*Union.*
+physical_plan	<REGEX>:.*UNNEST.*GROUP_BY.*UNION.*
 
 # the casts of the set operation apply below the aggregate
 query II
 EXPLAIN SELECT * FROM typed_l INTERSECT ALL SELECT * FROM typed_r
 ----
-physical_plan	<REGEX>:.*Unnest.*Group By.*Union.*
+physical_plan	<REGEX>:.*UNNEST.*GROUP_BY.*UNION.*
 
 # both set operations of a chain
 query II
 EXPLAIN (SELECT * FROM l EXCEPT ALL SELECT * FROM r) INTERSECT ALL SELECT * FROM l
 ----
-physical_plan	<REGEX>:.*Unnest.*Group By.*Union.*Unnest.*Group By.*Union.*
+physical_plan	<REGEX>:.*UNNEST.*GROUP_BY.*UNION.*UNNEST.*GROUP_BY.*UNION.*
 
 # ---- Filters move around the set operation before it becomes an aggregate or a join ---------------------------------
 
@@ -90,40 +90,40 @@ CREATE TABLE ints_b AS SELECT range AS i, range % 5 AS j FROM range(50);
 query II
 EXPLAIN SELECT * FROM (SELECT i FROM ints_a EXCEPT ALL SELECT i FROM ints_b) WHERE i = 7
 ----
-physical_plan	<REGEX>:.*Unnest.*Group By.*Union.*Filters: i = 7.*Filters: i = 7.*
+physical_plan	<REGEX>:.*UNNEST.*GROUP_BY.*UNION.*Column Filter: i = 7.*Column Filter: i = 7.*
 
 query II
 EXPLAIN SELECT * FROM (SELECT i FROM ints_a INTERSECT ALL SELECT i FROM ints_b) WHERE i = 7
 ----
-physical_plan	<REGEX>:.*Unnest.*Group By.*Union.*Filters: i = 7.*Filters: i = 7.*
+physical_plan	<REGEX>:.*UNNEST.*GROUP_BY.*UNION.*Column Filter: i = 7.*Column Filter: i = 7.*
 
 query II
 EXPLAIN SELECT * FROM (SELECT i, j FROM ints_a EXCEPT ALL SELECT i, j FROM ints_b) WHERE i BETWEEN 3 AND 5 AND j IN (1, 2)
 ----
-physical_plan	<REGEX>:.*Unnest.*Group By.*Union.*Filters: \(i >= 3\) AND \(i <= 5\).*Filters: \(i >= 3\) AND \(i <= 5\).*
+physical_plan	<REGEX>:.*UNNEST.*GROUP_BY.*UNION.*Column Filter: \(i >= 3\) AND \(i <= 5\).*Column Filter: \(i >= 3\) AND \(i <= 5\).*
 
 # a filter inside the left input reaches the right input
 query II
 EXPLAIN SELECT i FROM ints_a WHERE i = 7 EXCEPT ALL SELECT i FROM ints_b
 ----
-physical_plan	<REGEX>:.*Unnest.*Group By.*Union.*Filters: i = 7.*Filters: i = 7.*
+physical_plan	<REGEX>:.*UNNEST.*GROUP_BY.*UNION.*Column Filter: i = 7.*Column Filter: i = 7.*
 
 query II
 EXPLAIN SELECT i FROM ints_a WHERE i = 7 INTERSECT ALL SELECT i FROM ints_b
 ----
-physical_plan	<REGEX>:.*Unnest.*Group By.*Union.*Filters: i = 7.*Filters: i = 7.*
+physical_plan	<REGEX>:.*UNNEST.*GROUP_BY.*UNION.*Column Filter: i = 7.*Column Filter: i = 7.*
 
 # a filter inside the right input reaches the left input of INTERSECT ALL, whose rows all have an equal row there ..
 query II
 EXPLAIN SELECT i FROM ints_a INTERSECT ALL SELECT i FROM ints_b WHERE i = 7
 ----
-physical_plan	<REGEX>:.*Unnest.*Group By.*Union.*Filters: i = 7.*Filters: i = 7.*
+physical_plan	<REGEX>:.*UNNEST.*GROUP_BY.*UNION.*Column Filter: i = 7.*Column Filter: i = 7.*
 
 # .. but not the left input of EXCEPT ALL, which keeps the rows without an equal row
 query II
 EXPLAIN SELECT i FROM ints_a EXCEPT ALL SELECT i FROM ints_b WHERE i = 7
 ----
-physical_plan	<!REGEX>:.*Filters: i = 7.*Filters: i = 7.*
+physical_plan	<!REGEX>:.*Column Filter: i = 7.*Column Filter: i = 7.*
 
 # the same for a set operation that becomes the join: a DOUBLE column
 statement ok
@@ -135,22 +135,22 @@ CREATE TABLE dbl_b AS SELECT range::DOUBLE AS d FROM range(50);
 query II
 EXPLAIN SELECT * FROM (SELECT d FROM dbl_a EXCEPT ALL SELECT d FROM dbl_b) WHERE d = 7
 ----
-physical_plan	<REGEX>:.*Join.*Filters: d = 7.0.*Filters: d = 7.0.*
+physical_plan	<REGEX>:.*JOIN.*Column Filter: d = 7.0.*Column Filter: d = 7.0.*
 
 query II
 EXPLAIN SELECT d FROM dbl_a WHERE d = 7 INTERSECT ALL SELECT d FROM dbl_b
 ----
-physical_plan	<REGEX>:.*Join.*Filters: d = 7.0.*Filters: d = 7.0.*
+physical_plan	<REGEX>:.*JOIN.*Column Filter: d = 7.0.*Column Filter: d = 7.0.*
 
 query II
 EXPLAIN SELECT d FROM dbl_a INTERSECT ALL SELECT d FROM dbl_b WHERE d = 7
 ----
-physical_plan	<REGEX>:.*Join.*Filters: d = 7.0.*Filters: d = 7.0.*
+physical_plan	<REGEX>:.*JOIN.*Column Filter: d = 7.0.*Column Filter: d = 7.0.*
 
 query II
 EXPLAIN SELECT d FROM dbl_a EXCEPT ALL SELECT d FROM dbl_b WHERE d = 7
 ----
-physical_plan	<!REGEX>:.*Filters: d = 7.0.*Filters: d = 7.0.*
+physical_plan	<!REGEX>:.*Column Filter: d = 7.0.*Column Filter: d = 7.0.*
 
 # ---- Few distinct rows with many copies keep the join ---------------------------------------------------------------
 
@@ -164,23 +164,23 @@ SET threads = 4;
 query II
 EXPLAIN SELECT g FROM few_groups EXCEPT ALL SELECT g FROM few_groups WHERE u < 10
 ----
-physical_plan	<REGEX>:.*Join.*Window.*
+physical_plan	<REGEX>:.*JOIN.*WINDOW.*
 
 query II
 EXPLAIN SELECT g, g + 1, 'x' FROM few_groups INTERSECT ALL SELECT g, g + 1, 'x' FROM few_groups WHERE u < 10
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*
 
 # many groups, or one thread: the aggregate
 query II
 EXPLAIN SELECT u FROM few_groups EXCEPT ALL SELECT u FROM few_groups WHERE u < 10
 ----
-physical_plan	<REGEX>:.*Unnest.*Group By.*Union.*
+physical_plan	<REGEX>:.*UNNEST.*GROUP_BY.*UNION.*
 
 query II
 EXPLAIN SELECT g, u FROM few_groups EXCEPT ALL SELECT g, u FROM few_groups WHERE u < 10
 ----
-physical_plan	<REGEX>:.*Unnest.*Group By.*Union.*
+physical_plan	<REGEX>:.*UNNEST.*GROUP_BY.*UNION.*
 
 statement ok
 SET threads = 1;
@@ -188,7 +188,7 @@ SET threads = 1;
 query II
 EXPLAIN SELECT g FROM few_groups EXCEPT ALL SELECT g FROM few_groups WHERE u < 10
 ----
-physical_plan	<REGEX>:.*Unnest.*Group By.*Union.*
+physical_plan	<REGEX>:.*UNNEST.*GROUP_BY.*UNION.*
 
 query II
 SELECT g, count(*) FROM (SELECT g FROM few_groups EXCEPT ALL SELECT g FROM few_groups WHERE u < 10) GROUP BY g ORDER BY g
@@ -216,12 +216,12 @@ SET threads = 4;
 query II
 EXPLAIN SELECT x FROM (SELECT i % 10 AS x FROM range(2000) t(i) EXCEPT ALL SELECT 1 FROM range(3))
 ----
-physical_plan	<REGEX>:.*Join.*Window.*
+physical_plan	<REGEX>:.*JOIN.*WINDOW.*
 
 query II
 EXPLAIN SELECT x FROM (SELECT i % 10 AS x FROM range(2000) t(i) INTERSECT ALL SELECT 1 FROM range(3))
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*
 
 query I
 SELECT sum(length(sha256(x::VARCHAR || random()::VARCHAR))) FROM (SELECT i % 10 AS x FROM range(2000) t(i) EXCEPT ALL SELECT 1 FROM range(3))
@@ -232,7 +232,7 @@ SELECT sum(length(sha256(x::VARCHAR || random()::VARCHAR))) FROM (SELECT i % 10 
 query II
 EXPLAIN SELECT x FROM (SELECT i % 10 AS x FROM range(100) t(i) EXCEPT ALL SELECT 1 FROM range(3))
 ----
-physical_plan	<REGEX>:.*Unnest.*Group By.*Union.*
+physical_plan	<REGEX>:.*UNNEST.*GROUP_BY.*UNION.*
 
 statement ok
 RESET threads;
@@ -252,12 +252,12 @@ SET threads = 4;
 query II
 EXPLAIN SELECT * FROM four_l EXCEPT ALL SELECT * FROM four_r
 ----
-physical_plan	<REGEX>:.*Unnest.*Group By.*Union.*
+physical_plan	<REGEX>:.*UNNEST.*GROUP_BY.*UNION.*
 
 query II
 EXPLAIN SELECT * FROM four_l INTERSECT ALL SELECT * FROM four_r
 ----
-physical_plan	<REGEX>:.*Unnest.*Group By.*Union.*
+physical_plan	<REGEX>:.*UNNEST.*GROUP_BY.*UNION.*
 
 query II
 SELECT count(*), sum(k) FROM (SELECT * FROM four_l EXCEPT ALL SELECT * FROM four_r)
@@ -284,23 +284,23 @@ CREATE TABLE side_large AS SELECT range::BIGINT AS k FROM range(100000);
 query II
 EXPLAIN SELECT k FROM side_small EXCEPT ALL SELECT k FROM side_large
 ----
-physical_plan	<REGEX>:.*Join.*Window.*
+physical_plan	<REGEX>:.*JOIN.*WINDOW.*
 
 query II
 EXPLAIN SELECT k FROM side_small INTERSECT ALL SELECT k FROM side_large
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*
 
 query II
 EXPLAIN SELECT k FROM side_large INTERSECT ALL SELECT k FROM side_small
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*
 
 # an EXCEPT ALL over a small right side has to see every left row: the aggregate
 query II
 EXPLAIN SELECT k FROM side_large EXCEPT ALL SELECT k FROM side_small
 ----
-physical_plan	<REGEX>:.*Unnest.*Group By.*Union.*
+physical_plan	<REGEX>:.*UNNEST.*GROUP_BY.*UNION.*
 
 # the ratio: eight times as many rows keep the join, fewer do not
 statement ok
@@ -312,12 +312,12 @@ CREATE TABLE side_seventh AS SELECT range::BIGINT AS k FROM range(12501);
 query II
 EXPLAIN SELECT k FROM side_eighth EXCEPT ALL SELECT k FROM side_large
 ----
-physical_plan	<REGEX>:.*Join.*Window.*
+physical_plan	<REGEX>:.*JOIN.*WINDOW.*
 
 query II
 EXPLAIN SELECT k FROM side_seventh EXCEPT ALL SELECT k FROM side_large
 ----
-physical_plan	<REGEX>:.*Unnest.*Group By.*Union.*
+physical_plan	<REGEX>:.*UNNEST.*GROUP_BY.*UNION.*
 
 query II
 SELECT count(*), sum(k) FROM (SELECT k FROM side_small INTERSECT ALL SELECT k FROM side_large)
@@ -340,12 +340,12 @@ SELECT count(*) FROM (SELECT k FROM side_small EXCEPT ALL SELECT k FROM side_lar
 query II
 EXPLAIN SELECT * FROM l EXCEPT SELECT * FROM r
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*
 
 query II
 EXPLAIN SELECT * FROM l INTERSECT SELECT * FROM r
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*
 
 # a collated column compares equal strings that differ, and the set operation returns the left rows
 statement ok
@@ -363,17 +363,17 @@ INSERT INTO rc VALUES ('B');
 query II
 EXPLAIN SELECT * FROM lc EXCEPT ALL SELECT * FROM rc
 ----
-physical_plan	<REGEX>:.*Join.*Window.*
+physical_plan	<REGEX>:.*JOIN.*WINDOW.*
 
 query II
 EXPLAIN SELECT * FROM lc EXCEPT ALL SELECT * FROM rc
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*
 
 query II
 EXPLAIN SELECT s COLLATE NOCASE FROM l INTERSECT ALL SELECT s FROM r
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*
 
 # a filter that compares the collated column reaches both inputs, in either direction for INTERSECT ALL
 # Keep the filter visible even when it is redundant for the single row in rc.
@@ -383,17 +383,17 @@ SET disabled_optimizers = 'statistics_propagation';
 query II
 EXPLAIN SELECT * FROM (SELECT * FROM lc EXCEPT ALL SELECT * FROM rc) WHERE s = 'b'
 ----
-physical_plan	<REGEX>:.*Filters: nocase\(s\) = 'b'.*Filters: nocase\(s\) = 'b'.*
+physical_plan	<REGEX>:.*Column Filter: nocase\(s\) = 'b'.*Column Filter: nocase\(s\) = 'b'.*
 
 query II
 EXPLAIN SELECT * FROM lc INTERSECT ALL SELECT * FROM rc WHERE s = 'b'
 ----
-physical_plan	<REGEX>:.*Filters: nocase\(s\) = 'b'.*Filters: nocase\(s\) = 'b'.*
+physical_plan	<REGEX>:.*Column Filter: nocase\(s\) = 'b'.*Column Filter: nocase\(s\) = 'b'.*
 
 query II
 EXPLAIN SELECT * FROM lc EXCEPT ALL SELECT * FROM rc WHERE s = 'b'
 ----
-physical_plan	<!REGEX>:.*Filters: nocase\(s\) = 'b'.*Filters: nocase\(s\) = 'b'.*
+physical_plan	<!REGEX>:.*Column Filter: nocase\(s\) = 'b'.*Column Filter: nocase\(s\) = 'b'.*
 
 statement ok
 SET disabled_optimizers = '';
@@ -402,7 +402,7 @@ SET disabled_optimizers = '';
 query II
 EXPLAIN SELECT * FROM (SELECT * FROM lc INTERSECT ALL SELECT * FROM rc) WHERE ascii(s) = 97
 ----
-physical_plan	<!REGEX>:.*Filters:.*
+physical_plan	<!REGEX>:.*Column Filter:.*
 
 # floating point columns: 0.0 = -0.0
 statement ok
@@ -420,67 +420,67 @@ INSERT INTO rd VALUES (1.0, 2.5);
 query II
 EXPLAIN SELECT d FROM ld EXCEPT ALL SELECT d FROM rd
 ----
-physical_plan	<REGEX>:.*Join.*Window.*
+physical_plan	<REGEX>:.*JOIN.*WINDOW.*
 
 query II
 EXPLAIN SELECT f FROM ld INTERSECT ALL SELECT f FROM rd
 ----
-physical_plan	<REGEX>:.*Join.*Window.*
+physical_plan	<REGEX>:.*JOIN.*WINDOW.*
 
 query II
 EXPLAIN SELECT [d] FROM ld EXCEPT ALL SELECT [d] FROM rd
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*
 
 query II
 EXPLAIN SELECT {'k': 1, 'f': f} FROM ld EXCEPT ALL SELECT {'k': 1, 'f': f} FROM rd
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*
 
 # an integer column compared with a floating point column is compared as floating point
 query II
 EXPLAIN SELECT k FROM l EXCEPT ALL SELECT d FROM rd
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*
 
 # types whose comparison normalizes: intervals (1 month = 30 days), times with a time zone
 query II
 EXPLAIN SELECT INTERVAL 1 MONTH EXCEPT ALL SELECT INTERVAL 30 DAY
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*
 
 query II
 EXPLAIN SELECT x::TIMETZ FROM (VALUES ('12:00:00+01')) t(x) EXCEPT ALL SELECT x::TIMETZ FROM (VALUES ('11:00:00+00')) t(x)
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*
 
 # maps
 query II
 EXPLAIN SELECT MAP {k: s} FROM l EXCEPT ALL SELECT MAP {k: s} FROM r
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*
 
 # hand-written queries of the form of the join plan (numbered rows, SEMI / ANTI join on the columns and the number)
 # are not set operations: no plan is recognized, and they keep theirs
 query II
 EXPLAIN SELECT l2.k, l2.s FROM (SELECT k, s, row_number() OVER (PARTITION BY k, s) AS rn FROM l) l2 ANTI JOIN (SELECT k, s, row_number() OVER (PARTITION BY k, s) AS rn FROM r) r2 ON l2.k IS NOT DISTINCT FROM r2.k AND l2.s IS NOT DISTINCT FROM r2.s AND l2.rn IS NOT DISTINCT FROM r2.rn
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*
 
 query II
 EXPLAIN SELECT l2.k, l2.s FROM (SELECT k, s, row_number() OVER (PARTITION BY k, s) AS rn FROM l) l2 SEMI JOIN (SELECT k, s, row_number() OVER (PARTITION BY k, s) AS rn FROM r) r2 ON l2.k IS NOT DISTINCT FROM r2.k AND l2.s IS NOT DISTINCT FROM r2.s AND l2.rn IS NOT DISTINCT FROM r2.rn
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*
 
 query II
 EXPLAIN SELECT l2.k, l2.s FROM (SELECT k, s, row_number() OVER (PARTITION BY k, s) AS rn FROM l) l2 WHERE NOT EXISTS (SELECT 1 FROM (SELECT k, s, row_number() OVER (PARTITION BY k, s) AS rn FROM r) r2 WHERE l2.k IS NOT DISTINCT FROM r2.k AND l2.s IS NOT DISTINCT FROM r2.s AND l2.rn IS NOT DISTINCT FROM r2.rn)
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*
 
 query II
 EXPLAIN WITH l2 AS (SELECT k, s, row_number() OVER (PARTITION BY k, s) AS rn FROM l), r2 AS (SELECT k, s, row_number() OVER (PARTITION BY k, s) AS rn FROM r) SELECT l2.k, l2.s FROM l2 WHERE EXISTS (SELECT 1 FROM r2 WHERE l2.k IS NOT DISTINCT FROM r2.k AND l2.s IS NOT DISTINCT FROM r2.s AND l2.rn IS NOT DISTINCT FROM r2.rn)
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*
 
 # ---- The answers are the same for every way the set operation is planned -----------------------------------------
 
@@ -1115,9 +1115,9 @@ SET disabled_optimizers = 'set_operation_aggregate';
 query II
 EXPLAIN SELECT * FROM l EXCEPT ALL SELECT * FROM r
 ----
-physical_plan	<REGEX>:.*Join.*Window.*
+physical_plan	<REGEX>:.*JOIN.*WINDOW.*
 
 query II
 EXPLAIN SELECT * FROM l EXCEPT ALL SELECT * FROM r
 ----
-physical_plan	<!REGEX>:.*Unnest.*
+physical_plan	<!REGEX>:.*UNNEST.*

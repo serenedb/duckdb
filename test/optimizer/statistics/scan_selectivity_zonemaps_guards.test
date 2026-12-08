@@ -148,7 +148,7 @@ physical_plan	<REGEX>:[\s\S]*"SEQ_SCAN"[^}]*"Estimated Cardinality": "200000"[\s
 query II
 EXPLAIN SELECT sum(c10) FROM z_empty WHERE i < 5;
 ----
-physical_plan	<REGEX>:(?s).*Empty Result.*
+physical_plan	<REGEX>:(?s).*EMPTY_RESULT.*
 
 # a filter that the statistics of the table refute keeps its 0 rows: the bound never replaces the proof
 statement ok

@@ -34,7 +34,7 @@ SELECT sum(id)
 FROM (SELECT * FROM fact WHERE list_contains((SELECT list(k) FROM keys), k)) f
 JOIN days USING(d);
 ----
-analyzed_plan	<REGEX>:.*BLOCKWISE_NL_JOIN.*Dynamic Filters:.*d IN.*
+analyzed_plan	<REGEX>:.*BLOCKWISE_NL_JOIN.*Dynamic Column Filter:.*d IN.*
 
 query II
 SELECT count(*), sum(id)
@@ -51,7 +51,7 @@ FROM (SELECT id, d::INTEGER AS renamed_day
       FROM fact WHERE list_contains((SELECT list(k) FROM keys), k)) f
 JOIN days ON renamed_day=days.d;
 ----
-analyzed_plan	<REGEX>:.*Dynamic Filters:.*d IN.*
+analyzed_plan	<REGEX>:.*Dynamic Column Filter:.*d IN.*
 
 query II
 SELECT count(*), sum(id)

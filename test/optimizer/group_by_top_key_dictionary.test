@@ -198,24 +198,24 @@ endloop
 query II
 EXPLAIN SELECT CASE WHEN b IS NULL THEN 'u' || v::VARCHAR ELSE b END AS cb, v FROM fact JOIN dim USING (k) GROUP BY ALL ORDER BY ALL LIMIT 3
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT DISTINCT CASE WHEN b IS NULL THEN 'u' || v::VARCHAR ELSE b END AS cb, w, v FROM fact JOIN dim USING (k) JOIN dim2 USING (v) ORDER BY ALL LIMIT 4
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT s, count(*), sum(v) FROM ds GROUP BY s ORDER BY s LIMIT 3
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT c, count(*), min(v) FROM de GROUP BY c ORDER BY c LIMIT 2
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT YEAR(d_date) AS y, COUNT(ss_ticket_number) AS c FROM ss JOIN dd ON ss.ss_sold_date_sk = dd.d_date_sk GROUP BY YEAR(d_date) ORDER BY YEAR(d_date) LIMIT 100
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*

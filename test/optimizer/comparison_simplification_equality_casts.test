@@ -15,12 +15,12 @@ CREATE TABLE s AS SELECT 'x' AS s;
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM t WHERE a::VARCHAR = '5';
 ----
-analyzed_plan	<REGEX>:.*Filters: a = 5.*
+analyzed_plan	<REGEX>:.*Column Filter: a = 5.*
 
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM t WHERE '5' = a::VARCHAR;
 ----
-analyzed_plan	<REGEX>:.*Filters: a = 5.*
+analyzed_plan	<REGEX>:.*Column Filter: a = 5.*
 
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM t WHERE a::VARCHAR IN ('5', '10');
@@ -242,7 +242,7 @@ FROM dt;
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM t WHERE a = 5.0;
 ----
-analyzed_plan	<REGEX>:.*Filters: a = 5.*
+analyzed_plan	<REGEX>:.*Column Filter: a = 5.*
 
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM v WHERE d IN (1, 2);

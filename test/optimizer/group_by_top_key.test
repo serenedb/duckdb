@@ -411,52 +411,52 @@ SELECT * FROM (SELECT k1, count(*) c, sum(v) s FROM t GROUP BY k1 LIMIT 3) ORDER
 query II
 EXPLAIN SELECT k1, count(*), sum(v) FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, count(*), sum(v) FROM t GROUP BY k1 ORDER BY k1 DESC LIMIT 3
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, count(*), sum(v) FROM t GROUP BY k1 ORDER BY k1 NULLS FIRST LIMIT 3
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, k2, count(*) FROM t GROUP BY k1, k2 ORDER BY k1, k2 LIMIT 4
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, k2, count(*) FROM t GROUP BY k1, k2 ORDER BY k1, count(*) DESC, k2 LIMIT 3
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT DISTINCT k1 FROM t ORDER BY k1 LIMIT 3
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT t.k1, count(*), sum(w) FROM t JOIN s USING (k1) GROUP BY t.k1 ORDER BY t.k1 LIMIT 3
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k2, count(*), sum(v) FROM t GROUP BY k2 ORDER BY k2 LIMIT 3
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k, c FROM (SELECT k1::BIGINT k, count(*) c FROM t GROUP BY k1) ORDER BY k LIMIT 3
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, count(*) c, sum(v) s FROM t GROUP BY k1 LIMIT 3
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 # ... with the dynamic filter in the scan (two optional filters on the same column: the TOP_N's and ours)
 
@@ -480,72 +480,72 @@ physical_plan	<REGEX>:.*Dynamic Filter.*
 query II
 EXPLAIN SELECT k1, count(*) FROM t GROUP BY k1 HAVING count(*) > 4 ORDER BY k1 LIMIT 3
 ----
-physical_plan	<!REGEX>:.*Top Key Filter.*
+physical_plan	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, k2, count(*), GROUPING(k1) FROM t WHERE k1 < 3 GROUP BY ROLLUP (k1, k2) ORDER BY k1, k2 LIMIT 5
 ----
-physical_plan	<!REGEX>:.*Top Key Filter.*
+physical_plan	<!REGEX>:.*TOP_KEY_FILTER.*
 
 # an expression over the group key, an expression group key (its projection below the filter, the aggregate reads
 # the column) and the date_trunc shape fire; the dynamic filter reaches the scan through an order-preserving cast
 query II
 EXPLAIN SELECT k1, count(*) FROM t GROUP BY k1 ORDER BY k1 + 1 LIMIT 3
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1 % 10 AS m, count(*), sum(v) FROM t GROUP BY k1 % 10 ORDER BY k1 % 10 LIMIT 3
 ----
-physical_plan	<REGEX>:(?s).*Hash Group By[^%]*Top Key Filter.*%.*Seq Scan.*
+physical_plan	<REGEX>:(?s).*HASH_GROUP_BY[^%]*TOP_KEY_FILTER.*%.*SEQ_SCAN.*
 
 query II
 EXPLAIN SELECT date_trunc('hour', ts) AS h, count(*), sum(v) FROM e GROUP BY date_trunc('hour', ts) ORDER BY date_trunc('hour', ts) LIMIT 3 OFFSET 2
 ----
-physical_plan	<REGEX>:(?s).*Top Key Filter.*Projection.*date_trunc.*Seq Scan.*
+physical_plan	<REGEX>:(?s).*TOP_KEY_FILTER.*PROJECTION.*date_trunc.*SEQ_SCAN.*
 
 query II
 EXPLAIN SELECT k1, count(*) FROM t GROUP BY k1 ORDER BY k1::BIGINT * 2 LIMIT 3
 ----
-physical_plan	<REGEX>:(?s).*Top Key Filter.*Projection.*\* 2.*Seq Scan.*
+physical_plan	<REGEX>:(?s).*TOP_KEY_FILTER.*PROJECTION.*\* 2.*SEQ_SCAN.*
 
 # a cast of the group key as the order key keeps the scan's dynamic filter
 query II
 EXPLAIN SELECT k1, count(*) FROM t GROUP BY k1 ORDER BY k1::BIGINT LIMIT 3
 ----
-physical_plan	<REGEX>:(?s).*Top Key Filter.*Dynamic Filter.*
+physical_plan	<REGEX>:(?s).*TOP_KEY_FILTER.*Dynamic Filter.*
 
 # ... but not an expensive or a volatile derived key
 query II
 EXPLAIN SELECT k2, count(*) FROM t GROUP BY k2 ORDER BY k2 || '_' LIMIT 3
 ----
-physical_plan	<!REGEX>:.*Top Key Filter.*
+physical_plan	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, count(*) FROM t GROUP BY k1 ORDER BY k1 + (random() > 2)::INTEGER LIMIT 3
 ----
-physical_plan	<!REGEX>:.*Top Key Filter.*
+physical_plan	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, count(*) FROM t GROUP BY k1 ORDER BY sum(v), k1 LIMIT 3
 ----
-physical_plan	<!REGEX>:.*Top Key Filter.*
+physical_plan	<!REGEX>:.*TOP_KEY_FILTER.*
 
 # a DISTINCT ON is planned as an aggregate grouped on its targets, so it fires like a GROUP BY on them
 query II
 EXPLAIN SELECT DISTINCT ON (k1) k1, v FROM t ORDER BY k1, v LIMIT 3
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, count(*) FROM t GROUP BY k1 ORDER BY k1 LIMIT 0
 ----
-physical_plan	<!REGEX>:.*Top Key Filter.*
+physical_plan	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k1, count(*) FROM t GROUP BY k1 ORDER BY k1 LIMIT 20000
 ----
-physical_plan	<!REGEX>:.*Top Key Filter.*
+physical_plan	<!REGEX>:.*TOP_KEY_FILTER.*
 
 # 18. one and eight threads (the per-thread sets and their merge)
 
@@ -696,7 +696,7 @@ EXPLAIN WITH RECURSIVE r(lvl, k, c) AS (
 )
 SELECT * FROM r ORDER BY ALL
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 # 21. the rule can be disabled on its own
 statement ok
@@ -705,7 +705,7 @@ SET disabled_optimizers = 'group_by_top_key'
 query II
 EXPLAIN SELECT k1, count(*), sum(v) FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
 ----
-physical_plan	<!REGEX>:.*Top Key Filter.*
+physical_plan	<!REGEX>:.*TOP_KEY_FILTER.*
 
 query III
 SELECT k1, count(*), sum(v) FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
@@ -721,7 +721,7 @@ SET disabled_optimizers = ''
 query II
 EXPLAIN ANALYZE SELECT k1, count(*), sum(v) FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
 ----
-analyzed_plan	<REGEX>:.*Top Key Filter.*
+analyzed_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 # the rule disabled again: no filter
 statement ok
@@ -730,7 +730,7 @@ SET disabled_optimizers = 'group_by_top_key';
 query II
 EXPLAIN SELECT k1, count(*), sum(v) FROM t GROUP BY k1 ORDER BY k1 LIMIT 3
 ----
-physical_plan	<!REGEX>:.*Top Key Filter.*
+physical_plan	<!REGEX>:.*TOP_KEY_FILTER.*
 
 # the filter keeps the order of the rows that pass (several keys: the rows are selected key by key): an aggregate
 # that depends on the order of its input returns the same lists with one thread
@@ -851,7 +851,7 @@ SET disabled_optimizers = '';
 query II
 EXPLAIN SELECT k, count(*), sum(v) FROM few_keys GROUP BY k ORDER BY k LIMIT 50
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*
 
 query II
 EXPLAIN SELECT k, count(*), sum(v) FROM few_keys GROUP BY k ORDER BY k LIMIT 50
@@ -861,4 +861,4 @@ physical_plan	<!REGEX>:.*Dynamic Filter: true.*
 query II
 EXPLAIN SELECT k, count(*), sum(v) FROM few_keys GROUP BY k ORDER BY k LIMIT 5
 ----
-physical_plan	<REGEX>:.*Top Key Filter.*
+physical_plan	<REGEX>:.*TOP_KEY_FILTER.*

@@ -35,7 +35,7 @@ CREATE TABLE big_str AS SELECT 'key_' || ((i % 50000) * 3) AS k, (i % 11)::INTEG
 query II
 EXPLAIN ANALYZE SELECT count(*), sum(s.k) FROM small s ANTI JOIN big b ON s.k = b.k WHERE s.k < 500;
 ----
-analyzed_plan	<REGEX>:(?s).*Join Type: RIGHT_ANTI.*Table: \S+\.big.*Dynamic Filters:.*
+analyzed_plan	<REGEX>:(?s).*Join Type: RIGHT_ANTI.*Table: \S+\.big.*Dynamic Column Filter:.*
 
 query II
 SELECT count(*), sum(s.k) FROM small s ANTI JOIN big b ON s.k = b.k WHERE s.k < 500;
@@ -86,7 +86,7 @@ SELECT count(*), sum(s.k) FROM small s WHERE s.k < 500 AND s.k NOT IN (SELECT k 
 query II
 EXPLAIN ANALYZE SELECT count(*), sum(s.k) FROM small s ANTI JOIN big b ON s.k = b.k AND s.v <> b.v WHERE s.k < 500;
 ----
-analyzed_plan	<REGEX>:(?s).*Join Type: RIGHT_ANTI.*Dynamic Filters:.*
+analyzed_plan	<REGEX>:(?s).*Join Type: RIGHT_ANTI.*Dynamic Column Filter:.*
 
 query II
 SELECT count(*), sum(s.k) FROM small s ANTI JOIN big b ON s.k = b.k AND s.v <> b.v WHERE s.k < 500;
@@ -169,7 +169,7 @@ WITH RECURSIVE r(k, n) AS (SELECT 1::BIGINT, 0 UNION ALL SELECT r.k + 1, n + 1 F
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM small s ANTI JOIN big b ON s.k = b.k + (random() * 0)::BIGINT WHERE s.k < 500;
 ----
-analyzed_plan	<!REGEX>:(?s).*Dynamic Filters.*
+analyzed_plan	<!REGEX>:(?s).*Dynamic Column Filter.*
 
 # a plain ANTI join (the join is not flipped) does not get a filter: its unmatched probe rows are the result
 statement ok
@@ -183,7 +183,7 @@ analyzed_plan	<REGEX>:(?s).*Join Type: ANTI.*
 query II
 EXPLAIN ANALYZE SELECT count(*), sum(s.k) FROM small s ANTI JOIN big b ON s.k = b.k WHERE s.k < 500;
 ----
-analyzed_plan	<!REGEX>:(?s).*Dynamic Filters.*
+analyzed_plan	<!REGEX>:(?s).*Dynamic Column Filter.*
 
 query II
 SELECT count(*), sum(s.k) FROM small s ANTI JOIN big b ON s.k = b.k WHERE s.k < 500;
@@ -202,7 +202,7 @@ analyzed_plan	<REGEX>:(?s).*Join Type: RIGHT_ANTI.*
 query II
 EXPLAIN ANALYZE SELECT count(*), sum(s.k) FROM small s ANTI JOIN big b ON s.k = b.k WHERE s.k < 500;
 ----
-analyzed_plan	<!REGEX>:(?s).*Dynamic Filters.*
+analyzed_plan	<!REGEX>:(?s).*Dynamic Column Filter.*
 
 query II
 SELECT count(*), sum(s.k) FROM small s ANTI JOIN big b ON s.k = b.k WHERE s.k < 500;
@@ -294,7 +294,7 @@ SELECT count(*), sum(d.v) FROM dim d ANTI JOIN fact f ON d.item IS NOT DISTINCT 
 query II
 EXPLAIN ANALYZE SELECT count(*), sum(d.v) FROM dim_large d ANTI JOIN fact f ON d.item = f.item AND d.ticket = f.ticket;
 ----
-analyzed_plan	<REGEX>:(?s).*Join Type: RIGHT_ANTI.*Dynamic Filters:.*ticket <= .*
+analyzed_plan	<REGEX>:(?s).*Join Type: RIGHT_ANTI.*Dynamic Column Filter:.*ticket <= .*
 
 query II
 EXPLAIN ANALYZE SELECT count(*), sum(d.v) FROM dim_large d ANTI JOIN fact f ON d.item = f.item AND d.ticket = f.ticket;
@@ -319,7 +319,7 @@ SET disabled_optimizers = 'join_filter_pushdown';
 query II
 EXPLAIN ANALYZE SELECT count(*), sum(d.v) FROM dim d ANTI JOIN fact f ON d.item = f.item AND d.ticket = f.ticket;
 ----
-analyzed_plan	<!REGEX>:(?s).*Dynamic Filters.*
+analyzed_plan	<!REGEX>:(?s).*Dynamic Column Filter.*
 
 query II
 SELECT count(*), sum(d.v) FROM dim d ANTI JOIN fact f ON d.item = f.item AND d.ticket = f.ticket;
