@@ -582,6 +582,7 @@ DefaultKeywordMaps DuckDBKeywordHelper::InitializeKeywordMaps() {
 	bare_label_keyword_map.insert("approx");
 	bare_label_keyword_map.insert("assertion");
 	bare_label_keyword_map.insert("assignment");
+	bare_label_keyword_map.insert("at");
 	bare_label_keyword_map.insert("atomic");
 	bare_label_keyword_map.insert("attach");
 	bare_label_keyword_map.insert("attribute");
