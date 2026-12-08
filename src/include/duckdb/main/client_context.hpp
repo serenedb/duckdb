@@ -506,6 +506,8 @@ private:
 	//! Record the error on the result, end the query and report EXECUTION_ERROR
 	QueryResultState FailQueryInternal(ClientContextLock &lock, BaseQueryResult &result, ErrorData error);
 	void UpdateProgressInternal(QueryResultState state);
+	//! Stops GetQueryProgress from reading the active statement's progress bar, before the bar or its executor goes
+	void StopReadingProgressInternal();
 
 	unique_ptr<QueryResult> SubmitInternal(ClientContextLock &, const shared_ptr<Relation> &relation,
 	                                       const QueryParameters &query_parameters);
@@ -527,6 +529,9 @@ private:
 	//! The current query progress
 	QueryProgress query_progress;
 	mutex query_progress_lock;
+	//! The running statement's progress bar when nothing prints it, guarded by query_progress_lock: GetQueryProgress
+	//! computes its progress when read
+	optional_ptr<ProgressBar> read_progress_bar;
 	//! The connection corresponding to this client context
 	connection_t connection_id;
 	atomic<idx_t> binding_generation {0};

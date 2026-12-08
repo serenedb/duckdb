@@ -311,4 +311,27 @@ TEST_CASE("Test Progress Bar CSV", "[progress-bar][.]") {
 	REQUIRE_NO_FAIL(con.Query("COPY test FROM 'data/csv/test/test.csv'"));
 	test_progress.End();
 }
+
+TEST_CASE("Test Progress Bar read while only the workers run the query", "[progress-bar]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=4"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tbl AS SELECT range AS i FROM range(10000000)"));
+	REQUIRE_NO_FAIL(con.Query("PRAGMA enable_progress_bar"));
+	REQUIRE_NO_FAIL(con.Query("PRAGMA disable_print_progress_bar"));
+
+	// the caller runs no task of the submitted query
+	auto result = con.Submit("SELECT sum(i) FROM tbl");
+	REQUIRE_FALSE(result->HasError());
+	double percentage = 0;
+	for (idx_t attempt = 0; attempt < 1000 && percentage <= 0; attempt++) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		percentage = con.context->GetQueryProgress().GetPercentage();
+	}
+	REQUIRE(percentage > 0);
+	REQUIRE(percentage <= 100);
+	result->Complete();
+	REQUIRE_FALSE(result->HasError());
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0).ToString() == "49999995000000");
+}
 #endif
