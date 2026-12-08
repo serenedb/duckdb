@@ -291,6 +291,7 @@ RowGroupPruner::CreateRowGroupReordererOptions(const optional_idx row_limit, con
 		// Try to prune with offset
 		GetPartitionStatsInput input(logical_get.function, logical_get.bind_data.get());
 		input.row_groups = true;
+		input.keep_layout = true;
 		auto partition_stats = logical_get.function.get_partition_stats(context, input);
 
 		if (!partition_stats.empty()) {

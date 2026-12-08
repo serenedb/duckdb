@@ -72,6 +72,7 @@ public:
 	//! Acquire a shared checkpoint lock for a statement, or return null if this transaction already holds one.
 	unique_ptr<StorageLockKey> GetCheckpointLockForStatement();
 	void SetModifications(DatabaseModificationType type) override;
+	void KeepRowIds();
 
 	bool ShouldWriteToWAL(AttachedDatabase &db);
 	ErrorData PreFlushOptimisticBlocks(ClientContext &context, AttachedDatabase &db) noexcept;
