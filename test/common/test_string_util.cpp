@@ -644,3 +644,9 @@ TEST_CASE("Test CILessThan handles embedded NUL bytes", "[string_util]") {
 	REQUIRE(!StringUtil::CILessThan("hello", "Hello"));
 	REQUIRE(StringUtil::CILessThan("abc", "abd"));
 }
+
+TEST_CASE("Test CILessThan folds to lower case, so '_' sorts before letters", "[string_util]") {
+	REQUIRE(StringUtil::CILessThan("enable_partition_pruning", "enable_partitionwise_aggregate"));
+	REQUIRE(StringUtil::CILessThan("ALLOW_ASTERISKS", "allowed_configs"));
+	REQUIRE(!StringUtil::CILessThan("allowed_configs", "ALLOW_ASTERISKS"));
+}
