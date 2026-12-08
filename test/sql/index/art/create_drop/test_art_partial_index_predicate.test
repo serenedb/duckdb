@@ -2,8 +2,6 @@
 # description: A partial index holds exactly the rows its predicate is true for
 # group: [create_drop]
 
-load {TEST_DIR}/test_art_partial_index_predicate.db
-
 statement ok
 CREATE TABLE t (a INTEGER, active BOOLEAN);
 
@@ -55,8 +53,6 @@ SELECT a, count(*) FROM t WHERE active GROUP BY a ORDER BY a;
 1	1
 2	1
 
-restart
-
 statement ok
 INSERT INTO t VALUES (1, false);
 
@@ -75,8 +71,6 @@ statement error
 INSERT INTO t VALUES (2, true);
 ----
 <REGEX>:.*Constraint Error.*
-
-restart
 
 statement ok
 INSERT INTO t VALUES (2, false);

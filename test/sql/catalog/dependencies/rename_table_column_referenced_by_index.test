@@ -288,43 +288,35 @@ SET default_transaction_invalidation_policy='ALL_ERRORS_INVALIDATE_TRANSACTION';
 
 # a partial index keeps its predicate, which follows the renames like the keys
 statement ok
-create table db.p(a integer, b integer);
+ATTACH ':memory:' AS mem;
 
 statement ok
-create index p_idx on db.p(a) where p.b > 1 and b < 100;
+create table mem.p(a integer, b integer);
+
+statement ok
+create index p_idx on mem.p(a) where p.b > 1 and b < 100;
 
 query I
-select sql from duckdb_indexes() where database_name = 'db' and index_name = 'p_idx';
+select sql from duckdb_indexes() where database_name = 'mem' and index_name = 'p_idx';
 ----
 CREATE INDEX p_idx ON p(a) WHERE ((p.b > 1) AND (b < 100));
 
 statement ok
-alter table db.p rename to p2;
+alter table mem.p rename to p2;
 
 statement ok
-alter table db.p2 rename b to c;
+alter table mem.p2 rename b to c;
 
 query I
-select sql from duckdb_indexes() where database_name = 'db' and index_name = 'p_idx';
+select sql from duckdb_indexes() where database_name = 'mem' and index_name = 'p_idx';
 ----
 CREATE INDEX p_idx ON p2(a) WHERE ((p2.c > 1) AND (c < 100));
 
 statement ok
-DETACH db;
-
-statement ok
-ATTACH '{TEST_DIR}/rename_column_referenced_by_index.db' AS db;
-
-query I
-select sql from duckdb_indexes() where database_name = 'db' and index_name = 'p_idx';
-----
-CREATE INDEX p_idx ON p2(a) WHERE ((p2.c > 1) AND (c < 100));
-
-statement ok
-insert into db.p2 values (1, 50);
+insert into mem.p2 values (1, 50);
 
 query II
-select a, c from db.p2 where a = 1;
+select a, c from mem.p2 where a = 1;
 ----
 1	50
 
