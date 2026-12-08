@@ -155,6 +155,10 @@ static bool RecordsRejects(const LogicalGet &get) {
 	       HasOption(get, "rejects_limit");
 }
 
+static bool IsIndexScan(const LogicalGet &get) {
+	return get.bind_data && get.bind_data->IsIndexScan();
+}
+
 //! Two scans that one scan reading both of their columns can replace: the same relation, and the rows a scan returns do
 //! not depend on the columns it reads. A scan that drops the rows it fails to parse (ignore_errors) returns a row when
 //! every column it reads parses, so such scans are only shared when they read the same columns.
@@ -219,7 +223,7 @@ public:
 		}
 		auto &scan = op.Cast<LogicalGet>();
 		// Reject-recording scans cannot share even with an identical scan; exclude them before candidate grouping.
-		return IsPlainScan(scan) && !RecordsRejects(scan) && TryAdd(scan);
+		return IsPlainScan(scan) && !RecordsRejects(scan) && !IsIndexScan(scan) && TryAdd(scan);
 	}
 
 	//! Each stored scan must have a compatible scan in other, preserving the comparison's left/right order.

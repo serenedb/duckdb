@@ -226,6 +226,10 @@ bool FunctionData::IsPointRead() const {
 	return false;
 }
 
+bool FunctionData::IsIndexScan() const {
+	return false;
+}
+
 shared_ptr<const StatementIdentity> FunctionData::BoundAs() const {
 	return nullptr;
 }
