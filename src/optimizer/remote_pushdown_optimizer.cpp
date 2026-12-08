@@ -1252,7 +1252,7 @@ void RemotePushdownOptimizer::KeepFoldsIn(QueryNode &node) {
 	if (pushdown_state.fold_undos.empty()) {
 		return;
 	}
-	ParsedExpressionIterator::EnumerateQueryNodeChildren(
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
 	    node, [&](unique_ptr<ParsedExpression> &child) { KeepFoldsInExpression(child); });
 }
 
@@ -1272,7 +1272,7 @@ void RemotePushdownOptimizer::KeepFoldsInExpression(unique_ptr<ParsedExpression>
 	if (expr_slot->GetExpressionClass() == ExpressionClass::SUBQUERY) {
 		auto &subquery = expr_slot->Cast<SubqueryExpression>();
 		if (subquery.Subquery() && subquery.Subquery()->node) {
-			ParsedExpressionIterator::EnumerateQueryNodeChildren(
+			ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
 			    *subquery.SubqueryMutable()->node,
 			    [&](unique_ptr<ParsedExpression> &child) { KeepFoldsInExpression(child); });
 		}
@@ -2046,6 +2046,7 @@ void RemotePushdownOptimizer::FinishPushdown(unique_ptr<SQLStatement> &statement
 		return;
 	}
 	// a statement that is not built around a query node (DDL) is shipped to the remote as a whole
+	pushdown_state.fold_undos.clear();
 	statement = WrapRemoteRef(AllowGeneratedCalls(result.catalog->RemoteExecute(binder.context, std::move(statement))));
 }
 
