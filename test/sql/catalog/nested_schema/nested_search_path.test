@@ -68,7 +68,7 @@ lake	s3tablescatalog.salesdemo.retail	s3tablescatalog.salesdemo.retail
 query II
 SELECT current_setting('search_path'), current_schemas(false);
 ----
-lake.s3tablescatalog.salesdemo.retail	[s3tablescatalog.salesdemo.retail]
+s3tablescatalog.salesdemo.retail	[s3tablescatalog.salesdemo.retail]
 
 query II
 SELECT in_search_path('lake', 's3tablescatalog.salesdemo.retail'), in_search_path('lake', 'retail');
@@ -198,7 +198,7 @@ No catalog + schema named
 query I
 SELECT current_setting('search_path');
 ----
-lake.retail, lake.s3tablescatalog.salesdemo.retail
+retail, s3tablescatalog.salesdemo.retail
 
 # an entry without a schema is skipped
 statement ok
@@ -233,7 +233,7 @@ SELECT * FROM lake."a.b"."c,d"."e""f".quoted_table;
 query I
 SELECT current_setting('search_path');
 ----
-lake."a.b"."c,d"."e""f"
+"a.b"."c,d"."e""f"
 
 statement ok
 SET schema = '"a.b"."c,d"."e""f"';

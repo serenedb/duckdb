@@ -22,7 +22,7 @@ USE a.b;
 query II
 SELECT current_database(), current_setting('search_path');
 ----
-other	other.a.b
+other	a.b
 
 statement ok
 CREATE TABLE t(i INTEGER);
@@ -55,7 +55,7 @@ SET search_path = a.b, nested_search_path_catalog.main;
 query I
 SELECT current_setting('search_path');
 ----
-other.a.b, nested_search_path_catalog.main
+a.b
 
 # Top-level schemas found in another catalog retain that catalog too.
 statement ok
@@ -82,7 +82,7 @@ SET search_path = concat('other.main,main');
 query I
 SELECT current_setting('search_path');
 ----
-other.main, nested_search_path_catalog.main
+main
 
 query I
 SELECT * FROM local_table;

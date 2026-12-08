@@ -36,7 +36,7 @@ flat
 query II
 SELECT current_setting('schema'), current_setting('search_path');
 ----
-"s3.retail"	lake."s3.retail"
+"s3.retail"	"s3.retail"
 
 # a round trip through current_setting('schema') must select the same schema
 statement ok

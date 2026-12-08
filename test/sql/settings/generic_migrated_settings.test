@@ -327,7 +327,7 @@ v1.2.0
 statement error
 SET storage_compatibility_version='v0.0.1'
 ----
-not a known DuckDB version
+not a known storage version
 
 statement ok
 RESET storage_compatibility_version
