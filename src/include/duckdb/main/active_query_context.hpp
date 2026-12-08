@@ -24,9 +24,11 @@ class QueryResult;
 //! several runs them one after another, each with its own executor, as one query
 struct ActiveQueryContext {
 public:
-	explicit ActiveQueryContext(PreprocessedStatement statements_p) : statements(std::move(statements_p.statements)) {
+	explicit ActiveQueryContext(PreprocessedStatement statements_p)
+	    : discards_rows(statements_p.discards_rows), statements(std::move(statements_p.statements)) {
 	}
 
+	bool discards_rows;
 	//! The text of the statement that is running
 	string query;
 	//! Prepared statement data of the statement that is running

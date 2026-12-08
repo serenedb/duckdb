@@ -22,6 +22,7 @@ struct PragmaInfo;
 //! The statements one user statement expands into
 struct PreprocessedStatement {
 	vector<unique_ptr<SQLStatement>> statements;
+	bool discards_rows = false;
 };
 
 //! Expands a parsed user statement: reparses pragmas and unpacks multi-statements

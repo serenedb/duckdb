@@ -298,6 +298,7 @@ PreprocessedStatement StatementPreprocessor::ExpandStatement(unique_ptr<SQLState
 		break;
 	}
 	case StatementType::PRAGMA_STATEMENT:
+		result.discards_rows = statement->Cast<PragmaStatement>().info->name == "import_database";
 		result.statements = TryReparsePragma(std::move(statement));
 		ExpandCopyDatabase(result.statements);
 		break;

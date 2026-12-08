@@ -333,7 +333,8 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 	// The result statement of a query that expands into several is the one that returns rows; the others only run
 	const bool expands = active_query->ExpandsIntoSeveral();
 	const bool result_statement =
-	    !expands || statement_data.properties.return_type == StatementReturnType::QUERY_RESULT;
+	    !expands ||
+	    (!active_query->discards_rows && statement_data.properties.return_type == StatementReturnType::QUERY_RESULT);
 	if (expands && result_statement && active_query->HasNextStatement()) {
 		throw NotImplementedException("A statement that expands into a row-returning statement followed by others "
 		                              "cannot be served as one result");
