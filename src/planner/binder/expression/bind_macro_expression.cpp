@@ -1330,6 +1330,7 @@ bool ExpressionBinder::InlineSqlFunctionBody(ScalarMacroFunction &function) {
 	result->ClearAlias();
 	function.expression = std::move(result);
 	function.query_body = false;
+	function.inlined_select = true;
 	return true;
 }
 
