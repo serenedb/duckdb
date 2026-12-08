@@ -568,6 +568,33 @@ TEST_CASE("An exported and a copied PostgreSQL catalog keep their definitions", 
 	});
 }
 
+TEST_CASE("A sequence belongs to the table whose column its OWNED BY names", "[api][dialect]") {
+	auto db = DialectDatabase();
+	Connection con(*db);
+	for (auto &statement : {
+	         "USE pg",
+	         "CREATE SCHEMA s",
+	         "CREATE TABLE s.t(id INTEGER)",
+	         "CREATE SEQUENCE s.created OWNED BY s.t.id",
+	         "CREATE SEQUENCE s.altered",
+	         "ALTER SEQUENCE s.altered OWNED BY s.t.id",
+	         "ALTER TABLE s.t ADD COLUMN n SERIAL",
+	     }) {
+		INFO(statement);
+		REQUIRE_NO_FAIL(con.Query(statement));
+	}
+	RequireError(con, "ALTER SEQUENCE s.altered OWNED BY t", "invalid OWNED BY option");
+	RequireError(con, "CREATE SEQUENCE main.elsewhere OWNED BY s.t.id",
+	             "sequence must be in same schema as table it is linked to");
+	RequireError(con, "ALTER SEQUENCE s.altered OWNED BY s.missing.id", "missing\" does not exist");
+	RequireError(con, "ALTER SEQUENCE s.altered OWNED BY s.t.missing",
+	             "column \"missing\" of relation \"t\" does not exist");
+	const string sequences = "SELECT sequence_name FROM duckdb_sequences() WHERE database_name = 'pg' ORDER BY 1";
+	REQUIRE(Rows(con, sequences) == "sequence_name | altered | created | t_n_seq");
+	REQUIRE_NO_FAIL(con.Query("DROP TABLE s.t"));
+	REQUIRE(Rows(con, sequences) == "sequence_name");
+}
+
 TEST_CASE("Exported SQL functions and procedures stay what they are", "[api][dialect]") {
 	DBConfig config;
 	StorageExtension::Register(config, "postgres_dialect", make_shared_ptr<PostgresDialectStorageExtension>());
