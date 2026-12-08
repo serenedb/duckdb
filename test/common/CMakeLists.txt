@@ -64,7 +64,6 @@ add_library_unity(
   test_page_residency.cpp
   test_time_point.cpp
   test_test_runner.cpp
-  test_page_residency.cpp
   test_primitive_dictionary.cpp
   test_protobuf.cpp
   test_arena_span.cpp
