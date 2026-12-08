@@ -19,6 +19,7 @@
 
 #include <absl/algorithm/container.h>
 #include <absl/strings/ascii.h>
+#include <absl/strings/internal/memutil.h>
 #include <absl/strings/match.h>
 #include <absl/strings/str_split.h>
 #include <algorithm>
@@ -534,17 +535,9 @@ bool StringUtil::IsUpper(std::string_view str) {
 }
 
 bool StringUtil::CILessThan(std::string_view s1, std::string_view s2) {
-	// compare the common prefix byte-by-byte (treating an embedded NUL as a regular byte)
-	const idx_t length = MinValue<idx_t>(s1.length(), s2.length());
-	for (idx_t i = 0; i < length; i++) {
-		const auto u1 = static_cast<unsigned char>(absl::ascii_toupper(static_cast<unsigned char>(s1[i])));
-		const auto u2 = static_cast<unsigned char>(absl::ascii_toupper(static_cast<unsigned char>(s2[i])));
-		if (u1 != u2) {
-			return u1 < u2;
-		}
-	}
-	// the prefixes are equal - the shorter string sorts first
-	return s1.length() < s2.length();
+	const auto size = std::min(s1.size(), s2.size());
+	const auto r = absl::strings_internal::memcasecmp(s1.data(), s2.data(), size);
+	return r != 0 ? r < 0 : s1.size() < s2.size();
 }
 
 idx_t StringUtil::CIFind(const vector<Identifier> &vector, const Identifier &search_string) {
