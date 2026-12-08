@@ -147,11 +147,11 @@ FROM query(repeat('WITH a AS (', 20) || 'SELECT * FROM ' || repeat('t JOIN (', 2
 ----
 <REGEX>:Parser Error.*Expected a single SELECT statement.*
 
-# nesting beyond the expression depth limit is rejected while it is parsed
+# nesting deeper than the stack is rejected while it is parsed
 statement error
-FROM query(repeat('WITH a AS (', 2000) || 'DELETE FROM t' || repeat(') DELETE FROM t', 2000));
+FROM query(repeat('WITH a AS (', 100000) || 'DELETE FROM t' || repeat(') DELETE FROM t', 100000));
 ----
-<REGEX>:Parser Error.*Max expression depth limit of 1000 exceeded.*
+<REGEX>:.*stack depth limit exceeded.*
 
 # long runs of prefix operators
 statement error
@@ -189,8 +189,8 @@ FROM query('SELECT ' || repeat('- + ', 50) || '~ 1 AS v');
 ----
 -2
 
-# a long valid run is stopped by the expression depth limit
+# a long valid run nests deeper than the stack and fails with the stack error
 statement error
 FROM query('SELECT ' || repeat('- ', 100000) || '~ 1');
 ----
-<REGEX>:.*Max expression depth limit of 1000 exceeded.*
+<REGEX>:.*stack depth limit exceeded.*

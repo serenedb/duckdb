@@ -132,25 +132,19 @@ SELECT 1 - -1;
 ----
 2
 
-# nested prefix operators count towards the expression depth limit
-statement ok
-SET max_expression_depth TO 20;
+# nested prefix operators nest the expression: a run deeper than the stack fails with the stack error
+statement error
+FROM query('SELECT ' || repeat('@ ', 100000) || '1')
+----
+<REGEX>:.*stack depth limit exceeded.*
 
 statement error
-SELECT @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ @ 1;
+FROM query('SELECT ' || repeat('- ', 100000) || '~ 1')
 ----
-<REGEX>:Parser Error.*Max expression depth limit.*
-
-statement error
-SELECT - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - ~ 1;
-----
-<REGEX>:Parser Error.*Max expression depth limit.*
+<REGEX>:.*stack depth limit exceeded.*
 
 statement ok
 SELECT @ @ 1;
 
 statement ok
 SELECT - - ~ 1;
-
-statement ok
-RESET max_expression_depth;

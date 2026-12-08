@@ -1,9 +1,6 @@
 # name: test/sql/parser/test_many_or.test
-# description: Long OR and AND chains do not count towards max_expression_depth
+# description: Long OR and AND chains are one flat expression, so they never reach the stack depth limit
 # group: [parser]
-
-statement ok
-SET max_expression_depth=10
 
 statement ok
 CREATE TABLE data AS SELECT x FROM range(100) t(x);

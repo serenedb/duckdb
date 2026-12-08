@@ -1,57 +1,60 @@
 # name: test/sql/parser/test_deep_expression_chains.test
-# description: Operator chains and nested types count towards max_expression_depth while transforming
+# description: Operator chains and nested types deeper than the stack fail with the stack error while they are parsed
 # group: [parser]
-
-statement ok
-SET max_expression_depth=100
 
 # chains build expression trees as deep as they are long, without nesting
 statement error
-FROM query('SELECT 1' || repeat('::INTEGER', 150))
+FROM query('SELECT 1' || repeat('::INTEGER', 100000))
 ----
-Parser Error: Max expression depth limit of 100 exceeded
+<REGEX>:.*stack depth limit exceeded.*
 
 statement error
-FROM query('SELECT [1]' || repeat('[1]', 150))
+FROM query('SELECT [1]' || repeat('[1]', 100000))
 ----
-Parser Error: Max expression depth limit of 100 exceeded
+<REGEX>:.*stack depth limit exceeded.*
 
 statement error
-FROM query('SELECT ''a''' || repeat('.lower()', 150))
+FROM query('SELECT ''a''' || repeat('.lower()', 100000))
 ----
-Parser Error: Max expression depth limit of 100 exceeded
+<REGEX>:.*stack depth limit exceeded.*
 
 statement error
-FROM query('SELECT 1' || repeat(' IS NULL', 150))
+FROM query('SELECT 1' || repeat(' IS NULL', 100000))
 ----
-Parser Error: Max expression depth limit of 100 exceeded
+<REGEX>:.*stack depth limit exceeded.*
 
 statement error
-FROM query('SELECT 1 IN (1)' || repeat('::BOOLEAN', 150))
+FROM query('SELECT 1 IN (1)' || repeat('::BOOLEAN', 100000))
 ----
-Parser Error: Max expression depth limit of 100 exceeded
+<REGEX>:.*stack depth limit exceeded.*
 
 statement error
-FROM query('SELECT ''a''' || repeat(' COLLATE nocase', 150))
+FROM query('SELECT ''a''' || repeat(' COLLATE nocase', 100000))
 ----
-Parser Error: Max expression depth limit of 100 exceeded
+<REGEX>:.*stack depth limit exceeded.*
 
 statement error
-FROM query('SELECT TIMESTAMP ''2020-01-01''' || repeat(' AT TIME ZONE ''UTC''', 150))
+FROM query('SELECT TIMESTAMP ''2020-01-01''' || repeat(' AT TIME ZONE ''UTC''', 100000))
 ----
-Parser Error: Max expression depth limit of 100 exceeded
+<REGEX>:.*stack depth limit exceeded.*
 
 statement error
-FROM query('SELECT ''a''' || repeat(' || ''a''', 150))
+FROM query('SELECT ''a''' || repeat(' || ''a''', 100000))
 ----
-Parser Error: Max expression depth limit of 100 exceeded
+<REGEX>:.*stack depth limit exceeded.*
 
 statement error
-FROM query('SELECT ' || repeat('- ', 150) || '1')
+FROM query('SELECT ' || repeat('- ', 100000) || '~ 1')
 ----
-Parser Error: Max expression depth limit of 100 exceeded
+<REGEX>:.*stack depth limit exceeded.*
 
-# chains below the limit work
+# minus signs before a number fold into the number instead
+query I
+FROM query('SELECT ' || repeat('- ', 100000) || '1')
+----
+1
+
+# short chains work
 query I
 FROM query('SELECT 1' || repeat('::INTEGER', 50))
 ----
@@ -74,30 +77,30 @@ FROM query('SELECT length(''a''' || repeat(' || ''a''', 50) || ')')
 
 # nested types
 statement error
-FROM query('SELECT NULL::' || repeat('STRUCT(a ', 150) || 'INTEGER' || repeat(')', 150))
+FROM query('SELECT NULL::' || repeat('STRUCT(a ', 100000) || 'INTEGER' || repeat(')', 100000))
 ----
-Parser Error: Max expression depth limit of 100 exceeded
+<REGEX>:.*stack depth limit exceeded.*
 
 statement error
-FROM query('SELECT NULL::' || repeat('MAP(INTEGER, ', 150) || 'INTEGER' || repeat(')', 150))
+FROM query('SELECT NULL::' || repeat('MAP(INTEGER, ', 100000) || 'INTEGER' || repeat(')', 100000))
 ----
-Parser Error: Max expression depth limit of 100 exceeded
+<REGEX>:.*stack depth limit exceeded.*
 
 statement error
-FROM query('CREATE TABLE deep_struct(c ' || repeat('STRUCT(a ', 150) || 'INTEGER' || repeat(')', 150) || ')')
+FROM query('CREATE TABLE deep_struct(c ' || repeat('STRUCT(a ', 100000) || 'INTEGER' || repeat(')', 100000) || ')')
 ----
-Parser Error: Max expression depth limit of 100 exceeded
+<REGEX>:.*stack depth limit exceeded.*
 
 query I
 FROM query('SELECT x IS NULL FROM (SELECT NULL::' || repeat('STRUCT(a ', 50) || 'INTEGER' || repeat(')', 50) || ' AS x)')
 ----
 true
 
-# nesting and chains add up: neither reaches the limit alone
+# nesting and chains add up
 statement error
-FROM query('SELECT ' || repeat('abs(', 60) || 'length(''a''' || repeat(' || ''a''', 60) || ')' || repeat(')', 60))
+FROM query('SELECT ' || repeat('abs(', 50000) || 'length(''a''' || repeat(' || ''a''', 50000) || ')' || repeat(')', 50000))
 ----
-Parser Error: Max expression depth limit of 100 exceeded
+<REGEX>:.*stack depth limit exceeded.*
 
 query I
 FROM query('SELECT ' || repeat('abs(', 30) || 'length(''a''' || repeat(' || ''a''', 30) || ')' || repeat(')', 30))

@@ -1,17 +1,11 @@
 # name: test/sql/parser/test_nested_subquery_depth.test
-# description: Deeply nested subqueries in the FROM clause are rejected by the expression depth limit
+# description: Subqueries in the FROM clause nested deeper than the stack are rejected while they are parsed
 # group: [parser]
 
-statement ok
-SET max_expression_depth=10;
-
 statement error
-SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT 1 AS x))))))))))) t;
+FROM query('SELECT * FROM ' || repeat('(SELECT * FROM ', 100000) || '(SELECT 1 AS x)' || repeat(')', 100000) || ' t')
 ----
-<REGEX>:Parser Error.*Max expression depth.*
-
-statement ok
-RESET max_expression_depth;
+<REGEX>:.*stack depth limit exceeded.*
 
 query I
 SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT 1 AS x)))));
