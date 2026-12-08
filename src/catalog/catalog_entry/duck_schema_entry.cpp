@@ -367,7 +367,8 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateSequence(CatalogTransaction tr
 	auto sequence = make_uniq<SequenceCatalogEntry>(catalog, *this, info);
 	auto result = AddEntry(transaction, std::move(sequence), info.on_conflict);
 	if (result && !info.owned_by.empty()) {
-		const auto owner_end = info.serial ? info.owned_by.end() - 1 : info.owned_by.end();
+		const bool drops_column = info.serial && catalog.Compatibility() != SqlCompatibility::POSTGRES;
+		const auto owner_end = drops_column ? info.owned_by.end() - 1 : info.owned_by.end();
 		ChangeOwnershipInfo ownership(CatalogType::SEQUENCE_ENTRY,
 		                              AlterEntryData(GetQualifiedName(result->name), OnEntryNotFound::THROW_EXCEPTION),
 		                              Identifier(), *(owner_end - 1));
@@ -450,8 +451,29 @@ static void MoveAlong(DuckSchemaEntry &schema, CatalogTransaction transaction, c
 	}
 }
 
-static void QualifyOwner(const DuckSchemaEntry &schema, CatalogTransaction transaction,
-                         ChangeOwnershipInfo &ownership) {
+static void QualifyOwner(DuckSchemaEntry &schema, CatalogTransaction transaction, ChangeOwnershipInfo &ownership) {
+	const auto &path = ownership.owner_path;
+	if (schema.ParentCatalog().Compatibility() == SqlCompatibility::POSTGRES && !path.empty()) {
+		if (path.size() < 2) {
+			throw InvalidInputException("invalid OWNED BY option");
+		}
+		const auto qualification = std::span<const Identifier>(path).first(path.size() - 2);
+		if (!qualification.empty() && !schema.IsNamedBy(transaction, qualification)) {
+			throw CatalogException("sequence must be in same schema as table it is linked to");
+		}
+		const auto &table = path[path.size() - 2];
+		auto owner = schema.GetEntry(transaction, CatalogType::TABLE_ENTRY, table);
+		if (!owner || owner->type != CatalogType::TABLE_ENTRY) {
+			throw CatalogException::MissingObject(CatalogType::TABLE_ENTRY, table);
+		}
+		if (!owner->Cast<TableCatalogEntry>().ColumnExists(path.back())) {
+			throw CatalogException("column \"%s\" of relation \"%s\" does not exist", path.back().GetIdentifierName(),
+			                       table.GetIdentifierName());
+		}
+		ownership.owner_schema = Identifier();
+		ownership.owner_name = table;
+		return;
+	}
 	if (ownership.owner_name.empty()) {
 		return;
 	}
