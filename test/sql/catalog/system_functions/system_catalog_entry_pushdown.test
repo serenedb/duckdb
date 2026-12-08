@@ -266,7 +266,7 @@ physical_plan	<REGEX>:.*Column Filter:.*table_name.*t1.*
 query II
 EXPLAIN SELECT schema_name FROM duckdb_tables() WHERE lower(table_name) = 't1';
 ----
-physical_plan	<REGEX>:.*Column Filter:.*lower\(table_name\).*t1.*
+physical_plan	<REGEX>:.*Column Filter:.*table_name ~~\* 't1'.*
 
 query II
 EXPLAIN SELECT column_name FROM duckdb_columns() WHERE schema_name = 's1';

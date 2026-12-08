@@ -166,7 +166,7 @@ physical_plan	<REGEX>:.*Column Filter:.*schema_name.*s1.*
 query II
 EXPLAIN SELECT table_name FROM duckdb_tables WHERE lower(schema_name) = 's1';
 ----
-physical_plan	<REGEX>:.*Column Filter:.*lower\(schema_name\).*s1.*
+physical_plan	<REGEX>:.*Column Filter:.*schema_name ~~\* 's1'.*
 
 # an entry identity predicate is a table filter on the scan too
 query II

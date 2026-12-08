@@ -99,7 +99,7 @@ physical_plan	<REGEX>:.*Column Filter:.*database_name.*db1.*
 query II
 EXPLAIN SELECT database_name FROM {function}() WHERE lower(schema_name) = 's1';
 ----
-physical_plan	<REGEX>:.*Column Filter:.*lower\(schema_name\).*s1.*
+physical_plan	<REGEX>:.*Column Filter:.*schema_name ~~\* 's1'.*
 
 endloop
 
