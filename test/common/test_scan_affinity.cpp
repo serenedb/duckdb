@@ -436,10 +436,11 @@ TEST_CASE("Scan affinity scheduling does not enable prefetch", "[api][storage]")
 }
 
 TEST_CASE("Scan affinity preserves worker demand with shallow read-ahead", "[api][storage]") {
-	DuckDB db(nullptr);
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(8));
+	config.SetOptionByName("external_threads", Value::UBIGINT(8));
+	DuckDB db(nullptr, &config);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=8"));
-	REQUIRE_NO_FAIL(con.Query("SET external_threads=8"));
 	REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
 	const auto depth = GENERATE(idx_t(1), idx_t(2));
 	idx_t produced = 0;
