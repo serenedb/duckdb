@@ -1,4 +1,5 @@
 #include "duckdb/parser/peg/matcher_stack.hpp"
+#include "duckdb/common/likely.hpp"
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/stack_depth.hpp"
 #include "duckdb/parser/peg/matcher/list_matcher.hpp"
@@ -481,9 +482,12 @@ public:
 	}
 
 	void DiscardSuggestions() {
-		if (!SuppressSuggestions(matcher.get())) {
-			return;
+		if (SuppressSuggestions(matcher.get())) {
+			EraseSuggestions();
 		}
+	}
+
+	DUCKDB_NOINLINE void EraseSuggestions() {
 		if (list_state.context.suggestions.size() <= saved_suggestion_size) {
 			return;
 		}
