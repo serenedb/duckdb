@@ -265,6 +265,8 @@ Chunk *Buffer::CreateChunk(size_t size) const {
 				_growth *= 2;
 			}
 		size = std::max(size, _growth);
+	} else {
+		size = (size + _max_growth - 1) / _max_growth * _max_growth;
 	}
 	_growth = std::min(_max_growth, _growth * 2);
 	if (_pool) {
