@@ -107,20 +107,20 @@ void Binder::ExpandDefaultInValuesList(InsertQueryNode &node, TableCatalogEntry 
 	}
 }
 
-void Binder::BindStoredGeneratedColumns(
+bool Binder::BindStoredGeneratedColumns(
     TableCatalogEntry &table, optional_ptr<const logical_index_set_t> changed,
     absl::FunctionRef<unique_ptr<Expression>(const ColumnDefinition &)> read,
     absl::FunctionRef<void(const ColumnDefinition &, unique_ptr<Expression>)> assign) {
 	auto &columns = table.GetColumns();
 	if (!columns.HasStoredGeneratedColumns()) {
-		return;
+		return false;
 	}
 	auto generated = columns.GeneratedColumns(changed);
 	std::erase_if(generated, [&](LogicalIndex index) {
 		return columns.GetColumn(index).Category() != TableColumnType::GENERATED_STORED;
 	});
 	if (generated.empty()) {
-		return;
+		return false;
 	}
 	vector<Identifier> names;
 	names.reserve(columns.LogicalColumnCount());
@@ -147,6 +147,7 @@ void Binder::BindStoredGeneratedColumns(
 		    });
 		assign(col, BoundCastExpression::AddCastToType(*this, std::move(bound), col.Type()));
 	}
+	return true;
 }
 
 void Binder::ComputeStoredGeneratedColumns(TableCatalogEntry &table, TableIndex values_index,
@@ -228,6 +229,9 @@ unique_ptr<LogicalOperator> Binder::ResolveInputProjection(LogicalInsert &insert
 
 	auto projection = make_uniq<LogicalProjection>(projection_index, std::move(select_list));
 	projection->AddChild(std::move(root));
+	if (!table.GetColumns().HasStoredGeneratedColumns()) {
+		return std::move(projection);
+	}
 	return StageProjection(std::move(projection));
 }
 

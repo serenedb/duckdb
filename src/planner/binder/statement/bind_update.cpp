@@ -34,13 +34,13 @@ static ColumnBinding ScanColumn(LogicalGet &get, column_t column) {
 	return ColumnBinding(get.table_index, get.AddColumnId(column));
 }
 
-void Binder::AssignStoredGeneratedColumns(TableIndex proj_index, TableCatalogEntry &table, LogicalGet &get,
+bool Binder::AssignStoredGeneratedColumns(TableIndex proj_index, TableCatalogEntry &table, LogicalGet &get,
                                           vector<PhysicalIndex> &columns,
                                           vector<unique_ptr<Expression>> &update_expressions,
                                           vector<unique_ptr<Expression>> &projection_expressions) {
 	auto &all_columns = table.GetColumns();
 	if (!all_columns.HasStoredGeneratedColumns()) {
-		return;
+		return false;
 	}
 	logical_index_set_t changed;
 	physical_index_map_t<idx_t> assigned;
@@ -48,7 +48,7 @@ void Binder::AssignStoredGeneratedColumns(TableIndex proj_index, TableCatalogEnt
 		changed.insert(all_columns.PhysicalToLogical(columns[i]));
 		assigned.emplace(columns[i], i);
 	}
-	BindStoredGeneratedColumns(
+	return BindStoredGeneratedColumns(
 	    table, changed,
 	    [&](const ColumnDefinition &column) -> unique_ptr<Expression> {
 		    auto entry = assigned.find(column.Physical());
@@ -338,8 +338,8 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	                              update->columns, node.prioritize_table_when_binding);
 	D_ASSERT(proj_tmp->type == LogicalOperatorType::LOGICAL_PROJECTION);
 	auto proj = unique_ptr_cast<LogicalOperator, LogicalProjection>(std::move(proj_tmp));
-	AssignStoredGeneratedColumns(proj->table_index, table, *get, update->columns, update->expressions,
-	                             proj->expressions);
+	const bool assigns_generated = AssignStoredGeneratedColumns(proj->table_index, table, *get, update->columns,
+	                                                            update->expressions, proj->expressions);
 	RequireIndexCalls(table, target, update->columns);
 
 	// bind any extra columns necessary for CHECK constraints or indexes;
@@ -361,7 +361,7 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	BindRowIdColumns(table, *get, proj->expressions);
 
 	// set the projection as child of the update node and finalize the result
-	update->AddChild(StageProjection(std::move(proj)));
+	update->AddChild(assigns_generated ? StageProjection(std::move(proj)) : std::move(proj));
 
 	auto update_table_index = GenerateTableIndex();
 	update->table_index = update_table_index;

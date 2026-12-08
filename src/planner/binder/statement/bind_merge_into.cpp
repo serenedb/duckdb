@@ -44,7 +44,7 @@ unique_ptr<BoundMergeIntoAction>
 Binder::BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, LogicalGet &get, TableIndex proj_index,
                         vector<unique_ptr<Expression>> &expressions, MergeIntoAction &action,
                         const vector<BindingAlias> &source_aliases, const vector<Identifier> &source_names,
-                        const RelationChecks &target, bool inserts_checked) {
+                        const RelationChecks &target, bool inserts_checked, bool &assigns_generated) {
 	auto result = make_uniq<BoundMergeIntoAction>();
 	result->action_type = action.action_type;
 	result->on_conflict_update = action.on_conflict && table.catalog.SupportsInsertOnConflict();
@@ -81,7 +81,9 @@ Binder::BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, 
 		unique_ptr<LogicalOperator> fake_root;
 		BindUpdateSet(proj_index, fake_root, *action.update_info, table, target, result->columns,
 		              merge_into.bound_defaults, result->expressions, expressions);
-		AssignStoredGeneratedColumns(proj_index, table, get, result->columns, result->expressions, expressions);
+		if (AssignStoredGeneratedColumns(proj_index, table, get, result->columns, result->expressions, expressions)) {
+			assigns_generated = true;
+		}
 		RequireIndexCalls(table, target, result->columns);
 
 		// bind any additional columns that need to be bound for update constraints
@@ -383,6 +385,7 @@ BoundStatement Binder::BindNode(MergeQueryNode &node, bool inserts_checked, opti
 
 	merge_into->bound_constraints = BindConstraints(table);
 
+	bool assigns_generated = false;
 	for (auto &entry : node.actions) {
 		if (entry.first == MergeActionCondition::WHEN_MATCHED) {
 			continue;
@@ -392,9 +395,9 @@ BoundStatement Binder::BindNode(MergeQueryNode &node, bool inserts_checked, opti
 		vector<unique_ptr<BoundMergeIntoAction>> bound_actions;
 		for (auto &action : entry.second) {
 			CheckMergeAction(entry.first, action->action_type);
-			bound_actions.push_back(action_binder.BindMergeAction(*merge_into, table, get, proj_index,
-			                                                      projection_expressions, *action, source_aliases,
-			                                                      source_names, target, inserts_checked));
+			bound_actions.push_back(action_binder.BindMergeAction(
+			    *merge_into, table, get, proj_index, projection_expressions, *action, source_aliases, source_names,
+			    target, inserts_checked, assigns_generated));
 		}
 		merge_into->actions.emplace(entry.first, std::move(bound_actions));
 	}
@@ -459,7 +462,8 @@ BoundStatement Binder::BindNode(MergeQueryNode &node, bool inserts_checked, opti
 		for (auto &action : entry.second) {
 			CheckMergeAction(entry.first, action->action_type);
 			bound_actions.push_back(BindMergeAction(*merge_into, table, get, proj_index, projection_expressions,
-			                                        *action, source_aliases, source_names, target, inserts_checked));
+			                                        *action, source_aliases, source_names, target, inserts_checked,
+			                                        assigns_generated));
 		}
 		merge_into->actions.emplace(entry.first, std::move(bound_actions));
 	}
@@ -544,7 +548,7 @@ BoundStatement Binder::BindNode(MergeQueryNode &node, bool inserts_checked, opti
 	auto proj = make_uniq<LogicalProjection>(proj_index, std::move(projection_expressions));
 	proj->AddChild(std::move(root));
 
-	merge_into->AddChild(StageProjection(std::move(proj)));
+	merge_into->AddChild(assigns_generated ? StageProjection(std::move(proj)) : std::move(proj));
 
 	if (!node.returning_list.empty()) {
 		auto merge_table_index = merge_into->table_index;

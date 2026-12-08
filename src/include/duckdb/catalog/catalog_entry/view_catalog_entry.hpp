@@ -27,6 +27,7 @@ enum class BindViewAction { BIND_IF_UNBOUND, FORCE_REBIND };
 struct ViewColumnInfo {
 	vector<LogicalType> types;
 	vector<Identifier> names;
+	vector<Identifier> query_names;
 };
 
 //! A view catalog entry
