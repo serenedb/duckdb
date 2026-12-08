@@ -47,8 +47,8 @@ SELECT ts FROM read_avro('{TEST_DIR}/timestamp_tz_ns.avro') WHERE id IN (4, 5) O
 
 # The schema must distinguish this from a timestamp without a time zone.
 query TT
-SELECT regexp_extract(value, '"logicalType":"([^"]+)"', 1),
-       contains(value, '"adjust-to-utc":true')
+SELECT regexp_extract(decode(value), '"logicalType":"([^"]+)"', 1),
+       contains(decode(value), '"adjust-to-utc":true')
 FROM avro_metadata('{TEST_DIR}/timestamp_tz_ns.avro')
 WHERE key = 'avro.schema';
 ----

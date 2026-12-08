@@ -30,7 +30,7 @@ COPY (
 query I
 SELECT CASE WHEN size = bytes THEN 'ok' ELSE 'size ' || size || ', expected ' || bytes END
 FROM (
-	SELECT regexp_extract(value, '"type":"fixed"[^}]*"size":([0-9]+)', 1)::INTEGER AS size
+	SELECT regexp_extract(decode(value), '"type":"fixed"[^}]*"size":([0-9]+)', 1)::INTEGER AS size
 	FROM avro_metadata('{TEST_DIR}/decimal_p{p}.avro')
 	WHERE key = 'avro.schema'
 ), expected_size

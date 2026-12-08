@@ -28,10 +28,10 @@ COPY null_types TO '{TEST_DIR}/null_types.avro' (FORMAT AVRO);
 # Check columns, struct fields, list elements and map values.
 query TTTT
 SELECT
-	value::JSON->'$.fields[1].type',
-	value::JSON->'$.fields[2].type[1].fields[0].type',
-	value::JSON->'$.fields[3].type[1].items',
-	value::JSON->'$.fields[4].type[1].items.fields[1].type'
+	decode(value)::JSON->'$.fields[1].type',
+	decode(value)::JSON->'$.fields[2].type[1].fields[0].type',
+	decode(value)::JSON->'$.fields[3].type[1].items',
+	decode(value)::JSON->'$.fields[4].type[1].items.fields[1].type'
 FROM avro_metadata('{TEST_DIR}/null_types.avro') WHERE key = 'avro.schema';
 ----
 "null"	"null"	"null"	"null"
@@ -57,12 +57,12 @@ COPY null_types TO '{TEST_DIR}/null_types_field_ids.avro' (
 
 query TTTTTI
 SELECT
-	value::JSON->'$.fields[1].type',
-	value::JSON->'$.fields[2].type[1].fields[0].type',
-	value::JSON->'$.fields[3].type[1].items',
-	value::JSON->'$.fields[4].type[1].items.fields[1].type',
-	value::JSON->>'$.fields[2].type[1].name',
-	value::JSON->>'$.fields[2].type[1].fields[0].field-id'
+	decode(value)::JSON->'$.fields[1].type',
+	decode(value)::JSON->'$.fields[2].type[1].fields[0].type',
+	decode(value)::JSON->'$.fields[3].type[1].items',
+	decode(value)::JSON->'$.fields[4].type[1].items.fields[1].type',
+	decode(value)::JSON->>'$.fields[2].type[1].name',
+	decode(value)::JSON->>'$.fields[2].type[1].fields[0].field-id'
 FROM avro_metadata('{TEST_DIR}/null_types_field_ids.avro') WHERE key = 'avro.schema';
 ----
 "null"	"null"	"null"	"null"	r102	1000
@@ -82,7 +82,7 @@ COPY (SELECT u FROM null_types) TO '{TEST_DIR}/null_type_required.avro' (
 );
 
 query T
-SELECT value::JSON->'$.fields[0].type'
+SELECT decode(value)::JSON->'$.fields[0].type'
 FROM avro_metadata('{TEST_DIR}/null_type_required.avro') WHERE key = 'avro.schema';
 ----
 "null"
