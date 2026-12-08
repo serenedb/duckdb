@@ -70,6 +70,9 @@ bool ParseIterator::PeekInternal() {
 	// integer_division), so each statement gets a parser with fresh options
 	Parser parser(context.GetParserOptions());
 	EnsureTokenized();
+	if (!arenas) {
+		arenas = make_uniq<ParserArenas>(BufferAllocator::Get(context));
+	}
 	// Walk the token cursor through the cached `tokens`, calling Parser::ParseTopLevelStatement
 	// repeatedly. A nullptr return with cursor advanced means a separator-only TopLevelStatement
 	// (e.g. between statements or trailing ';'s); we loop past it. A nullptr return with cursor
@@ -79,7 +82,7 @@ bool ParseIterator::PeekInternal() {
 			exhausted = true;
 			return false;
 		}
-		auto stmt = parser.ParseTopLevelStatement(*token_iterator);
+		auto stmt = parser.ParseTopLevelStatement(*token_iterator, *arenas);
 		// ParseTopLevelStatement doesn't populate stmt->query (it operates on tokens, not the
 		// source string). Mirror Parser::ParseQuery's slicing: a statement's text starts where the
 		// previous one ended and runs through its own terminators, so comments before a statement

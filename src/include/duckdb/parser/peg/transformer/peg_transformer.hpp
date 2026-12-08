@@ -567,10 +567,10 @@ struct NamedWindow {
 
 class PEGTransformer {
 public:
-	PEGTransformer(ArenaAllocator &allocator, TokenIterator &token_iterator, ParserOptions &options_p,
-	               const CompiledGrammar &grammar_p)
+	PEGTransformer(ArenaAllocator &allocator, ArenaAllocator &process_allocator_p, TokenIterator &token_iterator,
+	               ParserOptions &options_p, const CompiledGrammar &grammar_p)
 	    : allocator(allocator), token_iterator(token_iterator), options(options_p), grammar(grammar_p),
-	      process_allocator(allocator.GetUnderlyingAllocator()) {
+	      process_allocator(process_allocator_p) {
 	}
 
 	const CompiledGrammarRule &GetRule(const string &rule_name) const;
@@ -717,7 +717,7 @@ private:
 #endif
 
 private:
-	ArenaAllocator process_allocator;
+	ArenaAllocator &process_allocator;
 	optional_ptr<TransformStack> running_stack;
 	idx_t statement_height = 0;
 
@@ -779,7 +779,7 @@ public:
 	//! reached and returns nullptr; the caller builds the error with PEGSyntaxError if it still needs
 	//! one, since composing the message re-parses the statement several times.
 	static unique_ptr<SQLStatement> TransformTopLevelStatement(TokenIterator &token_iterator, ParserOptions &options,
-	                                                           const CompiledGrammar &grammar,
+	                                                           const CompiledGrammar &grammar, ParserArenas &arenas,
 	                                                           optional_idx &failure_index, idx_t &height);
 	static ParseResult &ExtractResultFromParens(ParseResult &parse_result);
 	static vector<reference<ParseResult>> ExtractParseResultsFromList(ParseResult &parse_result);
