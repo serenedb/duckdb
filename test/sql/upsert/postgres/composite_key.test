@@ -29,12 +29,14 @@ insert into insertconflicttest values(0, 'Crowberry', 0) on conflict (key, fruit
 statement ok
 insert into insertconflicttest values(0, 'Crowberry', 0) on conflict (fruit, key, fruit, key) do nothing;
 
-## -- We explicitly don't support a subquery in the WHERE clause currently -- ##
-statement error
+statement ok
 insert into insertconflicttest
 values (0, 'Crowberry', 0) on conflict (key, fruit) do update set other = 1 where exists (select 1 from insertconflicttest ii where ii.key = excluded.key);
+
+query III
+select * from insertconflicttest;
 ----
-DO UPDATE SET clause cannot contain a subquery
+0	Crowberry	1
 
 # inference succeeds:
 

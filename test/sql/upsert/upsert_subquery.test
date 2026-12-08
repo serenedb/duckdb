@@ -1,0 +1,56 @@
+# name: test/sql/upsert/upsert_subquery.test
+# group: [upsert]
+
+statement ok
+CREATE TABLE t(key INTEGER, fruit VARCHAR, other INTEGER, UNIQUE (key, fruit));
+
+statement ok
+INSERT INTO t VALUES (0, 'Crowberry', 0);
+
+statement ok
+INSERT INTO t VALUES (0, 'Crowberry', 0) ON CONFLICT (key, fruit) DO UPDATE SET other = 1
+WHERE EXISTS (SELECT 1 FROM t ii WHERE ii.key = excluded.key);
+
+query III
+SELECT * FROM t;
+----
+0	Crowberry	1
+
+statement ok
+INSERT INTO t VALUES (0, 'Crowberry', 5) ON CONFLICT (key, fruit) DO UPDATE SET other = (SELECT excluded.other + t.other);
+
+query III
+SELECT * FROM t;
+----
+0	Crowberry	6
+
+statement error
+INSERT INTO t VALUES (0, 'Crowberry', 5) ON CONFLICT (key, fruit) DO UPDATE SET other = (SELECT other);
+----
+Ambiguous reference to column name
+
+statement ok
+INSERT INTO t AS x VALUES (0, 'Crowberry', 4) ON CONFLICT (key, fruit)
+DO UPDATE SET other = (SELECT max(ii.other) + excluded.other FROM t ii WHERE ii.fruit = x.fruit);
+
+query III
+SELECT * FROM t;
+----
+0	Crowberry	10
+
+query III rowsort
+INSERT INTO t VALUES (0, 'Crowberry', 7), (1, 'Lime', 8) ON CONFLICT (key, fruit) DO UPDATE SET other = 100
+WHERE excluded.other IN (SELECT 7) RETURNING *;
+----
+0	Crowberry	100
+1	Lime	8
+
+statement ok
+INSERT INTO t VALUES (0, 'Crowberry', 1), (1, 'Lime', 1) ON CONFLICT (key, fruit) DO UPDATE SET other = 0
+WHERE t.other > (SELECT 50);
+
+query III
+SELECT * FROM t ORDER BY key;
+----
+0	Crowberry	0
+1	Lime	8
