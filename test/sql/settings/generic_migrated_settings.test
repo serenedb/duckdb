@@ -256,7 +256,7 @@ SELECT current_setting('profiling_renderer_settings')
 
 # computed defaults come from a default function while the setting is not set, also after RESET
 query I
-SELECT current_setting('threads') > 0 AND current_setting('async_threads') >= 0
+SELECT current_setting('threads') > 0 AND current_setting('async_threads') >= -1
 ----
 true
 
@@ -277,9 +277,9 @@ SET threads=0
 Must have at least 1 thread
 
 statement error
-SET async_threads=-1
+SET async_threads=-2
 ----
-Cannot have negative async_threads
+async_threads must be -1 (automatic), 0 or a positive number
 
 statement ok
 RESET threads
@@ -288,7 +288,7 @@ statement ok
 RESET async_threads
 
 query I
-SELECT current_setting('threads') > 0 AND current_setting('async_threads') >= 0
+SELECT current_setting('threads') > 0 AND current_setting('async_threads') >= -1
 ----
 true
 
