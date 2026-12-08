@@ -29,6 +29,7 @@ void ParseGroupNameList(const string &function_name, const Value &list_val, cons
 idx_t AdvanceOneUTF8Basic(const duckdb_re2::StringPiece &input, idx_t base);
 //! Throws if a regex result is not valid UTF-8
 void VerifyUTF8Result(const char *data, idx_t size);
+void VerifyUTF8Result(const duckdb_re2::RE2 &pattern, const char *data, idx_t size);
 [[noreturn]] void ThrowPatternError(const duckdb_re2::RE2 &pattern);
 
 inline duckdb_re2::StringPiece CreateStringPiece(const string_t &input) {

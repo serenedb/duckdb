@@ -50,7 +50,7 @@ void RegexpReplaceConstant::Execute(const Vector &strings, string_t replace, Reg
 		buffer.assign(input.GetData(), match_begin);
 		re.Rewrite(&buffer, rewrite, vec, nvec);
 		buffer.append(input.GetData() + match_end, input.GetSize() - match_end);
-		regexp_util::VerifyUTF8Result(buffer.data(), buffer.size());
+		regexp_util::VerifyUTF8Result(re, buffer.data(), buffer.size());
 		return StringVector::AddString(result, buffer);
 	});
 }

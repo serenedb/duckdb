@@ -28,10 +28,10 @@ using regexp_util::VerifyUTF8Result;
 
 // Zero-copy slice of capture group `group` from `input`'s buffer; caller must call
 // StringVector::AddHeapReference(result, source) first.
-static inline string_t ExtractCaptureGroup(const string_t &input, const duckdb_re2::StringPiece *group,
+static inline string_t ExtractCaptureGroup(const RE2 &re, const string_t &input, const duckdb_re2::StringPiece *group,
                                            bool no_match_returns_input) {
 	if (group) {
-		VerifyUTF8Result(group->data(), group->size());
+		VerifyUTF8Result(re, group->data(), group->size());
 		return string_t(group->data(), UnsafeNumericCast<uint32_t>(group->size()));
 	}
 	return no_match_returns_input ? input : string_t(nullptr, 0);
@@ -352,7 +352,7 @@ static void RegexReplaceFunction(DataChunk &args, ExpressionState &state, Vector
 		if (!replaced) {
 			return input;
 		}
-		VerifyUTF8Result(out.data(), out.size());
+		VerifyUTF8Result(re, out.data(), out.size());
 		return heap.AddString(out);
 	};
 	if (info.constant_pattern) {
@@ -415,7 +415,7 @@ static void RegexExtractFunction(DataChunk &args, ExpressionState &state, Vector
 			    const bool matched = group_index >= 0 && group_index <= re.NumberOfCapturingGroups() &&
 			                         re.Match(CreateStringPiece(input), 0, input.GetSize(), duckdb_re2::RE2::UNANCHORED,
 			                                  submatch, nsubmatch);
-			    return ExtractCaptureGroup(input, matched ? submatch + group_index : nullptr,
+			    return ExtractCaptureGroup(re, input, matched ? submatch + group_index : nullptr,
 			                               info.no_match_returns_input);
 		    });
 		return;
@@ -424,14 +424,14 @@ static void RegexExtractFunction(DataChunk &args, ExpressionState &state, Vector
 	const auto &re = lstate.constant_pattern;
 	if (group_index < 0 || group_index > re.NumberOfCapturingGroups()) {
 		UnaryExecutor::Execute<string_t, string_t>(strings, result, [&](string_t input) {
-			return ExtractCaptureGroup(input, nullptr, info.no_match_returns_input);
+			return ExtractCaptureGroup(re, input, nullptr, info.no_match_returns_input);
 		});
 		return;
 	}
 	auto &matcher = lstate.Matcher(nsubmatch);
 	UnaryExecutor::Execute<string_t, string_t>(strings, result, [&](string_t input) {
 		const bool matched = matcher.Match(CreateStringPiece(input), submatch);
-		return ExtractCaptureGroup(input, matched ? submatch + group_index : nullptr, info.no_match_returns_input);
+		return ExtractCaptureGroup(re, input, matched ? submatch + group_index : nullptr, info.no_match_returns_input);
 	});
 }
 
@@ -439,11 +439,11 @@ static int SubstringGroup(const RE2 &re) {
 	return re.NumberOfCapturingGroups() > 0 ? 1 : 0;
 }
 
-static optional<string_t> ExtractSubstring(bool matched, const duckdb_re2::StringPiece &group) {
+static optional<string_t> ExtractSubstring(const RE2 &re, bool matched, const duckdb_re2::StringPiece &group) {
 	if (!matched || !group.data()) {
 		return {};
 	}
-	VerifyUTF8Result(group.data(), group.size());
+	VerifyUTF8Result(re, group.data(), group.size());
 	return string_t(group.data(), UnsafeNumericCast<uint32_t>(group.size()));
 }
 
@@ -462,7 +462,7 @@ static void RegexSubstringFunction(DataChunk &args, ExpressionState &state, Vect
 		const int group = SubstringGroup(re);
 		auto &matcher = lstate.Matcher(group + 1);
 		UnaryExecutor::Execute<string_t, string_t>(strings, result, [&](string_t input) {
-			return ExtractSubstring(matcher.Match(CreateStringPiece(input), submatch), submatch[group]);
+			return ExtractSubstring(re, matcher.Match(CreateStringPiece(input), submatch), submatch[group]);
 		});
 	} else {
 		auto &cache = ExecuteFunctionState::GetFunctionState(state)->Cast<RegexPatternCacheState>().cache;
@@ -472,7 +472,7 @@ static void RegexSubstringFunction(DataChunk &args, ExpressionState &state, Vect
 			    const int group = SubstringGroup(re);
 			    const bool matched = re.Match(CreateStringPiece(input), 0, input.GetSize(), duckdb_re2::RE2::UNANCHORED,
 			                                  submatch, group + 1);
-			    return ExtractSubstring(matched, submatch[group]);
+			    return ExtractSubstring(re, matched, submatch[group]);
 		    });
 	}
 }
@@ -517,7 +517,7 @@ static void RegexExtractStructFunction(DataChunk &args, ExpressionState &state, 
 				ConstantVector::SetNull(child_entry, false);
 				auto &extracted = submatch[col + 1];
 				if (match) {
-					VerifyUTF8Result(extracted.data(), extracted.size());
+					VerifyUTF8Result(re, extracted.data(), extracted.size());
 				}
 				auto cdata = ConstantVector::GetData<string_t>(child_entry);
 				cdata[0] = string_t(extracted.data(), UnsafeNumericCast<uint32_t>(match ? extracted.size() : 0));
@@ -545,7 +545,7 @@ static void RegexExtractStructFunction(DataChunk &args, ExpressionState &state, 
 				auto cdata = FlatVector::GetDataMutable<string_t>(child_entry);
 				auto &extracted = submatch[col + 1];
 				if (match) {
-					VerifyUTF8Result(extracted.data(), extracted.size());
+					VerifyUTF8Result(re, extracted.data(), extracted.size());
 				}
 				cdata[entry.GetIndex()] =
 				    string_t(extracted.data(), UnsafeNumericCast<uint32_t>(match ? extracted.size() : 0));
