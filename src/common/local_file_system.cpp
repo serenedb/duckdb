@@ -2565,7 +2565,7 @@ void LocalFileSystem::CopyFile(Context &context, const string &source, const str
 	}
 	RefuseSameFile(context, source, target);
 	if (!CopyFileInKernel(context, source, target)) {
-		BaseFileSystem::CopyFile(context, source, target);
+		CopyFileThrough(context, source, target, this);
 	}
 }
 
