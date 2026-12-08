@@ -2592,6 +2592,7 @@ TEST_CASE("Allocation cache idle decay uses bounded tasks and preserves active s
 	SECTION("Controlled execution bounds reclamation and protects refreshed size classes") {
 		BlockAllocatorAsyncGate gate(scheduler);
 		REQUIRE(gate.WaitUntilBlocked());
+		allocator.FlushAll();
 
 		vector<data_ptr_t> blocks;
 		for (idx_t i = 0; i < COUNT; i++) {
