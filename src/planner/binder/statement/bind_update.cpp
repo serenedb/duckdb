@@ -83,8 +83,9 @@ unique_ptr<LogicalProjection> Binder::StageProjection(unique_ptr<LogicalProjecti
 					    return;
 				    }
 				    auto &read = *values[colref.Binding().column_index];
-				    if (read.IsFoldable() || (read.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
-				                              !is_output(read.Cast<BoundColumnRefExpression>()))) {
+				    if (read.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT ||
+				        (read.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+				         !is_output(read.Cast<BoundColumnRefExpression>()))) {
 					    child = read.Copy();
 				    } else {
 					    complete = false;
