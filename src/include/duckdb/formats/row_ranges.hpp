@@ -50,8 +50,8 @@ struct RowBytes {
 	idx_t size = 0;
 };
 
-using RowBytesHolder = SharedDataHolder<RowBytes>;
-using RowBufferHolder = SharedDataHolder<RowBuffer>;
+using RowBytesHolder = SharedDataHolder<buffer_ptr<RowBytes>>;
+using RowBufferHolder = SharedDataHolder<shared_ptr<RowBuffer>>;
 
 struct RowMemory {
 	shared_ptr<RowBuffer> buffer;
@@ -163,7 +163,7 @@ struct RowSearch {
 
 struct RowClaim {
 	idx_t begin = 0;
-	shared_ptr<RowBytes> carry;
+	buffer_ptr<RowBytes> carry;
 	vector<RowView> views;
 	idx_t carry_to = 0;
 	CSVState origin = CSVState::NOT_SET;
@@ -193,9 +193,9 @@ public:
 	void PassRead(idx_t to);
 	bool Idle(idx_t range, idx_t read_to) const;
 	bool ClaimCut(idx_t range, RowClaim &claim);
-	void Cut(idx_t end, shared_ptr<RowBytes> rest, idx_t read_to, CSVState origin, idx_t line_end);
+	void Cut(idx_t end, buffer_ptr<RowBytes> rest, idx_t read_to, CSVState origin, idx_t line_end);
 	void Cut(idx_t end, vector<RowView> rest, idx_t read_to, CSVState origin, idx_t line_end);
-	void CarryOn(shared_ptr<RowBytes> rest, idx_t read_to, const RowSearch &search, bool idle);
+	void CarryOn(buffer_ptr<RowBytes> rest, idx_t read_to, const RowSearch &search, bool idle);
 	void CarryOn(vector<RowView> rest, idx_t read_to, const RowSearch &search, bool idle);
 	void FailIntake();
 	bool Failed() const;
@@ -272,9 +272,9 @@ public:
 private:
 	void Layout(idx_t range_bytes);
 	void ViewMemory();
-	void PassCut(idx_t end, shared_ptr<RowBytes> rest, vector<RowView> views, idx_t read_to, CSVState origin,
+	void PassCut(idx_t end, buffer_ptr<RowBytes> rest, vector<RowView> views, idx_t read_to, CSVState origin,
 	             idx_t line_end);
-	void PassCarry(shared_ptr<RowBytes> rest, vector<RowView> views, idx_t read_to, const RowSearch &search, bool idle);
+	void PassCarry(buffer_ptr<RowBytes> rest, vector<RowView> views, idx_t read_to, const RowSearch &search, bool idle);
 	void CountRange(idx_t begin, idx_t end);
 	bool Complete() const;
 	idx_t Bound(idx_t range) const {
@@ -295,7 +295,7 @@ private:
 	idx_t next_range = 0;
 	idx_t finished_ranges = 0;
 	idx_t intake_begin = 0;
-	shared_ptr<RowBytes> intake_carry;
+	buffer_ptr<RowBytes> intake_carry;
 	vector<RowView> intake_views;
 	idx_t intake_carry_to = 0;
 	CSVState intake_origin = CSVState::NOT_SET;
@@ -325,8 +325,8 @@ public:
 
 	void Start(idx_t from, bool release);
 	void StartAhead(idx_t from);
-	shared_ptr<RowBytes> Tail(idx_t from) const;
-	void Prepend(shared_ptr<RowBytes> carry, idx_t begin, idx_t from);
+	buffer_ptr<RowBytes> Tail(idx_t from) const;
+	void Prepend(buffer_ptr<RowBytes> carry, idx_t begin, idx_t from);
 	void Read(idx_t keep_from, idx_t piece = PIECE);
 	bool Waits() const;
 	void StartParts(vector<RowView> views, idx_t begin);
@@ -357,7 +357,7 @@ public:
 
 public:
 	RowRanges &ranges;
-	shared_ptr<RowBytes> bytes;
+	buffer_ptr<RowBytes> bytes;
 	idx_t read_to = 0;
 
 private:
@@ -372,7 +372,7 @@ private:
 	void Stitch(idx_t keep_from, idx_t index);
 
 private:
-	shared_ptr<RowBytes> spare;
+	buffer_ptr<RowBytes> spare;
 	bool release = false;
 	unique_ptr<RowSourceCursor> cursor;
 	vector<RowView> parts;
@@ -395,8 +395,8 @@ public:
 	bool Start(idx_t range, idx_t want, const std::function<void(const vector<RowView> &)> &read = nullptr);
 	bool StartViews(idx_t range, idx_t want, vector<RowView> &views);
 	void Cut(idx_t end, CSVState origin = CSVState::RECORD_SEPARATOR, idx_t line_end = DConstants::INVALID_INDEX);
-	void CutViews(idx_t end, shared_ptr<RowBytes> rest);
-	void CarryViews(shared_ptr<RowBytes> rest);
+	void CutViews(idx_t end, buffer_ptr<RowBytes> rest);
+	void CarryViews(buffer_ptr<RowBytes> rest);
 	void CarryOn(const RowSearch &search);
 
 public:
@@ -462,14 +462,14 @@ public:
 		});
 		return begin;
 	}
-	void Pin(vector<shared_ptr<RowBytes>> &held) const {
+	void Pin(vector<buffer_ptr<RowBytes>> &held) const {
 		if (held.empty() || held.back() != bytes) {
 			held.push_back(bytes);
 		}
 	}
 
 public:
-	shared_ptr<RowBytes> bytes;
+	buffer_ptr<RowBytes> bytes;
 
 private:
 	void Read(idx_t from, idx_t want);
@@ -490,7 +490,7 @@ public:
 
 	void Start(idx_t range, bool extract, bool release, bool validate_count_utf8);
 	bool StartIntake(idx_t range, bool extract, bool release, bool validate_count_utf8);
-	void Adopt(shared_ptr<RowBytes> bytes, const RowCursor &cursor);
+	void Adopt(buffer_ptr<RowBytes> bytes, const RowCursor &cursor);
 	RowReadResult Advance(idx_t want);
 	idx_t Ready() const {
 		return fields.end_count / columns - (cursor.phase >= columns ? 1 : 0);

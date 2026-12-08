@@ -1658,7 +1658,7 @@ JsonRecordResult JsonScan::DirectFields(simdjson::ondemand::document &document, 
 
 JsonRecordResult JsonScan::Redecode(std::string_view text, idx_t row, JsonDirectPass pass,
                                     const vector<Vector *> &vectors) {
-	auto bytes = make_shared_ptr<RowBytes>();
+	auto bytes = make_buffer<RowBytes>();
 	bytes->owned = Allocator::DefaultAllocator().Allocate(text.size() + 2 + JSONTreeParser::PADDING);
 	auto out = char_ptr_cast(bytes->owned.get());
 	idx_t len = text.size();
@@ -1672,7 +1672,7 @@ JsonRecordResult JsonScan::Redecode(std::string_view text, idx_t row, JsonDirect
 
 JsonRecordResult JsonScan::Rewrite(const char *json, idx_t len, idx_t row, JsonDirectPass pass,
                                    const vector<Vector *> &vectors, JSONParseError &error, bool &parsed) {
-	auto bytes = make_shared_ptr<RowBytes>();
+	auto bytes = make_buffer<RowBytes>();
 	idx_t size;
 	parsed = JSONRewritePadded(parser, writer, json, len, options.record_type == JSONRecordType::VALUES, bytes->owned,
 	                           size, error);
@@ -1682,7 +1682,7 @@ JsonRecordResult JsonScan::Rewrite(const char *json, idx_t len, idx_t row, JsonD
 	return DecodeOwned(std::move(bytes), size, row, pass, vectors);
 }
 
-JsonRecordResult JsonScan::DecodeOwned(shared_ptr<RowBytes> bytes, idx_t len, idx_t row, JsonDirectPass pass,
+JsonRecordResult JsonScan::DecodeOwned(buffer_ptr<RowBytes> bytes, idx_t len, idx_t row, JsonDirectPass pass,
                                        const vector<Vector *> &vectors) {
 	auto out = char_ptr_cast(bytes->owned.get());
 	bytes->data = out;
@@ -1805,7 +1805,7 @@ void JsonScan::CollectStringTargets(idx_t id) {
 	}
 }
 
-void JsonScan::HoldBytes(const shared_ptr<RowBytes> &bytes) {
+void JsonScan::HoldBytes(const buffer_ptr<RowBytes> &bytes) {
 	for (auto target : string_targets) {
 		StringVector::AddAuxiliaryData(*target, make_uniq<RowBytesHolder>(bytes));
 	}
@@ -1843,7 +1843,7 @@ void JsonScan::PrepareDirect(idx_t rows) {
 		if (total == 0) {
 			return;
 		}
-		auto bytes = direct_clean && direct_clean.use_count() == 1 ? direct_clean : make_shared_ptr<RowBytes>();
+		auto bytes = direct_clean && direct_clean.use_count() == 1 ? direct_clean : make_buffer<RowBytes>();
 		if (bytes->owned.GetSize() < total + JSON_PADDING) {
 			bytes->owned = Allocator::DefaultAllocator().Allocate(total + JSON_PADDING);
 		}
@@ -1876,7 +1876,7 @@ void JsonScan::PrepareDirect(idx_t rows) {
 	}
 	const idx_t span_begin = starts[0];
 	const idx_t span = starts[rows - 1] + lengths[rows - 1] - span_begin;
-	auto clean_bytes = direct_clean && direct_clean.use_count() == 1 ? direct_clean : make_shared_ptr<RowBytes>();
+	auto clean_bytes = direct_clean && direct_clean.use_count() == 1 ? direct_clean : make_buffer<RowBytes>();
 	if (clean_bytes->owned.GetSize() < span + JSON_PADDING) {
 		clean_bytes->owned = Allocator::DefaultAllocator().Allocate(span + JSON_PADDING);
 	}
