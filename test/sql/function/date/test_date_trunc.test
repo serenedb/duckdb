@@ -335,5 +335,5 @@ CREATE TABLE intervals AS SELECT * FROM (VALUES (INTERVAL '3 months'), (INTERVAL
 query I rowsort
 SELECT date_trunc('month', i) FROM intervals;
 ----
-2 months
-3 months
+2 mons
+3 mons

@@ -1,11 +1,11 @@
 # name: test/sql/types/timestamp/timestamp_offset_trailing_colon.test
-# description: A UTC offset that ends in a colon is not a valid offset
+# description: A UTC offset that ends in a colon has no minutes or seconds after it, as in PostgreSQL, and the cast reads no byte past the end of the string
 # group: [timestamp]
 
-statement error
+query I
 SELECT '2020-01-01 12:30:45+05:'::TIMESTAMP;
 ----
-<REGEX>:Conversion Error.*has a timestamp that is not UTC.*
+2020-01-01 12:30:45
 
 # the string is followed by a space in the underlying buffer
 statement ok
@@ -14,17 +14,32 @@ CREATE TABLE strings AS SELECT '2020-01-01 12:30:45+05:      ' AS s;
 query II
 SELECT TRY_CAST(rtrim(s) AS TIMESTAMP), TRY_CAST(substr(s, 1, 23) AS TIMESTAMP) FROM strings;
 ----
-NULL	NULL
+2020-01-01 12:30:45	2020-01-01 12:30:45
 
 query II
 SELECT TRY_CAST(rtrim(s) AS TIMESTAMPTZ), TRY_CAST(rtrim(replace(s, '+05:', '+05:30:')) AS TIMESTAMP) FROM strings;
 ----
-NULL	NULL
+2020-01-01 07:30:45+00	2020-01-01 12:30:45
 
-statement error
+query I
 SELECT rtrim(s)::TIMESTAMP FROM strings;
 ----
-<REGEX>:Conversion Error.*has a timestamp that is not UTC.*
+2020-01-01 12:30:45
+
+query III
+SELECT '2020-01-01 12:30:45+5:'::TIMESTAMPTZ, '2020-01-01 12:30:45+05::'::TIMESTAMPTZ, '2020-01-01 12:30:45-05:30:'::TIMESTAMPTZ;
+----
+2020-01-01 07:30:45+00	2020-01-01 07:30:45+00	2020-01-01 18:00:45+00
+
+statement error
+SELECT '2020-01-01 12:30:45+:'::TIMESTAMPTZ;
+----
+<REGEX>:Conversion Error.*invalid timestamp field format.*
+
+query II
+SELECT '12:30:45+05:'::TIMETZ, '12:30:45+05:30:'::TIMETZ;
+----
+12:30:45+05	12:30:45+05:30
 
 # valid offsets still work
 query III
