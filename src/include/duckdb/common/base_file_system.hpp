@@ -543,6 +543,8 @@ protected:
 	//! Throws before anything is opened when [target] is [source] itself (IsSameFile): copying a file onto itself
 	//! would truncate or replace it before it is read, and the move would then remove it
 	DUCKDB_API void RefuseSameFile(Context &context, const string &source, const string &target);
+	DUCKDB_API void CopyFileThrough(Context &context, const string &source, const string &target,
+	                                optional_ptr<BaseFileSystem> target_file_system);
 
 public:
 	template <class TARGET>

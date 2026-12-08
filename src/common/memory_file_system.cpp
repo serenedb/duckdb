@@ -488,6 +488,11 @@ bool MemoryFileSystem::TryRemoveFile(Context &context, const string &filename) {
 	return true;
 }
 
+void MemoryFileSystem::CopyFile(Context &context, const string &source, const string &target) {
+	RefuseSameFile(context, source, target);
+	CopyFileThrough(context, source, target, CanHandleFile(target) ? this : nullptr);
+}
+
 bool MemoryFileSystem::IsSameFile(Context &context, const string &path, const string &other) {
 	return Normalize(path) == Normalize(other);
 }

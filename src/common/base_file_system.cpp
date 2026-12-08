@@ -770,11 +770,18 @@ void BaseFileSystem::MoveFile(Context &context, const string &source, const stri
 }
 
 void BaseFileSystem::CopyFile(Context &context, const string &source, const string &target) {
-	static constexpr idx_t CHUNK_SIZE = 8ULL * 1024 * 1024;
 	RefuseSameFile(context, source, target);
+	CopyFileThrough(context, source, target, nullptr);
+}
+
+void BaseFileSystem::CopyFileThrough(Context &context, const string &source, const string &target,
+                                     optional_ptr<BaseFileSystem> target_file_system) {
+	static constexpr idx_t CHUNK_SIZE = 8ULL * 1024 * 1024;
 	auto handle = OpenFile(context, source, FileFlags::FILE_FLAGS_READ);
 	auto &file_system = context.GetFileSystem();
-	BufferedFileWriter writer(file_system, target, file_system.OpenFileWriter(target));
+	BufferedFileWriter writer(file_system, target,
+	                          target_file_system ? target_file_system->OpenFileWriter(context, target)
+	                                             : file_system.OpenFileWriter(target));
 	const auto chunk_size =
 	    MinValue(CHUNK_SIZE, MaxValue(handle->GetFileSize(), BufferedFileWriter::DIRECT_WRITE_SIZE));
 	const auto chunk = make_unsafe_uniq_array_uninitialized<data_t>(chunk_size);
