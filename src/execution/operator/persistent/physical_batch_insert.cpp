@@ -71,7 +71,8 @@ class BatchInsertGlobalState : public GlobalSinkState {
 public:
 	BatchInsertGlobalState(ClientContext &context, DuckTableEntry &table, const idx_t minimum_memory_per_thread)
 	    : memory_manager(context, minimum_memory_per_thread), table(table), insert_count(0),
-	      optimistically_written(false), minimum_memory_per_thread(minimum_memory_per_thread) {
+	      optimistically_written(false), minimum_memory_per_thread(minimum_memory_per_thread),
+	      optimistic_writer(table.GetStorage()) {
 		row_group_size = table.GetStorage().GetRowGroupSize();
 		table.GetStorage().BindIndexes(context);
 	}
@@ -86,6 +87,7 @@ public:
 	idx_t next_start = 0;
 	atomic<bool> optimistically_written;
 	idx_t minimum_memory_per_thread;
+	OptimisticDataWriter optimistic_writer;
 
 	bool ReadyToMerge(const idx_t count) const;
 	void ScheduleMergeTasks(ClientContext &context, const idx_t min_batch_index);
@@ -524,8 +526,7 @@ SinkCombineResultType PhysicalBatchInsert::Combine(ExecutionContext &context, Op
 	}
 	if (lstate.optimistic_writer) {
 		annotated_lock_guard<annotated_mutex> l(gstate.lock);
-		auto &optimistic_writer = gstate.table.GetStorage().GetOptimisticWriter(context.client);
-		optimistic_writer.Merge(context.client.GetContext(), *lstate.optimistic_writer);
+		gstate.optimistic_writer.Merge(context.client.GetContext(), *lstate.optimistic_writer);
 	}
 
 	// unblock any blocked tasks
@@ -582,10 +583,11 @@ SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event,
 		// now that we have created all of the mergers, perform the actual merging
 		vector<PhysicalIndex> final_collections;
 		final_collections.reserve(mergers.size());
-		auto writer = make_uniq<OptimisticDataWriter>(data_table);
+		auto &writer = g_state.optimistic_writer;
 		for (auto &merger : mergers) {
-			final_collections.push_back(merger->Flush(*writer));
+			final_collections.push_back(merger->Flush(writer));
 		}
+		writer.FinalFlush(context.GetContext());
 
 		// finally, merge the row groups into the local storage
 		for (const auto collection_index : final_collections) {
@@ -593,10 +595,6 @@ SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event,
 			data_table.LocalMerge(context, table, collection);
 			data_table.ResetOptimisticCollection(context, collection_index);
 		}
-
-		auto &optimistic_writer = data_table.GetOptimisticWriter(context);
-		optimistic_writer.Merge(context.GetContext(), *writer);
-		optimistic_writer.FinalFlush(context.GetContext());
 		memory_manager.FinalCheck();
 		return SinkFinalizeType::READY;
 	}

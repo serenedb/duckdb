@@ -234,8 +234,6 @@ public:
 	                                                   const PhysicalIndex collection_index);
 	//! Resets the optimistic row group collection corresponding to the index.
 	void ResetOptimisticCollection(Context &context, DataTable &table, const PhysicalIndex collection_index);
-	//! Returns the optimistic writer.
-	OptimisticDataWriter &GetOptimisticWriter(Context &context, DataTable &table);
 
 	//! Delete a set of rows from the local storage
 	idx_t Delete(Context &context, DataTable &table, DuckTableEntry &table_entry, Vector &row_ids, idx_t count);
