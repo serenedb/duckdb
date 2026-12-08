@@ -26,7 +26,9 @@
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 
@@ -121,6 +123,55 @@ TEST_CASE("A result arena that another thread released is written again", "[vect
 	reader.join();
 	REQUIRE(&reused == &arena);
 	REQUIRE(read == value);
+}
+
+TEST_CASE("A JSON result that another thread released is written again", "[vector][json]") {
+	DuckDB db(nullptr);
+	if (!db.ExtensionIsLoaded("json")) {
+		return;
+	}
+	Connection con(db);
+	con.BeginTransaction();
+	vector<unique_ptr<Expression>> arguments;
+	arguments.push_back(make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, 0));
+	arguments.push_back(make_uniq<BoundConstantExpression>(Value("$.text")));
+	auto extract = FunctionBinder(*con.context)
+	                   .BindScalarFunction(Identifier::DefaultSchema(), "json_extract_string", std::move(arguments));
+	ExpressionExecutor executor(*con.context, *extract);
+	auto run = [&](const string &text, Vector &result) {
+		const string document = "{\"text\": \"" + text + "\"}";
+		DataChunk input;
+		input.Initialize(Allocator::DefaultAllocator(), {LogicalType::VARCHAR});
+		{
+			auto writer = FlatVector::Writer<string_t>(input.data[0], 1);
+			writer.WriteValue(string_t(document));
+		}
+		input.CheckCardinality(1);
+		executor.ExecuteExpression(input, result);
+	};
+
+	const string value = "a string that another thread reads";
+	auto result = make_uniq<Vector>(LogicalType::VARCHAR);
+	run(value, *result);
+	const auto written = FlatVector::GetData<string_t>(*result)[0];
+	std::atomic<bool> released {false};
+	string read;
+	std::thread reader([&, held = std::move(result)]() mutable {
+		read = written.GetString();
+		held.reset();
+		released.store(true, std::memory_order_relaxed);
+	});
+	while (!released.load(std::memory_order_relaxed)) {
+		std::this_thread::yield();
+	}
+	const string next_value(value.size(), 'x');
+	Vector next(LogicalType::VARCHAR);
+	run(next_value, next);
+	reader.join();
+	con.Rollback();
+	REQUIRE(FlatVector::GetData<string_t>(next)[0].GetData() == written.GetData());
+	REQUIRE(read == value);
+	REQUIRE(next.GetValue(0) == Value(next_value));
 }
 
 TEST_CASE("A string slice keeps its strings when its source is written again", "[vector]") {
