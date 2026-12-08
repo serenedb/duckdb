@@ -194,7 +194,7 @@ SELECT count(*) FROM t WHERE x BETWEEN 1 AND y OR x BETWEEN 21 AND 40;
 query II
 EXPLAIN SELECT count(*) FROM t WHERE x < 20 OR x BETWEEN 20 AND 40;
 ----
-logical_opt	<REGEX>:.*Filters: x <= 40.*
+logical_opt	<REGEX>:.*Column Filter: x <= 40.*
 
 query I nosort open_lower
 SELECT count(*) FROM t WHERE x < 20 OR x BETWEEN 20 AND 40;
@@ -204,7 +204,7 @@ SELECT count(*) FROM t WHERE x < 20 OR x BETWEEN 20 AND 40;
 query II
 EXPLAIN SELECT count(*) FROM t WHERE x >= 30 OR x BETWEEN 1 AND 29;
 ----
-logical_opt	<REGEX>:.*Filters: x >= 1.*
+logical_opt	<REGEX>:.*Column Filter: x >= 1.*
 
 query I nosort open_upper
 SELECT count(*) FROM t WHERE x >= 30 OR x BETWEEN 1 AND 29;

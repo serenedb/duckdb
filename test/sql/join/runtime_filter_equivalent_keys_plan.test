@@ -23,12 +23,12 @@ EXPLAIN ANALYZE SELECT count(*),sum(rn) FROM (
     FROM a JOIN b ON a.id=b.id AND a.inferred_key=b.k
 ) p JOIN c ON p.k=c.k;
 ----
-analyzed_plan	<REGEX>:(?s).*Dynamic Filters:.*inferred_key = 42.*
+analyzed_plan	<REGEX>:(?s).*Dynamic Column Filter:.*inferred_key = 42.*
 
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM a JOIN b ON a.id=b.id AND a.inferred_key=b.k JOIN c ON b.k=c.k;
 ----
-analyzed_plan	<REGEX>:(?s).*Dynamic Filters:.*inferred_key = 42.*
+analyzed_plan	<REGEX>:(?s).*Dynamic Column Filter:.*inferred_key = 42.*
 
 query II
 EXPLAIN ANALYZE SELECT count(*),sum(rn) FROM (
@@ -36,7 +36,7 @@ EXPLAIN ANALYZE SELECT count(*),sum(rn) FROM (
     FROM a JOIN b ON a.id=b.id AND a.inferred_key IS NOT DISTINCT FROM b.k
 ) p JOIN c ON p.k=c.k;
 ----
-analyzed_plan	<!REGEX>:(?s).*Dynamic Filters:.*inferred_key = 42.*
+analyzed_plan	<!REGEX>:(?s).*Dynamic Column Filter:.*inferred_key = 42.*
 
 statement ok
 RESET disabled_optimizers;

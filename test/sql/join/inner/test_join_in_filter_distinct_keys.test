@@ -25,7 +25,7 @@ FROM range(200) t(i);
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM probe p JOIN few_groups b ON p.grp = b.grp AND p.id = b.id;
 ----
-analyzed_plan	<REGEX>:.*Dynamic.*Filters:.*grp IN \(0, 500001500, 999002997\).*
+analyzed_plan	<REGEX>:.*Dynamic.*Column Filter:.*grp IN \(0, 500001500, 999002997\).*
 
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM probe p JOIN few_groups b ON p.grp = b.grp AND p.id = b.id;
@@ -50,7 +50,7 @@ analyzed_plan	<!REGEX>:.*grp IN \(.*
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM probe p JOIN many_groups b ON p.grp = b.grp AND p.id = b.id;
 ----
-analyzed_plan	<REGEX>:.*Dynamic.*Filters:.*grp >= 0.*
+analyzed_plan	<REGEX>:.*Dynamic.*Column Filter:.*grp >= 0.*
 
 query I
 SELECT count(*) FROM probe p JOIN many_groups b ON p.grp = b.grp AND p.id = b.id;

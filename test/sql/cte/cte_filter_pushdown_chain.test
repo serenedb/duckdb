@@ -14,7 +14,7 @@ EXPLAIN WITH a AS MATERIALIZED (SELECT * FROM cte_chain_source),
             b AS MATERIALIZED (SELECT * FROM a)
 SELECT count(*) FROM b WHERE i=42;
 ----
-logical_opt	<REGEX>:.*Filters: i = 42.*
+logical_opt	<REGEX>:.*Column Filter: i = 42.*
 
 query II
 WITH a AS MATERIALIZED (SELECT * FROM cte_chain_source),
@@ -77,7 +77,7 @@ EXPLAIN WITH a AS MATERIALIZED (
 )
 SELECT sum(j) FROM a WHERE i=42;
 ----
-logical_opt	<REGEX>:.*Filters: i = 42.*
+logical_opt	<REGEX>:.*Column Filter: i = 42.*
 
 query I
 WITH a AS MATERIALIZED (
@@ -106,7 +106,7 @@ EXPLAIN WITH RECURSIVE p AS MATERIALIZED (SELECT i FROM cte_chain_source),
      r(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM r WHERE i<2)
 SELECT i FROM p WHERE i=42 UNION ALL SELECT i FROM r;
 ----
-logical_opt	<REGEX>:.*Filters: i = 42.*
+logical_opt	<REGEX>:.*Column Filter: i = 42.*
 
 # Correlation columns are part of the producer/reader layout.
 query II
@@ -114,7 +114,7 @@ EXPLAIN SELECT o.i, p.k FROM (VALUES (1),(2)) o(i),
 LATERAL (WITH p AS MATERIALIZED (SELECT i AS k FROM cte_chain_source WHERE i>=o.i)
          SELECT k FROM p WHERE k=42) p;
 ----
-logical_opt	<REGEX>:.*Filters: i = 42.*
+logical_opt	<REGEX>:.*Column Filter: i = 42.*
 
 query II
 SELECT count(*),sum(p.k) FROM (VALUES (1),(2)) o(i),
@@ -132,7 +132,7 @@ FULL JOIN (
     SELECT * FROM b WHERE i=42
 ) q ON t.k=q.i;
 ----
-logical_opt	<REGEX>:.*Filters: i = 42.*
+logical_opt	<REGEX>:.*Column Filter: i = 42.*
 
 query I
 SELECT count(*) FROM (VALUES (41)) t(k)

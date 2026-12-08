@@ -64,7 +64,7 @@ NULL	1023
 query II
 EXPLAIN ANALYZE SELECT k, id FROM db.null_groups ORDER BY k NULLS FIRST, id DESC LIMIT 1 OFFSET 4097
 ----
-analyzed_plan	<REGEX>:.*Table Scan.*2,048 rows.*
+analyzed_plan	<REGEX>:.*TABLE_SCAN.*2,048 rows.*
 
 query II
 SELECT k, id FROM db.null_groups ORDER BY k NULLS FIRST, id DESC LIMIT 1 OFFSET 4097
@@ -75,7 +75,7 @@ SELECT k, id FROM db.null_groups ORDER BY k NULLS FIRST, id DESC LIMIT 1 OFFSET 
 query II
 EXPLAIN ANALYZE SELECT k, id FROM db.null_groups ORDER BY k NULLS FIRST, id DESC LIMIT 1 OFFSET 4096
 ----
-analyzed_plan	<REGEX>:.*Table Scan.*2,048 rows.*
+analyzed_plan	<REGEX>:.*TABLE_SCAN.*2,048 rows.*
 
 query II
 SELECT k, id FROM db.null_groups ORDER BY k NULLS FIRST, id DESC LIMIT 1 OFFSET 4096
@@ -86,7 +86,7 @@ SELECT k, id FROM db.null_groups ORDER BY k NULLS FIRST, id DESC LIMIT 1 OFFSET 
 query II
 EXPLAIN ANALYZE SELECT k, id FROM db.mixed_groups ORDER BY k NULLS FIRST, id DESC LIMIT 1 OFFSET 4096
 ----
-analyzed_plan	<REGEX>:.*Table Scan.*4,096 rows.*
+analyzed_plan	<REGEX>:.*TABLE_SCAN.*4,096 rows.*
 
 query II
 SELECT k, id FROM db.mixed_groups ORDER BY k NULLS FIRST, id DESC LIMIT 2 OFFSET 4095
@@ -98,7 +98,7 @@ SELECT k, id FROM db.mixed_groups ORDER BY k NULLS FIRST, id DESC LIMIT 2 OFFSET
 query II
 EXPLAIN ANALYZE SELECT k FROM db.null_groups ORDER BY k NULLS FIRST LIMIT 1 OFFSET 2048
 ----
-analyzed_plan	<REGEX>:.*Table Scan.*4,096 rows.*
+analyzed_plan	<REGEX>:.*TABLE_SCAN.*4,096 rows.*
 
 query I
 SELECT k FROM db.null_groups ORDER BY k NULLS FIRST LIMIT 1 OFFSET 2048

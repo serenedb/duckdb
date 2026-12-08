@@ -14,7 +14,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT unnest(front) AS x, i, l FROM t) p JOIN (SELECT unnest(front) AS x, i, l FROM t) q
 ON p.i = q.i AND p.l = q.l AND p.x = q.x
 ----
-physical_plan	<REGEX>:.*Hash Join.*
+physical_plan	<REGEX>:.*HASH_JOIN.*
 
 query I
 SELECT count(*)

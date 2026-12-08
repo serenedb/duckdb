@@ -25,7 +25,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT first(x ORDER BY x) AS k FROM false_singletons GROUP BY g) l
 JOIN (SELECT first(x ORDER BY x) AS k FROM false_singletons_right GROUP BY g) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~33 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~33 rows.*
 
 query I
 SELECT count(*)
@@ -56,25 +56,25 @@ SET explain_output = 'optimized_only';
 query II
 EXPLAIN SELECT count(*) FROM (SELECT DISTINCT ON (id) k FROM nodes) s JOIN edges e ON s.k = e.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~100,000 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~100,000 rows.*
 
 # a handwritten first() gets the same domain forwarding
 query II
 EXPLAIN SELECT count(*) FROM (SELECT first(k) AS k FROM nodes GROUP BY id) s JOIN edges e ON s.k = e.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~100,000 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~100,000 rows.*
 
 # DISTINCT ON with an ORDER BY inside the subquery keeps the forwarded domain
 query II
 EXPLAIN SELECT count(*) FROM (SELECT DISTINCT ON (id) k FROM nodes ORDER BY id, k) s JOIN edges e ON s.k = e.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~100,000 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~100,000 rows.*
 
 # the DISTINCT k control was already exact and stays exact
 query II
 EXPLAIN SELECT count(*) FROM (SELECT DISTINCT k FROM nodes) s JOIN edges e ON s.k = e.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~100,000 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~100,000 rows.*
 
 # the statistics change does not change results
 query I
@@ -104,14 +104,14 @@ EXPLAIN SELECT count(*)
 FROM (SELECT arg_min(x, p, 2) AS k FROM bit_pairs_left GROUP BY g) l
 JOIN (SELECT arg_min(x, p, 2) AS k FROM bit_pairs_right GROUP BY g) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~4 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~4 rows.*
 
 query II
 EXPLAIN SELECT count(*)
 FROM (SELECT arg_max(x, p, 2) AS k FROM bit_pairs_left GROUP BY g) l
 JOIN (SELECT arg_max(x, p, 2) AS k FROM bit_pairs_right GROUP BY g) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~4 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~4 rows.*
 
 # The return type also differs when the input is already a list.
 query II
@@ -119,7 +119,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT arg_min([x], p, 2) AS k FROM bit_pairs_left GROUP BY g) l
 JOIN (SELECT arg_min([x], p, 2) AS k FROM bit_pairs_right GROUP BY g) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~4 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~4 rows.*
 
 # Reducing groups retain the aggregate cardinality fallback.
 query II
@@ -127,7 +127,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT first(x ORDER BY p) AS k FROM bit_pairs_left GROUP BY g) l
 JOIN (SELECT first(x ORDER BY p) AS k FROM bit_pairs_right GROUP BY g) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~4 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~4 rows.*
 
 # List-producing overloads remain excluded even with certified singleton groups.
 statement ok
@@ -151,7 +151,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT first(x) AS k FROM unique_list_values GROUP BY id) l
 JOIN (SELECT first(x) AS k FROM unique_list_values_right GROUP BY id) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~32 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~32 rows.*
 
 # min(x) only forwards its domain through the singleton rule. A FILTER blocks that rule.
 query II
@@ -159,7 +159,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT min(x) FILTER (WHERE id % 2 = 0) AS k FROM unique_list_values GROUP BY id) l
 JOIN (SELECT min(x) FILTER (WHERE id % 2 = 0) AS k FROM unique_list_values_right GROUP BY id) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~8 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~8 rows.*
 
 query I
 SELECT count(*)
@@ -173,14 +173,14 @@ EXPLAIN SELECT count(*)
 FROM (SELECT arg_min(x, id, 2) AS k FROM unique_list_values GROUP BY id) l
 JOIN (SELECT arg_min(x, id, 2) AS k FROM unique_list_values_right GROUP BY id) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~8 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~8 rows.*
 
 query II
 EXPLAIN SELECT count(*)
 FROM (SELECT arg_max(x, id, 2) AS k FROM unique_list_values GROUP BY id) l
 JOIN (SELECT arg_max(x, id, 2) AS k FROM unique_list_values_right GROUP BY id) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~8 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~8 rows.*
 
 query I
 SELECT count(*)
@@ -221,17 +221,17 @@ JOIN (SELECT first(x ORDER BY p) AS k FROM bit_pairs_right GROUP BY g) r ON l.k 
 query II
 EXPLAIN SELECT count(*) FROM (SELECT arbitrary(k) AS k FROM nodes GROUP BY id) s JOIN edges e ON s.k = e.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~100,000 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~100,000 rows.*
 
 query II
 EXPLAIN SELECT count(*) FROM (SELECT last(k) AS k FROM nodes GROUP BY id) s JOIN edges e ON s.k = e.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~100,000 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~100,000 rows.*
 
 query II
 EXPLAIN SELECT count(*) FROM (SELECT any_value(k) AS k FROM nodes GROUP BY id) s JOIN edges e ON s.k = e.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~100,000 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~100,000 rows.*
 
 # A unique grouping key does not stop arg_min from rejecting a NULL selector.
 query II
@@ -239,21 +239,21 @@ EXPLAIN SELECT count(*)
 FROM (SELECT arg_min(x, p) AS k FROM unique_list_values GROUP BY id) l
 JOIN (SELECT arg_min(x, p) AS k FROM unique_list_values_right GROUP BY id) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~8 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~8 rows.*
 
 query II
 EXPLAIN SELECT count(*)
 FROM (SELECT min_by(x, p) AS k FROM unique_list_values GROUP BY id) l
 JOIN (SELECT min_by(x, p) AS k FROM unique_list_values_right GROUP BY id) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~8 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~8 rows.*
 
 query II
 EXPLAIN SELECT count(*)
 FROM (SELECT max_by(x, p) AS k FROM unique_list_values GROUP BY id) l
 JOIN (SELECT max_by(x, p) AS k FROM unique_list_values_right GROUP BY id) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~8 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~8 rows.*
 
 query I
 SELECT count(*)
@@ -277,7 +277,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT first(x) AS k FROM unconstrained_values GROUP BY id) l
 JOIN (SELECT first(x) AS k FROM unconstrained_values_right GROUP BY id) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~32 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~32 rows.*
 
 query I
 SELECT count(*)
@@ -351,7 +351,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT min(x) AS k FROM unique_list_values GROUP BY CAST(id AS BOOLEAN)) l
 JOIN (SELECT min(x) AS k FROM unique_list_values_right GROUP BY CAST(id AS BOOLEAN)) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~4 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~4 rows.*
 
 # TRY_CAST can turn distinct key values into NULL and cannot certify uniqueness.
 query II
@@ -359,7 +359,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT min(x) AS k FROM unique_list_values GROUP BY TRY_CAST(id AS TINYINT)) l
 JOIN (SELECT min(x) AS k FROM unique_list_values_right GROUP BY TRY_CAST(id AS TINYINT)) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~4 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~4 rows.*
 
 # Joins can multiply a key's rows and must invalidate the singleton proof.
 query II
@@ -367,7 +367,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT min(v.x) AS k FROM unique_list_values v CROSS JOIN range(2) t(i) GROUP BY v.id) l
 JOIN (SELECT min(v.x) AS k FROM unique_list_values_right v CROSS JOIN range(2) t(i) GROUP BY v.id) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~8 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~8 rows.*
 
 query I
 SELECT count(*)
@@ -382,21 +382,21 @@ EXPLAIN SELECT count(*)
 FROM (SELECT first(x ORDER BY p) AS k FROM unique_list_values GROUP BY id) l
 JOIN (SELECT last(x ORDER BY p) AS k FROM unique_list_values_right GROUP BY id) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~32 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~32 rows.*
 
 query II
 EXPLAIN SELECT count(*)
 FROM (SELECT any_value(x ORDER BY p) AS k FROM unique_list_values GROUP BY id) l
 JOIN (SELECT any_value(x ORDER BY p) AS k FROM unique_list_values_right GROUP BY id) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~32 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~32 rows.*
 
 query II
 EXPLAIN SELECT count(*)
 FROM (SELECT arg_min_null(x, p) AS k FROM unique_list_values GROUP BY id) l
 JOIN (SELECT arg_max_null(x, p) AS k FROM unique_list_values_right GROUP BY id) r ON l.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~8 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~8 rows.*
 
 # Every group selects the common value from an otherwise larger input domain.
 statement ok
@@ -415,7 +415,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT DISTINCT ON (g) k FROM biased_nodes ORDER BY g, p) s
 JOIN biased_edges e ON s.k = e.k;
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~16 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~16 rows.*
 
 query I
 SELECT count(*)
@@ -455,7 +455,7 @@ EXPLAIN SELECT count(*), sum(l.z + r.z)
 FROM (SELECT min(x) AS k, max(id) AS z FROM unique_list_values GROUP BY id::BIGINT) l
 JOIN (SELECT min(x) AS k, max(id) AS z FROM unique_list_values_right GROUP BY id::BIGINT) r USING (k);
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~32 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~32 rows.*
 
 query II
 SELECT count(*), sum(l.z + r.z)
@@ -478,7 +478,7 @@ EXPLAIN SELECT count(*), sum(l.z + r.z)
 FROM (SELECT min(x) AS k, max(id) AS z FROM unique_list_values GROUP BY id::TINYINT) l
 JOIN (SELECT min(x) AS k, max(id) AS z FROM unique_list_values_right GROUP BY id::TINYINT) r USING (k);
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~32 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~32 rows.*
 
 statement ok
 CREATE TABLE overflowing_keys(id INTEGER PRIMARY KEY, x INTEGER);
@@ -516,7 +516,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT first(x ORDER BY id) AS k FROM unique_list_values GROUP BY GROUPING SETS ((id), ())) l
 JOIN (SELECT first(x ORDER BY id) AS k FROM unique_list_values_right GROUP BY GROUPING SETS ((id), ())) r USING (k);
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~9 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~9 rows.*
 
 query I
 SELECT count(*)
@@ -531,7 +531,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT min(x) AS k FROM unique_list_values GROUP BY GROUPING SETS ((id), (id))) l
 JOIN (SELECT min(x) AS k FROM unique_list_values_right GROUP BY GROUPING SETS ((id), (id))) r USING (k);
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~16 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~16 rows.*
 
 query I
 SELECT count(*)
@@ -551,7 +551,7 @@ FROM (SELECT min(x) AS k, max(id) AS z
 JOIN (SELECT min(x) AS k, max(id) AS z
       FROM (SELECT id::BIGINT AS gid, id, x FROM unique_list_values_right) p GROUP BY gid) r USING (k);
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~32 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~32 rows.*
 
 query II
 EXPLAIN SELECT count(*), sum(l.z + r.z)
@@ -560,14 +560,14 @@ FROM (SELECT min(x) AS k, max(id) AS z
 JOIN (SELECT min(x) AS k, max(id) AS z
       FROM (SELECT id AS gid, id, x FROM unique_list_values_right) p GROUP BY gid) r USING (k);
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~32 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~32 rows.*
 
 query II
 EXPLAIN SELECT count(*), sum(l.z + r.z)
 FROM (SELECT min(x) AS k, max(id) AS z FROM unique_list_values GROUP BY id::BIGINT::HUGEINT) l
 JOIN (SELECT min(x) AS k, max(id) AS z FROM unique_list_values_right GROUP BY id::BIGINT::HUGEINT) r USING (k);
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~32 rows.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~32 rows.*
 
 # Retain a window output so pruning cannot remove the window boundary.
 query II
@@ -577,7 +577,7 @@ FROM (SELECT min(x) AS k, max(id) AS z, max(rn) AS w
 JOIN (SELECT min(x) AS k, max(id) AS z, max(rn) AS w
       FROM (SELECT *, row_number() OVER (ORDER BY x, id DESC) AS rn FROM unique_list_values_right) p GROUP BY id) r USING (k);
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~32 rows.*Window.*
+logical_opt	<REGEX>:(?s).*COMPARISON_JOIN[^~]*~32 rows.*WINDOW.*
 
 query III
 SELECT count(*), sum(l.z + r.z), sum(l.w + r.w)

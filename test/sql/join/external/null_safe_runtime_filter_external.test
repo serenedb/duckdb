@@ -38,7 +38,7 @@ CALL truncate_duckdb_logs();
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM probe p SEMI JOIN build b ON p.a IS NOT DISTINCT FROM b.b;
 ----
-analyzed_plan	<REGEX>:(?s).*Dynamic Filters:.*IN BF.*
+analyzed_plan	<REGEX>:(?s).*Dynamic Column Filter:.*IN BF.*
 
 statement ok
 CALL disable_logging();

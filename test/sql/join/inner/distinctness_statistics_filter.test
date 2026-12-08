@@ -26,7 +26,7 @@ SELECT count(*) FROM probe p JOIN build b ON p.k IS NOT DISTINCT FROM b.k WHERE 
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM probe p JOIN build b ON p.k IS NOT DISTINCT FROM b.k WHERE selected;
 ----
-analyzed_plan	<REGEX>:.*Dynamic.*Filters:.*k.*=.*1000000000042.*
+analyzed_plan	<REGEX>:.*Dynamic.*Column Filter:.*k.*=.*1000000000042.*
 
 # Introducing NULL on one input preserves the ordinary-join rewrite.
 statement ok
@@ -40,7 +40,7 @@ SELECT count(*) FROM probe p JOIN build b ON b.k IS NOT DISTINCT FROM p.k WHERE 
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM probe p JOIN build b ON b.k IS NOT DISTINCT FROM p.k WHERE selected;
 ----
-analyzed_plan	<REGEX>:.*Dynamic.*Filters:.*k.*=.*1000000000042.*
+analyzed_plan	<REGEX>:.*Dynamic.*Column Filter:.*k.*=.*1000000000042.*
 
 # With both inputs nullable, NULL-to-NULL matches must remain available.
 statement ok

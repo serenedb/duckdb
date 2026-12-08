@@ -45,14 +45,14 @@ EXPLAIN ANALYZE SELECT count(*),sum(p.rn) FROM (
     SELECT a.k,row_number() OVER (PARTITION BY a.k ORDER BY a.id) AS rn FROM a JOIN b USING(id)
 ) p JOIN c ON p.k=c.k;
 ----
-analyzed_plan	<REGEX>:(?s).*Dynamic Filters:.*k = 42.*
+analyzed_plan	<REGEX>:(?s).*Dynamic Column Filter:.*k = 42.*
 
 query II
 EXPLAIN ANALYZE SELECT id,p.k,p.rn FROM (
     SELECT id,k,row_number() OVER (PARTITION BY k ORDER BY id) AS rn FROM a
 ) p JOIN c ON p.k=c.k AND p.rn=c.rn;
 ----
-analyzed_plan	<REGEX>:(?s).*Dynamic Filters:.*k = 42.*
+analyzed_plan	<REGEX>:(?s).*Dynamic Column Filter:.*k = 42.*
 
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM (
@@ -60,7 +60,7 @@ EXPLAIN ANALYZE SELECT count(*) FROM (
     SELECT a.k FROM a CROSS JOIN q
 ) p JOIN c ON p.k=c.k;
 ----
-analyzed_plan	<REGEX>:(?s).*Dynamic Filters:.*k = 42.*
+analyzed_plan	<REGEX>:(?s).*Dynamic Column Filter:.*k = 42.*
 
 # Small sibling builds may publish opportunistically.
 query I
@@ -73,7 +73,7 @@ EXPLAIN ANALYZE SELECT count(*) FROM (
     SELECT b.k,row_number() OVER () AS rn FROM a JOIN b USING(id)
 ) p JOIN c ON p.k=c.k AND p.rn>0;
 ----
-analyzed_plan	<!REGEX>:(?s).*Dynamic Filters:.*k = 42.*
+analyzed_plan	<!REGEX>:(?s).*Dynamic Column Filter:.*k = 42.*
 
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM (
@@ -81,7 +81,7 @@ EXPLAIN ANALYZE SELECT count(*) FROM (
         row_number() OVER (ORDER BY id) AS rn2 FROM a
 ) p JOIN c ON p.k=c.k AND p.rn>0 AND p.rn2>0;
 ----
-analyzed_plan	<!REGEX>:(?s).*Dynamic Filters:.*k = 42.*
+analyzed_plan	<!REGEX>:(?s).*Dynamic Column Filter:.*k = 42.*
 
 # Crossing a wrapper does not cross a CTE reference into its producer.
 query II
@@ -90,7 +90,7 @@ EXPLAIN ANALYZE SELECT count(*) FROM (
     SELECT k FROM q
 ) p JOIN c ON p.k=c.k;
 ----
-analyzed_plan	<!REGEX>:(?s).*Dynamic Filters:.*k = 42.*
+analyzed_plan	<!REGEX>:(?s).*Dynamic Column Filter:.*k = 42.*
 
 query I
 SELECT count(*) FROM (
@@ -109,7 +109,7 @@ EXPLAIN ANALYZE WITH RECURSIVE walk(k) AS (
 )
 SELECT count(*) FROM walk;
 ----
-analyzed_plan	<REGEX>:(?s).*Dynamic Filters:.*k = 42.*
+analyzed_plan	<REGEX>:(?s).*Dynamic Column Filter:.*k = 42.*
 
 # Join filtering is disabled in the recursive member to preserve build reuse.
 query II
@@ -120,7 +120,7 @@ EXPLAIN ANALYZE WITH RECURSIVE walk(k) AS (
 )
 SELECT count(*) FROM walk;
 ----
-analyzed_plan	<!REGEX>:(?s).*Dynamic Filters:.*
+analyzed_plan	<!REGEX>:(?s).*Dynamic Column Filter:.*
 
 statement ok
 RESET disabled_optimizers;

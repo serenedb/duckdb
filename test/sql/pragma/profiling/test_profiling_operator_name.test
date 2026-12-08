@@ -14,7 +14,7 @@ analyzed_plan	<REGEX>:.*"name": "SEQ_SCAN".*"type": "TABLE_SCAN".*
 query II
 EXPLAIN ANALYZE SELECT i FROM integers WHERE i > 10;
 ----
-analyzed_plan	<REGEX>:.*Table Scan.*
+analyzed_plan	<REGEX>:.*TABLE_SCAN.*
 
 statement ok
 SET tracked_metrics = ['operator.type'];

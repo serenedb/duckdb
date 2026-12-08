@@ -25,7 +25,7 @@ SELECT count(*) FILTER (WHERE sha256(s) < '8' AND random() < 2.0), sum(i) FILTER
 query II
 EXPLAIN (FORMAT compact) SELECT count(*) FILTER (WHERE sha256(s) < '8'), sum(i) FILTER (WHERE sha256(s) < '8') FROM g
 ----
-physical_plan	<REGEX>:(?s).*UNGROUPED_AGGREGATE.*SEQ_SCAN.*Filters: \(sha256\(s\) < '8'\).*
+physical_plan	<REGEX>:(?s).*UNGROUPED_AGGREGATE.*SEQ_SCAN.*Column Filter: \(sha256\(s\) < '8'\).*
 
 query II
 EXPLAIN (FORMAT compact) SELECT count(*) FILTER (WHERE sha256(s) < '8'), sum(i) FILTER (WHERE sha256(s) < '8') FROM g

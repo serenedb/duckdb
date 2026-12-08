@@ -65,7 +65,7 @@ SET disabled_optimizers='cte_filter_pusher';
 query II
 EXPLAIN SELECT i FROM cte_settings_source WHERE i=3;
 ----
-logical_opt	<REGEX>:.*Filters: i = 3.*
+logical_opt	<REGEX>:.*Column Filter: i = 3.*
 
 statement ok
 RESET disabled_optimizers;

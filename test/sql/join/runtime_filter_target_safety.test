@@ -130,7 +130,7 @@ query TT
 EXPLAIN ANALYZE SELECT a FROM (SELECT a,unnest(items) AS e FROM prepared_probe) p
 JOIN prepared_build ON a=b AND e=c;
 ----
-analyzed_plan	<REGEX>:(?s).*Dynamic Filters:.*
+analyzed_plan	<REGEX>:(?s).*Dynamic Column Filter:.*
 
 query I
 EXECUTE mixed_columns;

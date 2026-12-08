@@ -17,7 +17,7 @@ select count(*) from t where a > 500 or a <= 700
 query II
 explain select count(*) from t where (a > 500 and b = 3) or (a > 7000 and b = 2)
 ----
-physical_plan	<REGEX>:.*Filters:.*b >= 2.*b <= 3.*
+physical_plan	<REGEX>:.*Column Filter:.*b >= 2.*b <= 3.*
 
 query I
 select count(*) from t where (a > 500 and b = 3) or (a > 7000 and b = 2)
@@ -28,7 +28,7 @@ select count(*) from t where (a > 500 and b = 3) or (a > 7000 and b = 2)
 query II
 explain select count(*) from t where (a > 500 AND b = 3) OR (a > 400) OR (a > 300 AND b=4) OR (a > 600 AND a > 300)
 ----
-physical_plan	<REGEX>:.*Filters: a > 300.*
+physical_plan	<REGEX>:.*Column Filter: a > 300.*
 
 
 query I
@@ -40,7 +40,7 @@ select count(*) from t where (a > 500 AND b = 3) OR (a > 400) OR (a > 300 AND b=
 query II
 EXPLAIN SELECT count(*) FROM t WHERE (a > 500 AND b = 3) OR (c = 100) OR (a > 300 AND b = 4) OR (a > 600 AND a > 300);
 ----
-physical_plan	<!REGEX>:.*Filters:.*
+physical_plan	<!REGEX>:.*Column Filter:.*
 
 query I
 SELECT count(*) FROM t WHERE (a > 500 AND b = 3) OR (c = 100) OR (a > 300 AND b = 4) OR (a > 600 AND a > 300);
@@ -51,7 +51,7 @@ SELECT count(*) FROM t WHERE (a > 500 AND b = 3) OR (c = 100) OR (a > 300 AND b 
 query II
 EXPLAIN SELECT count(*) FROM t WHERE (a > 500 AND b = 3) OR (c = 400) OR (a > 300 AND b = 4) OR (a > 600 AND a > 300) OR (d < 10);
 ----
-physical_plan	<!REGEX>:.*Filters:.*
+physical_plan	<!REGEX>:.*Column Filter:.*
 
 query I
 SELECT count(*) FROM t WHERE (a > 500 AND b = 3) OR (c = 400) OR (a > 300 AND b = 4) OR (a > 600 AND a > 300) OR (d < 10);
@@ -61,7 +61,7 @@ SELECT count(*) FROM t WHERE (a > 500 AND b = 3) OR (c = 400) OR (a > 300 AND b 
 query II
 explain select count(*) from t where (a > 500 AND b = 1) OR b < 2
 ----
-physical_plan	<REGEX>:.*Filters:.*optional:.*b = 1.*OR.*b < 2.*
+physical_plan	<REGEX>:.*Column Filter:.*optional:.*b = 1.*OR.*b < 2.*
 
 query I
 select count(*) from t where (a > 500 AND b = 1) OR b < 2

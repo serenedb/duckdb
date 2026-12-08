@@ -202,7 +202,7 @@ SELECT a FROM (VALUES (1), (NULL)) t(a) WHERE a NOT IN (SELECT NULL::INTEGER);
 query II
 EXPLAIN SELECT * FROM probe WHERE i NOT IN (SELECT NULL::INTEGER);
 ----
-physical_plan	<REGEX>:.*Empty Result.*
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
 
 query II
 EXPLAIN SELECT * FROM probe WHERE i NOT IN (SELECT NULL::INTEGER);

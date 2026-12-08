@@ -16,7 +16,7 @@ CREATE TABLE b_t AS SELECT (range % 3)::INTEGER AS k, range::INTEGER AS t FROM r
 query II
 EXPLAIN SELECT count(*) FROM a_t ASOF JOIN b_t ON a_t.k = b_t.k AND a_t.t >= b_t.t AND a_t.m IN ('sad', 'ok', 'happy');
 ----
-physical_plan	<REGEX>:.*Nested Loop Join.*Streaming Window.*
+physical_plan	<REGEX>:.*NESTED_LOOP_JOIN.*STREAMING_WINDOW.*
 
 query I
 SELECT count(*) FROM a_t ASOF JOIN b_t ON a_t.k = b_t.k AND a_t.t >= b_t.t AND a_t.m IN ('sad', 'ok', 'happy');

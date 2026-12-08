@@ -114,38 +114,38 @@ EXPLAIN WITH ws_wh AS (SELECT a.o, a.w AS w1, b.w AS w2 FROM ws a, ws b WHERE a.
 SELECT count(*), count(DISTINCT x), sum(x) FROM q
 WHERE x IN (SELECT o FROM ws_wh) AND x IN (SELECT k FROM r, ws_wh WHERE k = ws_wh.o)
 ----
-physical_plan	<REGEX>:[\s\S]*Group By[\s\S]*min\([\s\S]*max\([\s\S]*
+physical_plan	<REGEX>:[\s\S]*GROUP_BY[\s\S]*min\([\s\S]*max\([\s\S]*
 
 query II
 EXPLAIN SELECT DISTINCT a.o, a.p FROM ws a, ws b WHERE a.o = b.o AND a.p = b.p AND a.w <> b.w
 ----
-physical_plan	<REGEX>:[\s\S]*Group By[\s\S]*min\([\s\S]*max\([\s\S]*
+physical_plan	<REGEX>:[\s\S]*GROUP_BY[\s\S]*min\([\s\S]*max\([\s\S]*
 
 query II
 EXPLAIN SELECT DISTINCT a.o, a.p FROM ws a, ws b WHERE a.o = b.o AND a.p = b.p AND a.w <> b.w
 ----
-physical_plan	<!REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<!REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 query II
 EXPLAIN SELECT count(*), sum(x) FROM q WHERE x IN (SELECT a.o FROM ws a JOIN ws b ON a.o = b.o AND a.w <> b.w)
 ----
-physical_plan	<REGEX>:[\s\S]*Group By[\s\S]*
+physical_plan	<REGEX>:[\s\S]*GROUP_BY[\s\S]*
 
 query II
 EXPLAIN SELECT count(*), sum(x) FROM q WHERE x IN (SELECT a.ob FROM wd a, wd b WHERE a.ob = b.ob AND a.dw <> b.dw)
 ----
-physical_plan	<REGEX>:[\s\S]*Group By[\s\S]*
+physical_plan	<REGEX>:[\s\S]*GROUP_BY[\s\S]*
 
 query II
 EXPLAIN SELECT count(*), sum(x) FROM q WHERE x IN (SELECT o FROM (SELECT * FROM (SELECT a.o, a.w AS w1, b.w AS w2 FROM ws a, ws b WHERE a.o = b.o AND a.w <> b.w)))
 ----
-physical_plan	<REGEX>:[\s\S]*Group By[\s\S]*min\([\s\S]*max\([\s\S]*
+physical_plan	<REGEX>:[\s\S]*GROUP_BY[\s\S]*min\([\s\S]*max\([\s\S]*
 
 query II
 EXPLAIN WITH ws_wh AS NOT MATERIALIZED (SELECT a.o, a.w AS w1, b.w AS w2 FROM ws a, ws b WHERE a.o = b.o AND a.w <> b.w)
 SELECT count(*), sum(x) FROM q WHERE x IN (SELECT o FROM ws_wh) AND x IN (SELECT k FROM r, ws_wh WHERE k = ws_wh.o)
 ----
-physical_plan	<REGEX>:[\s\S]*Group By[\s\S]*min\([\s\S]*max\([\s\S]*
+physical_plan	<REGEX>:[\s\S]*GROUP_BY[\s\S]*min\([\s\S]*max\([\s\S]*
 
 # with the optimizer off the self-join is planned as written
 statement ok
@@ -154,7 +154,7 @@ SET disabled_optimizers = 'self_join_aggregate';
 query II
 EXPLAIN SELECT DISTINCT a.o, a.p FROM ws a, ws b WHERE a.o = b.o AND a.p = b.p AND a.w <> b.w
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 statement ok
 SET disabled_optimizers = '';
@@ -166,7 +166,7 @@ query II
 EXPLAIN WITH ws_wh AS (SELECT a.o, a.w AS w1, b.w AS w2 FROM ws a, ws b WHERE a.o = b.o AND a.w <> b.w)
 SELECT count(*) FROM ws_wh
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 query I
 WITH ws_wh AS (SELECT a.o, a.w AS w1, b.w AS w2 FROM ws a, ws b WHERE a.o = b.o AND a.w <> b.w)
@@ -179,61 +179,61 @@ query II
 EXPLAIN WITH ws_wh AS MATERIALIZED (SELECT a.o, a.w AS w1, b.w AS w2 FROM ws a, ws b WHERE a.o = b.o AND a.w <> b.w)
 SELECT (SELECT count(*) FROM ws_wh), count(*) FROM q WHERE x IN (SELECT o FROM ws_wh)
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 # a column that is not a key is read
 query II
 EXPLAIN SELECT count(*) FROM q WHERE x IN (SELECT a.w FROM ws a, ws b WHERE a.o = b.o AND a.w <> b.w)
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 # a DISTINCT over a non-key column
 query II
 EXPLAIN SELECT DISTINCT a.o, a.w FROM ws a, ws b WHERE a.o = b.o AND a.w <> b.w
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 # an aggregate that counts duplicates
 query II
 EXPLAIN SELECT count(o) FROM (SELECT a.o FROM ws a, ws b WHERE a.o = b.o AND a.w <> b.w)
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 # two different tables
 query II
 EXPLAIN SELECT count(*) FROM q WHERE x IN (SELECT a.o FROM ws a, ws2 b WHERE a.o = b.o AND a.w <> b.w)
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 # the inequality between two different columns
 query II
 EXPLAIN SELECT count(*) FROM q WHERE x IN (SELECT a.o FROM ws a, ws b WHERE a.o = b.o AND a.w <> b.p)
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 # a condition of one side only
 query II
 EXPLAIN SELECT count(*) FROM q WHERE x IN (SELECT a.o FROM ws a, ws b WHERE a.o = b.o AND a.w <> b.w AND a.v > 5)
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 # two inequalities: the pairs must differ in both, which no per-column test says
 query II
 EXPLAIN SELECT count(*) FROM q WHERE x IN (SELECT a.o FROM ws a, ws b WHERE a.o = b.o AND a.w <> b.w AND a.v <> b.v)
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 # no inequality at all
 query II
 EXPLAIN SELECT count(*) FROM q WHERE x IN (SELECT a.o FROM ws a, ws b WHERE a.o = b.o)
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 # an inequality against an expression
 query II
 EXPLAIN SELECT count(*) FROM q WHERE x IN (SELECT a.o FROM ws a, ws b WHERE a.o = b.o AND a.w <> b.w + 1)
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 # a LEFT join (join elimination removes it on its own: nothing reads b on the right side of the SEMI join)
 statement ok
@@ -242,7 +242,7 @@ SET disabled_optimizers = 'join_elimination';
 query II
 EXPLAIN SELECT count(*) FROM q WHERE x IN (SELECT a.o FROM ws a LEFT JOIN ws b ON a.o = b.o AND a.w <> b.w)
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 statement ok
 SET disabled_optimizers = '';
@@ -250,38 +250,38 @@ SET disabled_optimizers = '';
 query II
 EXPLAIN SELECT count(*) FROM q WHERE x IN (SELECT a.o FROM ws a LEFT JOIN ws b ON a.o = b.o AND a.w <> b.w)
 ----
-physical_plan	<!REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<!REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 # a VARCHAR inequality, whose ordering may not agree with its equality under a collation
 query II
 EXPLAIN SELECT count(*) FROM q WHERE x IN (SELECT a.o FROM ws a, ws b WHERE a.o = b.o AND a.wname <> b.wname)
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 # a DOUBLE inequality
 query II
 EXPLAIN SELECT count(*) FROM q WHERE x IN (SELECT a.o FROM ws a, ws b WHERE a.o = b.o AND a.wd <> b.wd)
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 # a non-integral key
 query II
 EXPLAIN SELECT count(*) FROM q WHERE x::VARCHAR IN (SELECT a.wname FROM ws a, ws b WHERE a.wname = b.wname AND a.w <> b.w)
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 # a UNION reads its inputs' columns by position
 query II
 EXPLAIN WITH ws_wh AS (SELECT a.o, a.w AS w1, b.w AS w2 FROM ws a, ws b WHERE a.o = b.o AND a.w <> b.w)
 SELECT count(*) FROM q WHERE x IN (SELECT o FROM ws_wh UNION SELECT k FROM r)
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 # a correlated EXISTS: the correlation is a condition of one side, so the join stays and the answer is unchanged
 query II
 EXPLAIN SELECT count(*), sum(x) FROM q WHERE EXISTS (SELECT 1 FROM ws a, ws b WHERE a.o = b.o AND a.w <> b.w AND a.o = q.x)
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 query II
 SELECT count(*), sum(x) FROM q WHERE EXISTS (SELECT 1 FROM ws a, ws b WHERE a.o = b.o AND a.w <> b.w AND a.o = q.x)
@@ -292,7 +292,7 @@ SELECT count(*), sum(x) FROM q WHERE EXISTS (SELECT 1 FROM ws a, ws b WHERE a.o 
 query II
 EXPLAIN SELECT count(*) FROM q WHERE x IN (SELECT o FROM (SELECT a.o, random() AS rnd FROM ws a, ws b WHERE a.o = b.o AND a.w <> b.w) WHERE rnd >= 0)
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 # ---- NULL semantics of the inequality ----------------------------------------------------------------------------
 
@@ -338,7 +338,7 @@ SET disabled_optimizers = '';
 query II
 EXPLAIN SELECT DISTINCT a.k FROM n a, n b WHERE a.k = b.k AND a.x <> b.x
 ----
-physical_plan	<!REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<!REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 # ---- DISTINCT ON passes the columns it does not deduplicate on through by position: they all count as read -------
 
@@ -379,12 +379,12 @@ SET disabled_optimizers = '';
 query II
 EXPLAIN SELECT DISTINCT ON (a.k) a.k, b.k, a.x IS NULL FROM t a, t b WHERE a.k = b.k AND a.x <> b.x ORDER BY a.k
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 query II
 EXPLAIN SELECT DISTINCT ON (a.k) a.k, b.k FROM t a, t b WHERE a.k = b.k AND a.x <> b.x ORDER BY a.k
 ----
-physical_plan	<REGEX>:[\s\S]*Seq Scan[\s\S]*Seq Scan[\s\S]*
+physical_plan	<REGEX>:[\s\S]*SEQ_SCAN[\s\S]*SEQ_SCAN[\s\S]*
 
 # ---- Two scans of a table function not marked repeatable need not return the same rows: the join stays ----------
 
@@ -444,4 +444,4 @@ WHERE ws1.ws_ship_date_sk = d_date_sk
   AND ws1.ws_order_number IN (SELECT ws_order_number FROM ws_wh)
   AND ws1.ws_order_number IN (SELECT wr_order_number FROM web_returns, ws_wh WHERE wr_order_number = ws_wh.ws_order_number)
 ----
-physical_plan	<REGEX>:[\s\S]*Group By[\s\S]*min\([\s\S]*max\([\s\S]*
+physical_plan	<REGEX>:[\s\S]*GROUP_BY[\s\S]*min\([\s\S]*max\([\s\S]*

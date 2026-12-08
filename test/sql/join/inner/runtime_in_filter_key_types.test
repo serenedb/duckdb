@@ -25,7 +25,7 @@ SELECT count(*) FROM probe p JOIN build b ON p.k=b.k;
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p JOIN build b ON p.k=b.k;
 ----
-analyzed_plan	<REGEX>:(?s).*"Dynamic Filters": ".*k IN \(.*
+analyzed_plan	<REGEX>:(?s).*"Dynamic Column Filter": ".*k IN \(.*
 
 query I
 SELECT count(*) FROM probe p JOIN build b ON p.k IS NOT DISTINCT FROM b.k;
@@ -55,7 +55,7 @@ SELECT count(*) FROM cast_probe p JOIN cast_build b ON p.k=b.k;
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM cast_probe p JOIN cast_build b ON p.k=b.k;
 ----
-analyzed_plan	<REGEX>:(?s).*"Dynamic Filters": ".*k IN \(.*
+analyzed_plan	<REGEX>:(?s).*"Dynamic Column Filter": ".*k IN \(.*
 
 # NaNs compare equal and signed zero contributes only one distinct key.
 statement ok
@@ -82,7 +82,7 @@ SELECT count(*) FROM probe p JOIN build b ON p.k=b.k;
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p JOIN build b ON p.k=b.k;
 ----
-analyzed_plan	<REGEX>:(?s).*"Dynamic Filters": ".*k IN \(.*
+analyzed_plan	<REGEX>:(?s).*"Dynamic Column Filter": ".*k IN \(.*
 
 query I
 SELECT count(*) FROM probe p JOIN build b ON p.k IS NOT DISTINCT FROM b.k;
@@ -124,7 +124,7 @@ EXECUTE runtime_in_typed;
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p JOIN build b ON p.k=b.k;
 ----
-analyzed_plan	<REGEX>:(?s).*"Dynamic Filters": ".*k IN \(.*
+analyzed_plan	<REGEX>:(?s).*"Dynamic Column Filter": ".*k IN \(.*
 
 statement ok
 DELETE FROM build;

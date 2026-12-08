@@ -218,7 +218,7 @@ EXPLAIN SELECT * FROM
     (SELECT count(*) AS c2 FROM sales, dim1, dim2 WHERE sales.k = dim1.dk AND sales.q = dim2.qk AND dim1.dname = 'a' AND dim2.h = 2 AND dim2.qk >= 50) s2,
     (SELECT count(*) AS c3 FROM sales, dim1, dim2 WHERE sales.k = dim1.dk AND sales.q = dim2.qk AND dim1.dname = 'a' AND dim2.h = 3 AND dim2.qk < 50) s3
 ----
-physical_plan	<REGEX>:[\s\S]*Table: (\S*\.)?dim2\b[\s\S]*Filters:[\s\S]*h >= 1[\s\S]*h <= 3[\s\S]*
+physical_plan	<REGEX>:[\s\S]*Table: (\S*\.)?dim2\b[\s\S]*Column Filter:[\s\S]*h >= 1[\s\S]*h <= 3[\s\S]*
 
 query II
 EXPLAIN SELECT (SELECT sum(paid) FROM sales, dim1 WHERE sales.k = dim1.dk AND dim1.dname = 'a') AS a,
@@ -305,14 +305,14 @@ query II
 EXPLAIN SELECT (SELECT count(*) FROM sales x, sales y WHERE x.v = y.v AND x.q < 3) AS c,
        (SELECT count(*) FROM sales x, sales y WHERE x.v = y.v AND x.q > 97) AS d
 ----
-physical_plan	<!REGEX>:[\s\S]*FILTER[\s\S]*
+physical_plan	<!REGEX>:[\s\S]*FILTER \(WHERE[\s\S]*
 
 # an explicit JOIN ... ON is a join, not a cross product
 query II
 EXPLAIN SELECT (SELECT count(*) FROM sales JOIN dim2 ON sales.q = dim2.qk WHERE dim2.h = 4) AS e,
        (SELECT count(*) FROM sales JOIN dim2 ON sales.q = dim2.qk WHERE dim2.h = 5) AS f
 ----
-physical_plan	<!REGEX>:[\s\S]*FILTER[\s\S]*
+physical_plan	<!REGEX>:[\s\S]*FILTER \(WHERE[\s\S]*
 
 # a sample, and a virtual column
 query II

@@ -195,13 +195,13 @@ query II
 EXPLAIN SELECT * FROM (SELECT [1,2,3]::INTEGER[] AS xs, 1 AS i) s
 CROSS JOIN LATERAL (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e;
 ----
-physical_plan	<REGEX>:.*Unnest.*
+physical_plan	<REGEX>:.*UNNEST.*
 
 query II
 EXPLAIN SELECT * FROM (SELECT [1,2,3]::INTEGER[] AS xs, 1 AS i) s
 CROSS JOIN LATERAL (SELECT xs[j] AS a FROM (SELECT elem AS j FROM (SELECT unnest(range(i+1, 4)) AS elem) b) r) e;
 ----
-physical_plan	<!REGEX>:.*(Delim|Join|CTE).*
+physical_plan	<!REGEX>:.*(DELIM|JOIN|CTE).*
 
 # aggregate above the chain
 query II

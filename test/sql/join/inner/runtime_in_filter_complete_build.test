@@ -43,7 +43,7 @@ query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*)
 FROM {storage}_probe p JOIN build b ON p.county=b.county AND p.state=b.state;
 ----
-analyzed_plan	<REGEX>:(?s).*"Dynamic Filters":.*county IN \([^)]*'99'.*
+analyzed_plan	<REGEX>:(?s).*"Dynamic Column Filter":.*county IN \([^)]*'99'.*
 
 # Reject a distinct set above the configured limit without publishing a prefix.
 statement ok
@@ -73,7 +73,7 @@ query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*)
 FROM {storage}_probe p JOIN build b ON p.county=b.county AND p.state=b.state;
 ----
-analyzed_plan	<!REGEX>:(?s).*"Dynamic Filters":.*county IN \(.*
+analyzed_plan	<!REGEX>:(?s).*"Dynamic Column Filter":.*county IN \(.*
 
 # Exactly the cap is eligible, independently of vector size.
 statement ok
@@ -88,7 +88,7 @@ query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*)
 FROM {storage}_probe p JOIN build b ON p.county=b.county AND p.state=b.state;
 ----
-analyzed_plan	<REGEX>:(?s).*"Dynamic Filters":.*county IN \(.*
+analyzed_plan	<REGEX>:(?s).*"Dynamic Column Filter":.*county IN \(.*
 
 statement ok
 DELETE FROM build;

@@ -199,7 +199,7 @@ CREATE TABLE ints_b AS SELECT range AS i FROM range(50);
 query II
 EXPLAIN SELECT * FROM (SELECT i FROM ints_a EXCEPT SELECT i FROM ints_b) WHERE i = 7;
 ----
-physical_plan	<REGEX>:.*Filters: i = 7.*Filters: i = 7.*
+physical_plan	<REGEX>:.*Column Filter: i = 7.*Column Filter: i = 7.*
 
 # a direct comparison does not tell apart -0.0 and 0.0
 statement ok
@@ -211,7 +211,7 @@ CREATE TABLE doubles_b AS SELECT range::DOUBLE AS x FROM range(50);
 query II
 EXPLAIN SELECT * FROM (SELECT x FROM doubles_a EXCEPT SELECT x FROM doubles_b) WHERE x = 7;
 ----
-physical_plan	<REGEX>:.*Filters: x = 7 .*Filters: x = 7 .*
+physical_plan	<REGEX>:.*Column Filter: x = 7 .*Column Filter: x = 7 .*
 
 query II
 EXPLAIN SELECT * FROM (SELECT x FROM doubles_a EXCEPT SELECT x FROM doubles_b) WHERE 1 / x = 7;

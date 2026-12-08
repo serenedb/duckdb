@@ -9,35 +9,35 @@ CREATE TABLE r AS SELECT (range - 250000) / 1000 AS d, ((range - 250000) / 1000)
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM r WHERE floor(d) = 5;
 ----
-analyzed_plan	<REGEX>:.*Filters: \(d >= 5\) AND \(d < 6\).*
+analyzed_plan	<REGEX>:.*Column Filter: \(d >= 5\) AND \(d < 6\).*
 
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM r WHERE ceil(d) = 5;
 ----
-analyzed_plan	<REGEX>:.*Filters: \(d > 4\) AND \(d <= 5\).*
+analyzed_plan	<REGEX>:.*Column Filter: \(d > 4\) AND \(d <= 5\).*
 
 # trunc rounds toward zero
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM r WHERE trunc(d) = -3;
 ----
-analyzed_plan	<REGEX>:.*Filters: \(d > -4\) AND \(d <= -3\).*
+analyzed_plan	<REGEX>:.*Column Filter: \(d > -4\) AND \(d <= -3\).*
 
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM r WHERE floor(f) = 5;
 ----
-analyzed_plan	<REGEX>:.*Filters: \(f >= 5\) AND \(f < 6\).*
+analyzed_plan	<REGEX>:.*Column Filter: \(f >= 5\) AND \(f < 6\).*
 
 # DECIMAL columns are bisected over their unscaled integers
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM r WHERE ceil(dec) = 5;
 ----
-analyzed_plan	<REGEX>:.*Filters: \(dec >= 4\.01\) AND \(dec <= 5\.00\).*
+analyzed_plan	<REGEX>:.*Column Filter:.*\(dec >= 4\.01\) AND \(dec <= 5\.00\).*
 
 # round is rewritten too: its preimage is bisected over the column
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM r WHERE round(d) = 5;
 ----
-analyzed_plan	<REGEX>:.*Filters: \(d >= 4\.5\) AND \(d < 5\.5\).*
+analyzed_plan	<REGEX>:.*Column Filter: \(d >= 4\.5\) AND \(d < 5\.5\).*
 
 # correctness on NaN, the infinities, signed zero, NULL and the edges of the exact integers (2^24 for FLOAT, 2^53 for
 # DOUBLE, 10^18 - 1 unscaled for DECIMAL(18,3)). The reference wraps the rounding in a volatile CASE that always takes
@@ -56,7 +56,7 @@ INSERT INTO v VALUES
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM v WHERE ceil(dec18) = 999999999999999::DECIMAL(18,0);
 ----
-analyzed_plan	<REGEX>:.*Filters:.*\(dec18 >= 999999999999998\.001\) AND \(dec18 <= 999999999999999\.000\).*
+analyzed_plan	<REGEX>:.*Column Filter:.*\(dec18 >= 999999999999998\.001\) AND \(dec18 <= 999999999999999\.000\).*
 
 foreach fn floor ceil trunc round
 

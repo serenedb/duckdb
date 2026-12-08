@@ -16,7 +16,7 @@ EXPLAIN (FORMAT JSON)
 SELECT sum(x) FILTER (WHERE p), count(*) FILTER (WHERE p)
 FROM aggregate_filter_plans;
 ----
-logical_opt	<REGEX>:.*"Filters":\s*"p".*"Groups":\s*"",\s*"Expressions":\s*\[\s*"sum_no_overflow\(x\)",\s*"count_star\(\)"\s*\].*
+logical_opt	<REGEX>:.*"Column Filter":\s*"p".*"Groups":\s*"",\s*"Expressions":\s*\[\s*"sum_no_overflow\(x\)",\s*"count_star\(\)"\s*\].*
 
 # A throwing source projection does not itself prevent filtering its output.
 query II
@@ -24,7 +24,7 @@ EXPLAIN (FORMAT JSON)
 SELECT sum(x) FILTER (WHERE p)
 FROM (SELECT x::INTEGER AS x, p FROM aggregate_filter_plans) t;
 ----
-logical_opt	<REGEX>:.*"Filters":\s*"p".*"Groups":\s*"",\s*"Expressions":\s*"sum_no_overflow\(x\)".*
+logical_opt	<REGEX>:.*"Column Filter":\s*"p".*"Groups":\s*"",\s*"Expressions":\s*"sum_no_overflow\(x\)".*
 
 # Avoid an extra multi-column OR that cannot be fully applied by a scan.
 query II
@@ -32,7 +32,7 @@ EXPLAIN (FORMAT JSON)
 SELECT sum(x) FILTER (WHERE p), sum(x) FILTER (WHERE q), count(*) FILTER (WHERE p)
 FROM aggregate_filter_plans;
 ----
-logical_opt	<!REGEX>:.*("name":\s*"FILTER"|"Filters":\s*"[^"]+").*
+logical_opt	<!REGEX>:.*("name":\s*"FILTER"|"Column Filter":\s*"[^"]+").*
 
 # Single-column disjunctions prune row groups; the aggregate filters remain.
 query II
@@ -40,7 +40,7 @@ EXPLAIN (FORMAT JSON)
 SELECT sum(x) FILTER (WHERE x < 10), count(*) FILTER (WHERE x > 9990)
 FROM aggregate_filter_plans;
 ----
-logical_opt	<REGEX>:.*"Filters":\s*"optional: [^"]*OR[^"]*".*"Groups":\s*"",\s*"Expressions":[^}]*FILTER \(WHERE.*
+logical_opt	<REGEX>:.*"Column Filter":\s*"optional: [^"]*OR[^"]*".*"Groups":\s*"",\s*"Expressions":[^}]*FILTER \(WHERE.*
 
 # Factoring the new OR exposes the common predicate below the join.
 query II
@@ -49,7 +49,7 @@ SELECT sum(l.x) FILTER (WHERE l.p AND r.x = 10),
        sum(l.x) FILTER (WHERE l.p AND r.x = 20)
 FROM aggregate_filter_plans l JOIN aggregate_filter_plans r ON l.y = r.y;
 ----
-logical_opt	<REGEX>:.*"name":\s*"COMPARISON_JOIN".*"name":\s*"SEQ_SCAN".*"Filters":\s*"p".*
+logical_opt	<REGEX>:.*"name":\s*"COMPARISON_JOIN".*"name":\s*"SEQ_SCAN".*"Column Filter":\s*"p".*
 
 # Keep the common predicate even when the residual OR references two columns.
 query II
@@ -57,7 +57,7 @@ EXPLAIN (FORMAT JSON)
 SELECT sum(x) FILTER (WHERE p AND x < 10), count(*) FILTER (WHERE p AND y < 5)
 FROM aggregate_filter_plans;
 ----
-logical_opt	<REGEX>:.*"Filters":\s*"p".*"Groups":\s*"",\s*"Expressions":[^}]*FILTER \(WHERE.*
+logical_opt	<REGEX>:.*"Column Filter":\s*"p".*"Groups":\s*"",\s*"Expressions":[^}]*FILTER \(WHERE.*
 
 query II
 EXPLAIN (FORMAT JSON)
@@ -73,7 +73,7 @@ SELECT count(DISTINCT y) FILTER (WHERE p),
        sum(x) FILTER (WHERE x < 10), count(*) FILTER (WHERE x > 9990)
 FROM aggregate_filter_plans;
 ----
-logical_opt	<!REGEX>:.*"Filters":\s*"[^"]+".*
+logical_opt	<!REGEX>:.*"Column Filter":\s*"[^"]+".*
 
 # Retain an optional filter through optimization when the source cannot consume it.
 query II
@@ -81,7 +81,7 @@ EXPLAIN (FORMAT JSON)
 SELECT sum(x) FILTER (WHERE x < 2), sum(x) FILTER (WHERE x > 3)
 FROM (SELECT i + 1 AS x, i % 2 AS unused FROM range(6) t(i)) t;
 ----
-logical_opt	<REGEX>:.*__internal_tablefilter_optional.*
+logical_opt	<REGEX>:.*"name":\s*"FILTER".*"Expressions":\s*"optional: \(\(x < 2\) OR \(x > 3\)\)".*
 
 statement ok
 SET explain_output='physical_only';
@@ -102,7 +102,7 @@ query II
 EXPLAIN (FORMAT JSON)
 SELECT sum(x) FILTER (WHERE p), count(*) FROM aggregate_filter_plans;
 ----
-logical_opt	<!REGEX>:.*("name":\s*"FILTER"|"Filters":\s*"[^"]+").*
+logical_opt	<!REGEX>:.*("name":\s*"FILTER"|"Column Filter":\s*"[^"]+").*
 
 # Separately filtered DISTINCT branches contribute an OR filter to the shared input.
 query II
@@ -134,7 +134,7 @@ EXPLAIN (FORMAT JSON)
 SELECT mode(x) FILTER (WHERE p), entropy(x) FILTER (WHERE p), histogram(x) FILTER (WHERE p)
 FROM aggregate_filter_plans;
 ----
-logical_opt	<REGEX>:.*"Filters":\s*"p".*"Groups":\s*"x",\s*"Expressions":\s*"count_star\(\)".*
+logical_opt	<REGEX>:.*"Column Filter":\s*"p".*"Groups":\s*"x",\s*"Expressions":\s*"count_star\(\)".*
 
 query II
 EXPLAIN (FORMAT JSON)
@@ -149,7 +149,7 @@ EXPLAIN (FORMAT JSON)
 SELECT y, sum(x) FILTER (WHERE p), count(*) FILTER (WHERE p)
 FROM aggregate_filter_plans GROUP BY y;
 ----
-logical_opt	<!REGEX>:.*("name":\s*"FILTER"|"Filters":\s*"[^"]+").*
+logical_opt	<!REGEX>:.*("name":\s*"FILTER"|"Column Filter":\s*"[^"]+").*
 
 statement ok
 SET disabled_optimizers='filter_pushdown';
@@ -160,7 +160,7 @@ EXPLAIN (FORMAT JSON)
 SELECT count(DISTINCT x) FILTER (WHERE p), sum(x) FILTER (WHERE q)
 FROM aggregate_filter_plans;
 ----
-logical_opt	<!REGEX>:.*("name":\s*"FILTER"|"Filters":\s*"[^"]+").*
+logical_opt	<!REGEX>:.*("name":\s*"FILTER"|"Column Filter":\s*"[^"]+").*
 
 # It also covers the filter pushdown invoked internally by the CTE filter pusher.
 query II
