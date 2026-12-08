@@ -30,6 +30,14 @@ public:
 	                             bool is_root) override;
 };
 
+class BetweenCastSimplificationRule : public Rule {
+public:
+	explicit BetweenCastSimplificationRule(ExpressionRewriter &rewriter);
+
+	unique_ptr<Expression> Apply(LogicalOperator &op, vector<reference<Expression>> &bindings, bool &changes_made,
+	                             bool is_root) override;
+};
+
 //! Rewrites top-level filter equality between row constructors into scalar equalities.
 class RowComparisonSimplificationRule : public Rule {
 public:
