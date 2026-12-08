@@ -137,19 +137,9 @@ bool RemotePushdownOptimizer::ResolveQualification(const QualifiedName &name, Id
 optional_ptr<CatalogEntry> RemotePushdownOptimizer::LookupEntry(const Identifier &catalog_name,
                                                                 const EntryLookupInfo &lookup,
                                                                 const vector<Identifier> &schema_path) {
-	vector<Identifier> qualification;
-	if (!catalog_name.empty()) {
-		qualification.push_back(catalog_name);
-	}
-	if (schema_path.empty()) {
-		qualification.emplace_back(DEFAULT_SCHEMA);
-	} else {
-		qualification.insert(qualification.end(), schema_path.begin(), schema_path.end());
-	}
-	auto entry =
-	    Catalog::GetEntry(NoCheck, binder.context,
-	                      EntryLookupInfo(lookup, QualifiedName(std::move(qualification), lookup.GetEntryIdentifier())),
-	                      OnEntryNotFound::RETURN_NULL);
+	auto name = QualifiedName::FromCatalogSchema(catalog_name, schema_path, lookup.GetEntryIdentifier());
+	auto entry = Catalog::GetEntry(NoCheck, binder.context, EntryLookupInfo(lookup, std::move(name)),
+	                               OnEntryNotFound::RETURN_NULL);
 	return entry && binder.EntryRetriever().Shows(*entry) ? entry : nullptr;
 }
 
