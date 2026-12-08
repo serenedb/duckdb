@@ -58,12 +58,12 @@ SET SESSION TIME ZONE LOCAL
 statement error
 SET LOCAL TIME ZONE 'UTC'
 ----
-SET LOCAL is not implemented
+SET LOCAL can only be used in transaction blocks
 
 statement error
 RESET LOCAL TIME ZONE
 ----
-RESET LOCAL is not implemented
+RESET LOCAL can only be used in transaction blocks
 
 # a setting that happens to start with a scope keyword still works
 statement ok
@@ -106,7 +106,7 @@ main
 statement error
 SET LOCAL SCHEMA 's1'
 ----
-SET LOCAL is not implemented
+SET LOCAL can only be used in transaction blocks
 
 statement error
 SET GLOBAL SCHEMA 's1'
