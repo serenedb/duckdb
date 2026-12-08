@@ -119,7 +119,7 @@ static optional_ptr<LogicalAggregate> GroupLimitAggregate(LogicalOperator &op,
 	if (aggregate.group_limit.limit.IsValid() ||
 	    !GroupedAggregateData::CanLimitGroups(aggregate.groups, aggregate.expressions, aggregate.grouping_sets,
 	                                          !aggregate.grouping_functions.empty()) ||
-	    aggregate.grouping_sets[0].size() != aggregate.groups.size()) {
+	    !GroupedAggregateData::SortKeysMatchValues(aggregate.groups)) {
 		return nullptr;
 	}
 	return aggregate;
