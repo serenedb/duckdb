@@ -33,7 +33,7 @@ table "w" has 2 columns but 3 values were supplied
 statement error
 INSERT INTO w (g) VALUES (4) ON CONFLICT DO NOTHING;
 ----
-Cannot insert into a generated column
+Cannot insert a non-DEFAULT value into generated column
 
 statement error
 INSERT INTO w (g) SELECT 4 ON CONFLICT DO NOTHING;
