@@ -164,9 +164,13 @@ hugeint_t UUIDv4::GenerateRandomUUID(RandomEngine &engine) {
 	return Convert(bytes);
 }
 
+static RandomEngine &ThreadEngine() {
+	static thread_local RandomEngine engine;
+	return engine;
+}
+
 hugeint_t UUIDv4::GenerateRandomUUID() {
-	RandomEngine engine;
-	return GenerateRandomUUID(engine);
+	return GenerateRandomUUID(ThreadEngine());
 }
 
 //////////////////
@@ -218,8 +222,7 @@ hugeint_t UUIDv7::GenerateRandomUUID(RandomEngine &engine) {
 }
 
 hugeint_t UUIDv7::GenerateRandomUUID() {
-	RandomEngine engine;
-	return GenerateRandomUUID(engine);
+	return GenerateRandomUUID(ThreadEngine());
 }
 
 void BaseUUID::ToBlob(hugeint_t input, data_ptr_t output) {
