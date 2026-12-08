@@ -1,5 +1,6 @@
 #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry_retriever.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
 #include "duckdb/planner/legacy_case.hpp"
 
@@ -616,7 +617,12 @@ SimilarCatalogEntry DuckSchemaEntry::GetSimilarEntry(CatalogTransaction transact
 	if (!set) {
 		return {};
 	}
-	return set->SimilarEntry(transaction, lookup_info.GetEntryIdentifier());
+	if (!transaction.context) {
+		return set->SimilarEntry(transaction, lookup_info.GetEntryIdentifier());
+	}
+	CatalogEntryRetriever retriever(*transaction.context);
+	return set->SimilarEntry(transaction, lookup_info.GetEntryIdentifier(),
+	                         [&](CatalogEntry &entry) { return retriever.Shows(entry); });
 }
 
 CatalogSet &DuckSchemaEntry::GetCatalogSet(CatalogType type) {
