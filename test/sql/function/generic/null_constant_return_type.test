@@ -97,7 +97,7 @@ BIGINT[]	INTEGER[]	DATE[]
 query IIII
 SELECT NULL::VARCHAR || 'z', [1] || NULL::INT[], NULL::BLOB || 'z'::BLOB, list_extract(NULL::INT[], 1)
 ----
-NULL	NULL	NULL	NULL
+NULL	[1]	NULL	NULL
 
 # NULL constants that are not literal casts (e.g. function calls that fold to NULL)
 query III
@@ -198,7 +198,7 @@ SELECT struct_extract(NULL::INT, 'a')
 query IIII
 SELECT typeof(NULL || 'z'), typeof([1] || NULL), typeof(NULL || NULL), typeof(list_extract(NULL, 1))
 ----
-VARCHAR	"NULL"	"NULL"	VARCHAR
+VARCHAR	INTEGER[]	"NULL"	VARCHAR
 
 query I
 SELECT typeof(constant_or_null(true, NULL))

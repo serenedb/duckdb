@@ -55,10 +55,10 @@ SELECT POW(1e-300,100)
 ----
 value out of range: underflow
 
-query R
+statement error
 SELECT POW(-1.0, 0.5)
 ----
-nan
+a negative number raised to a non-integer power yields a complex result
 
 statement error
 SELECT EXP(1e300)

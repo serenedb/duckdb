@@ -21,7 +21,7 @@ SELECT round(2.345::DOUBLE, 2), round(-2.345::DOUBLE, 1), round(1234.5::DOUBLE, 
 query III
 SELECT round('inf'::DOUBLE, 2), round('inf'::DOUBLE, -2), round(d, NULL) FROM t LIMIT 1;
 ----
-inf	0.0	NULL
+inf	inf	NULL
 
 query I
 SELECT sum(round(d / 3.0, 2)) = sum(round(d / 3.0, (p * 0 + 2)::INTEGER)) FROM t;

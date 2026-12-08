@@ -36,17 +36,17 @@ true
 statement error
 SELECT regexp_matches(s, '(') FROM t;
 ----
-Invalid Input Error: missing ): (
+Invalid Input Error: invalid regular expression: missing ): (
 
 statement error
 SELECT regexp_matches('abc', '(');
 ----
-Invalid Input Error: missing ): (
+Invalid Input Error: invalid regular expression: missing ): (
 
 statement error
 SELECT regexp_replace(s, '(', 'x') FROM t;
 ----
-Invalid Input Error: missing ): (
+Invalid Input Error: invalid regular expression: missing ): (
 
 statement ok
 CREATE TABLE e(s VARCHAR);
@@ -54,7 +54,7 @@ CREATE TABLE e(s VARCHAR);
 statement error
 SELECT regexp_matches(s, '(') FROM e;
 ----
-Invalid Input Error: missing ): (
+Invalid Input Error: invalid regular expression: missing ): (
 
 # the error of a function inside of TRY is thrown when it is evaluated
 query I

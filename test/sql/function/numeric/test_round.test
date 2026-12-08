@@ -63,7 +63,7 @@ SELECT round(d, 1), round(d, -1), round(d, NULL), round(d::FLOAT, -1), round_eve
 -17.5	-20.0	NULL	-20.0	-17.5
 NULL	NULL	NULL	NULL	NULL
 125.5	130.0	NULL	130.0	125.5
-inf	0.0	NULL	0.0	inf
+inf	inf	NULL	inf	inf
 
 query I
 SELECT round(1.0, (-2147483648)::INT);
