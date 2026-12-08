@@ -57,9 +57,12 @@ static bool ResultTypesAreFixed(const PreparedStatementData &prepared,
 	return true;
 }
 
+bool PreparedExecution::FixesResultTypes() const {
+	return !ClientContext::IsPreparedStatementHandle(name) && ResultTypesAreFixed(*prepared, bind_values);
+}
+
 void PreparedExecution::VerifyResultTypes(const vector<LogicalType> &types) const {
-	if (types != prepared->types && !ClientContext::IsPreparedStatementHandle(name) &&
-	    ResultTypesAreFixed(*prepared, bind_values)) {
+	if (types != prepared->types && FixesResultTypes()) {
 		throw NotImplementedException("cached plan must not change result type");
 	}
 }

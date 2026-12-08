@@ -117,6 +117,16 @@ PreparedExecution Binder::ResolveExecute(ExecuteStatement &stmt) {
 	return result;
 }
 
+static vector<LogicalType> DeclaredResultTypes(ClientContext &context, const PreparedExecution &execution) {
+	auto &prepared = *execution.prepared;
+	if (prepared.IsCurrent(context)) {
+		return prepared.types;
+	}
+	Planner planner(context);
+	planner.parameter_type_hints = prepared.parameter_type_hints;
+	return planner.PrepareSQLStatement(prepared.unbound_statement->Copy())->types;
+}
+
 BoundStatement Binder::BindExecute(PreparedExecution &execution) {
 	// plan the prepared statement again with the supplied parameter values
 	Planner prepared_planner(context);
@@ -124,7 +134,10 @@ BoundStatement Binder::BindExecute(PreparedExecution &execution) {
 	prepared_planner.parameter_type_hints = execution.prepared->parameter_type_hints;
 	auto prepared = prepared_planner.PrepareSQLStatement(execution.prepared->unbound_statement->Copy());
 	D_ASSERT(prepared->properties.bound_all_parameters);
-	execution.VerifyResultTypes(prepared->types);
+	auto &declared_types = execution.prepared->types;
+	const bool cast_to_declared = prepared->types != declared_types &&
+	                              prepared->types.size() == declared_types.size() && execution.FixesResultTypes();
+	execution.VerifyResultTypes(cast_to_declared ? DeclaredResultTypes(context, execution) : prepared->types);
 	global_binder_state->bound_tables = prepared_planner.binder->global_binder_state->bound_tables;
 
 	// copy the properties of the prepared statement into the planner
@@ -139,6 +152,10 @@ BoundStatement Binder::BindExecute(PreparedExecution &execution) {
 	result.names = prepared->names;
 	result.types = prepared->types;
 	result.plan = std::move(prepared_planner.plan);
+	if (cast_to_declared) {
+		result.plan = CastLogicalOperatorToTypes(result.types, declared_types, std::move(result.plan));
+		result.types = declared_types;
+	}
 	return result;
 }
 

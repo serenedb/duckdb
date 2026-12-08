@@ -105,6 +105,7 @@ struct PreparedExecution {
 	idx_t parameter_count = 0;
 
 public:
+	bool FixesResultTypes() const;
 	void VerifyResultTypes(const vector<LogicalType> &types) const;
 };
 

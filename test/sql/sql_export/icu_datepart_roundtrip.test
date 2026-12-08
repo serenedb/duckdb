@@ -187,6 +187,17 @@ EXECUTE exported_part('epoch');
 951827696.125
 NULL
 
+# a catalog change since PREPARE leaves the declared result type of the statement in place
+statement ok
+CREATE TABLE unrelated_to_exported_part(i INTEGER);
+
+query I
+EXECUTE exported_part('hour');
+----
+23
+12
+NULL
+
 # Folded parts, NULLs and infinities keep the ordinary unary semantics.
 statement ok
 CREATE TABLE boundary_dates AS
