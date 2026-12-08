@@ -39,7 +39,7 @@ TEST_CASE("Parquet files hold types with an own text as that text", "[api][parqu
 	REQUIRE(CHECK_COLUMN(result, 0, {"VARCHAR"}));
 	REQUIRE(CHECK_COLUMN(result, 1, {"VARCHAR[]"}));
 	REQUIRE(CHECK_COLUMN(result, 2, {"STRUCT(a VARCHAR, b INTEGER)"}));
-	REQUIRE(CHECK_COLUMN(result, 3, {"STRUCT(family UTINYINT, number DECIMAL(39,0))"}));
+	REQUIRE(CHECK_COLUMN(result, 3, {"STRUCT(\"family\" UTINYINT, number DECIMAL(39,0))"}));
 	REQUIRE(CHECK_COLUMN(result, 4, {"DECIMAL(39,0)"}));
 	result = con.Query("SELECT own, list[1], field.a FROM '" + path + "' ORDER BY own");
 	REQUIRE(CHECK_COLUMN(result, 0, {"#0", "#1"}));
