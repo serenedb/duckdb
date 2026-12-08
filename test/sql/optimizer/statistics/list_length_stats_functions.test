@@ -116,7 +116,7 @@ SELECT l || [7] FROM t
 ----
 [3, 1, 2, 7]
 [6, 5, 4, 7]
-NULL
+[7]
 
 # string concatenation is unaffected
 query I

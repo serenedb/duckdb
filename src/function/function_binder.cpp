@@ -1836,6 +1836,12 @@ unique_ptr<Expression> FunctionBinder::BindScalarFunction(const FunctionBinding 
                                                           bool is_operator, optional_ptr<Binder> binder,
                                                           Identifier alias, QueryLocation query_location) {
 	auto [bound_function, bind_info] = ResolveScalarFunction(binding, children, keyword_args);
+	if (bound_function.GetNullHandling() == FunctionNullHandling::DEFAULT_NULL_HANDLING &&
+	    bound_function.GetDefinition()->GetNullHandling() != FunctionNullHandling::DEFAULT_NULL_HANDLING &&
+	    HasNullConstantArgument(context, children, keyword_args, binder)) {
+		return make_uniq<BoundConstantExpression>(Value(NullReturnType(bound_function.GetReturnType())),
+		                                          std::move(alias), query_location);
+	}
 	auto result_func = make_uniq<BoundFunctionExpression>(std::move(bound_function), std::move(children),
 	                                                      std::move(bind_info), is_operator, alias, query_location);
 	if (binder) {

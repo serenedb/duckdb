@@ -30,7 +30,7 @@ SET disabled_optimizers='join_filter_pushdown';
 statement error
 SELECT id FROM secrets WHERE like_escape('abc', pattern, '$')
 ----
-<REGEX>:.*Like pattern must not end with escape character.*
+<REGEX>:.*LIKE pattern must not end with escape character.*
 
 query I
 SELECT id FROM visible_secrets WHERE like_escape('abc', pattern, '$')

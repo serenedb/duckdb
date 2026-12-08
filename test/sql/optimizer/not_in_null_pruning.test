@@ -52,8 +52,25 @@ NULL	NULL
 42	false
 84	false
 
+# up to 32 constants stay an expression, more become a MARK join
 query II
 EXPLAIN SELECT k NOT IN (42, 84, NULL, 23, 57) FROM not_in_null;
+----
+physical_plan	<REGEX>:.*NOT \(k IN \(42, 84, NULL::INTEGER, 23, 57\)\).*
+
+query II
+SELECT k, k NOT IN (42, 84, NULL, 23, 57, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114,
+	115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130) FROM not_in_null
+WHERE k IS NULL OR k IN (1, 42, 84) ORDER BY k NULLS FIRST;
+----
+NULL	NULL
+1	NULL
+42	false
+84	false
+
+query II
+EXPLAIN SELECT k NOT IN (42, 84, NULL, 23, 57, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113,
+	114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130) FROM not_in_null;
 ----
 physical_plan	<REGEX>:.*Join Type: MARK.*
 

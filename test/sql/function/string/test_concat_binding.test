@@ -74,3 +74,32 @@ query I
 select [1] || [2] || [3];
 ----
 [1, 2, 3]
+
+# a NULL operand makes || of strings NULL, so the call binds as a NULL of its type, while || of lists skips it
+statement ok
+CREATE TABLE concat_null_operands(s VARCHAR, l INTEGER[]);
+
+statement ok
+INSERT INTO concat_null_operands VALUES ('a', [1]), (NULL, NULL);
+
+query TTT
+SELECT NULL || s AS a, s || NULL::VARCHAR || s AS b, typeof(NULL || s) AS c FROM concat_null_operands;
+----
+NULL	NULL	VARCHAR
+NULL	NULL	VARCHAR
+
+query T
+SELECT NULL || l AS a FROM concat_null_operands ORDER BY a NULLS LAST;
+----
+[1]
+NULL
+
+query TT
+EXPLAIN (SQL) SELECT NULL || s AS a, s || NULL::VARCHAR || s AS b FROM concat_null_operands;
+----
+sql	<!REGEX>:.*[|][|].*
+
+query TT
+EXPLAIN (SQL) SELECT NULL || l AS a FROM concat_null_operands;
+----
+sql	<REGEX>:.*[|][|].*

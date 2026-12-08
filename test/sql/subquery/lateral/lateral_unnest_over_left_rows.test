@@ -425,6 +425,7 @@ SELECT id, v FROM t, UNNEST(l || [a]) AS u(v) ORDER BY ALL
 2	2
 2	10
 3	NULL
+4	NULL
 5	3
 5	7
 5	NULL

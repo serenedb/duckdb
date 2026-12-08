@@ -305,11 +305,11 @@ SELECT count(*) FROM (VALUES (INTERVAL '5 days')) t(v) WHERE (invoke(lambda a: d
 ----
 0
 
-# a lambda without a constant still merges
+# a lambda without a constant is inlined and still merges
 query II
 EXPLAIN SELECT count(*) FROM iv WHERE invoke(lambda a: day(a), v) BETWEEN 1 AND 10 OR invoke(lambda a: day(a), v) BETWEEN 11 AND 20;
 ----
-logical_opt	<REGEX>:.*invoke.* BETWEEN 1 AND 20.*
+logical_opt	<REGEX>:.*"day"\(v\) BETWEEN 1 AND 20.*
 
 query II
 EXPLAIN SELECT count(*) FROM iv WHERE invoke(lambda a: day(a), v) BETWEEN 1 AND 10 OR invoke(lambda a: day(a), v) BETWEEN 11 AND 20;

@@ -5,7 +5,7 @@
 require 64bit
 
 statement ok
-SET threads = least(current_setting('threads'), 8)
+SET threads = least(current_setting('threads')::INTEGER, 8)
 
 statement ok
 CREATE or replace TABLE big_table AS

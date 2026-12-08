@@ -476,6 +476,9 @@ void ResolveConcatTypesInternal(ResolveScalarFunctionTypesInput &input, bool is_
 		ResolveListConcatTypes(input);
 		return;
 	}
+	if (is_operator) {
+		bound_function.SetNullHandling(FunctionNullHandling::DEFAULT_NULL_HANDLING);
+	}
 	if (all_null) {
 		if (is_operator) {
 			SetArgumentType(bound_function, LogicalTypeId::SQLNULL);
