@@ -1,12 +1,12 @@
 # name: test/sql/parser/reject_accidental_type_syntax.test
-# description: Type syntax the PEG grammar accepted by accident is rejected
+# description: A precision on TIMESTAMP keeps the time zone it is written with
 # group: [parser]
 
-# TIMESTAMP WITH TIME ZONE has no precision variants - the time zone used to be dropped silently
-statement error
-SELECT '2020-01-01'::TIMESTAMP(3) WITH TIME ZONE;
+# PostgreSQL takes a precision on TIMESTAMP WITH TIME ZONE, so it is accepted; the type stays time-zoned
+query II
+SELECT typeof('2020-01-01'::TIMESTAMP(3) WITH TIME ZONE), typeof('2020-01-01'::TIMESTAMPTZ(3));
 ----
-TIMESTAMP WITH TIME ZONE does not take a precision
+TIMESTAMP WITH TIME ZONE	TIMESTAMP WITH TIME ZONE
 
 query III
 SELECT typeof('2020-01-01'::TIMESTAMP(3)), typeof('2020-01-01'::TIMESTAMP(3) WITHOUT TIME ZONE),
