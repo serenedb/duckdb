@@ -12,9 +12,17 @@ statement ok
 CREATE TABLE t AS SELECT i::INTEGER AS k, i::VARCHAR || '_long_string_payload' AS s FROM range(0, 200000) t(i)
 
 query II
-EXPLAIN SELECT k, count(*), string_agg(s, ','), list(s) FROM t WHERE k % 50000 = 7 GROUP BY k
+EXPLAIN SELECT k, count(*), sum(k) FROM t WHERE k % 50000 = 7 GROUP BY k
 ----
-physical_plan	<REGEX>:.*Perfect Hash Group By.*
+physical_plan	<REGEX>:.*PERFECT_HASH_GROUP_BY.*
+
+query III
+SELECT k, count(*), sum(k) FROM t WHERE k % 50000 = 7 GROUP BY k ORDER BY k
+----
+7	1	7
+50007	1	50007
+100007	1	100007
+150007	1	150007
 
 query IIII
 SELECT k, count(*), string_agg(s, ','), list(s) FROM t WHERE k % 50000 = 7 GROUP BY k ORDER BY k

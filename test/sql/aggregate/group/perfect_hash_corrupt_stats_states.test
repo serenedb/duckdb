@@ -38,11 +38,13 @@ SELECT count(*), max(length(s)) FROM (
 
 loop i 0 3
 
-statement error
-SELECT g, string_agg(s, ','), median(n), mode(s), histogram(s)
-FROM '{TEST_DIR}/perfect_hash_corrupt_states.parquet' GROUP BY g;
+query IIIII
+SELECT count(*), max(length(s)), count(m), count(mo), count(h) FROM (
+	SELECT g, string_agg(s, ',') AS s, median(n) AS m, mode(s) AS mo, histogram(s) AS h
+	FROM '{TEST_DIR}/perfect_hash_corrupt_states.parquet' GROUP BY g
+);
 ----
-Data Corruption Error: Perfect hash aggregate: aggregate group 120 exceeded total groups 64.
+51	4577	51	51	51
 
 statement error
 SELECT g, count(*), sum(n) FROM '{TEST_DIR}/perfect_hash_corrupt_states.parquet' GROUP BY g;

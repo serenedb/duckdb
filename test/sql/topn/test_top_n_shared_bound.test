@@ -11,7 +11,7 @@ CREATE TABLE t AS SELECT x, x % 13 AS y, CASE WHEN x % 1009 = 0 THEN NULL ELSE x
 query II
 EXPLAIN SELECT x FROM t ORDER BY x LIMIT 20000
 ----
-physical_plan	<REGEX>:(?s).*Top N.*
+physical_plan	<REGEX>:(?s).*TOP_N.*
 
 query IIII
 SELECT count(*), min(x), max(x), sum(x) FROM (SELECT x FROM t ORDER BY x LIMIT 20000)
@@ -21,7 +21,7 @@ SELECT count(*), min(x), max(x), sum(x) FROM (SELECT x FROM t ORDER BY x LIMIT 2
 query II
 EXPLAIN SELECT x FROM t ORDER BY x DESC LIMIT 20000 OFFSET 1000
 ----
-physical_plan	<REGEX>:(?s).*Top N.*
+physical_plan	<REGEX>:(?s).*TOP_N.*
 
 query IIII
 SELECT count(*), min(x), max(x), sum(x) FROM (SELECT x FROM t ORDER BY x DESC LIMIT 20000 OFFSET 1000)
@@ -31,7 +31,7 @@ SELECT count(*), min(x), max(x), sum(x) FROM (SELECT x FROM t ORDER BY x DESC LI
 query II
 EXPLAIN SELECT y, x FROM t ORDER BY y DESC, x LIMIT 30000
 ----
-physical_plan	<REGEX>:(?s).*Top N.*
+physical_plan	<REGEX>:(?s).*TOP_N.*
 
 query IIII
 SELECT count(*), min(y), max(x), sum(x) FROM (SELECT y, x FROM t ORDER BY y DESC, x LIMIT 30000)
@@ -41,7 +41,7 @@ SELECT count(*), min(y), max(x), sum(x) FROM (SELECT y, x FROM t ORDER BY y DESC
 query II
 EXPLAIN SELECT z FROM t ORDER BY z NULLS FIRST LIMIT 20000
 ----
-physical_plan	<REGEX>:(?s).*Top N.*
+physical_plan	<REGEX>:(?s).*TOP_N.*
 
 query IIII
 SELECT count(*), count(z), max(z), sum(z) FROM (SELECT z FROM t ORDER BY z NULLS FIRST LIMIT 20000)
