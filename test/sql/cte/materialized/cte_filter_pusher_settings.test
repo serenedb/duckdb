@@ -17,7 +17,7 @@ SELECT count(*) FROM (
     SELECT i FROM cte WHERE i=7
 );
 ----
-logical_opt	<REGEX>:.*Expressions: \(i = 3\) OR \(i = 7\).*
+logical_opt	<REGEX>:.*Column Filter: i IN \(3, 7\).*
 
 query I
 WITH cte AS MATERIALIZED (SELECT * FROM cte_settings_source)
@@ -44,7 +44,7 @@ SELECT count(*) FROM (
     SELECT i FROM cte WHERE i=7
 );
 ----
-logical_opt	<!REGEX>:.* OR .*
+logical_opt	<!REGEX>:.*( OR |IN \(3, 7\)).*
 
 query I
 WITH cte AS MATERIALIZED (SELECT * FROM cte_settings_source)

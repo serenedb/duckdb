@@ -27,7 +27,7 @@ EXPLAIN (FORMAT JSON) SELECT x FROM dense_or WHERE x = 2 OR -1 = x OR x = 1 OR x
 ----
 physical_plan	<!REGEX>:.*FILTER.*
 
-# A gap must keep the exact residual predicate.
+# A gap must keep the exact predicate, here an IN filter in the scan.
 query I
 SELECT x FROM dense_or WHERE x = 1 OR x = 3 ORDER BY x
 ----
@@ -37,7 +37,7 @@ SELECT x FROM dense_or WHERE x = 1 OR x = 3 ORDER BY x
 query TT
 EXPLAIN (FORMAT JSON) SELECT x FROM dense_or WHERE x = 1 OR x = 3
 ----
-physical_plan	<REGEX>:.*FILTER.*
+physical_plan	<REGEX>:.*"Column Filter": "\(x IN \(1, 3\)\)".*
 
 query I
 SELECT x FROM dense_or WHERE x = 1 OR x = 1 OR x = 2 ORDER BY x
