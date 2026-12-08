@@ -33,6 +33,7 @@ set(TEST_API_OBJECTS
     test_aggregate_interrupt.cpp
     test_cast_lookup.cpp
     test_filtered_lookup.cpp
+    test_index_scan_merge.cpp
     test_parquet_written_types.cpp
     test_function_transaction.cpp
     test_type_scoped_overload.cpp

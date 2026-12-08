@@ -102,6 +102,7 @@ public:
 	DUCKDB_API virtual bool ReadsParametersAtExecution() const;
 	DUCKDB_API virtual bool RegistersDataVersions() const;
 	DUCKDB_API virtual bool IsPointRead() const;
+	DUCKDB_API virtual bool IsIndexScan() const;
 	DUCKDB_API virtual shared_ptr<const StatementIdentity> BoundAs() const;
 	DUCKDB_API virtual void SetBoundAs(shared_ptr<const StatementIdentity> identity);
 
