@@ -1323,7 +1323,12 @@ CatalogEntryLookup Catalog::TryLookupEntry(CatalogEntryRetriever &retriever, con
 	bool hidden = false;
 	if (IsInvalidSchema(schema)) {
 		// try all schemas for this catalog
-		auto entries = GetCatalogEntries(retriever, GetName(), Identifier::InvalidSchema());
+		auto entries = retriever.GetSearchPath().GetEntriesForCatalog(GetName());
+		if (entries.empty()) {
+			if (auto default_schema = GetDefaultSchema()) {
+				entries.emplace_back(GetName(), *default_schema);
+			}
+		}
 		for (auto &entry : entries) {
 			auto transaction = GetCatalogTransaction(context);
 			auto result = TryLookupEntry(
