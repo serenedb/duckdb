@@ -88,16 +88,16 @@ FROM f GROUP BY g ORDER BY g
 2	0.0	0.0	0.0
 3	0.0	0.0	0.0
 
-# the sum of 100 times 0.1 is not 100 * 0.1, a sum of -0.0 is 0.0, and 1e300 rounds per row as well
+# the sum of 100 times 0.1 is not 100 * 0.1, a sum of -0.0 is -0.0, and 1e300 rounds per row as well
 query ITTTT nosort
 SELECT g, sum(CASE WHEN g < 3 THEN 0.1::DOUBLE ELSE 0 END)::VARCHAR, sum(CASE WHEN c THEN '-0.0'::DOUBLE ELSE 0 END)::VARCHAR,
        sum(CASE WHEN g = 1 THEN '-0.0'::DOUBLE ELSE 0 END)::VARCHAR, sum(CASE WHEN g < 3 THEN 1e300 ELSE 0 END)::VARCHAR
 FROM f GROUP BY g ORDER BY g
 ----
-0	9.99999999999998	0.0	0.0	9.99999999999998e+301
-1	9.99999999999998	0.0	0.0	9.99999999999998e+301
-2	9.99999999999998	0.0	0.0	9.99999999999998e+301
-3	0.0	0.0	0.0	0.0
+0	9.99999999999998	0	0	9.99999999999998e+301
+1	9.99999999999998	-0	-0	9.99999999999998e+301
+2	9.99999999999998	0	0	9.99999999999998e+301
+3	0	0	0	0
 
 # (the digits of an ungrouped sum of DOUBLE values depend on the vector size: compare the runs with each other)
 query TT nosort ungrouped_float_constant
