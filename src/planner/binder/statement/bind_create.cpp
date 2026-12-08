@@ -78,8 +78,6 @@
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 
-#include <absl/algorithm/container.h>
-
 namespace duckdb {
 
 static unique_ptr<CommonTableExpressionInfo> MakeTriggerValidationCTE(const TableCatalogEntry &table) {
@@ -339,24 +337,21 @@ SchemaCatalogEntry &Binder::BindSchema(CreateInfo &info, AclMode use) {
 	return schema_obj;
 }
 
-void Binder::BindOwnedBy(const vector<Identifier> &path, const Catalog &catalog,
-                         const vector<Identifier> &schema_path) {
+void Binder::BindOwnedBy(const vector<Identifier> &path, SchemaCatalogEntry &schema) {
+	auto &catalog = schema.ParentCatalog();
 	if (path.size() < 2 || catalog.Compatibility() != SqlCompatibility::POSTGRES) {
 		return;
 	}
 	const auto qualification = std::span<const Identifier>(path).first(path.size() - 2);
-	const IdentifierEquality equals {catalog.IsCaseSensitive()};
-	const bool with_catalog =
-	    qualification.size() > schema_path.size() && equals(qualification.front(), catalog.GetName());
-	if (!qualification.empty() &&
-	    !absl::c_equal(with_catalog ? qualification.subspan(1) : qualification, schema_path, equals)) {
+	if (!qualification.empty() && !schema.IsNamedBy(catalog.GetCatalogTransaction(context), qualification)) {
 		return;
 	}
 	auto &table = path[path.size() - 2];
-	if (!entry_retriever.GetEntry(AclMode::NoRights,
-	                              EntryLookupInfo(CatalogType::TABLE_ENTRY, QualifiedName::FromCatalogSchema(
-	                                                                            catalog.GetName(), schema_path, table)),
-	                              OnEntryNotFound::RETURN_NULL)) {
+	if (!entry_retriever.GetEntry(
+	        AclMode::NoRights,
+	        EntryLookupInfo(CatalogType::TABLE_ENTRY,
+	                        QualifiedName::FromCatalogSchema(catalog.GetName(), schema.GetSchemaPath(), table)),
+	        OnEntryNotFound::RETURN_NULL)) {
 		throw CatalogException::MissingObject(CatalogType::TABLE_ENTRY, table);
 	}
 }
@@ -1551,9 +1546,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			}
 		}
 		if (!sequence.serial) {
-			auto schema_path = schema.GetParentSchemaPath();
-			schema_path.push_back(schema.name);
-			BindOwnedBy(sequence.owned_by, schema.ParentCatalog(), schema_path);
+			BindOwnedBy(sequence.owned_by, schema);
 		}
 		result.plan =
 		    make_uniq<LogicalCreate>(LogicalOperatorType::LOGICAL_CREATE_SEQUENCE, std::move(stmt.info), &schema);
