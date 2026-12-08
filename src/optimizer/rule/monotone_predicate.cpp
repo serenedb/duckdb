@@ -56,8 +56,13 @@ struct Domain {
 	bool valid = false;
 	bool has_infinity = false;
 	bool floating = false;
+	bool sentinels = false;
 	int64_t min_key = 0;
 	int64_t max_key = 0;
+
+	int64_t Lowest() const {
+		return sentinels ? min_key - 2 : min_key;
+	}
 
 	static int64_t DoubleKey(double value) {
 		int64_t bits;
@@ -100,8 +105,14 @@ struct Domain {
 			return domain;
 		}
 		domain.has_infinity = type.IsTemporal() || domain.floating;
-		domain.min_key = domain.Key(Value::MinimumValue(type));
-		domain.max_key = domain.Key(Value::MaximumValue(type));
+		domain.sentinels = type.IsTemporal();
+		if (domain.sentinels) {
+			domain.min_key = domain.Key(Value::NegativeInfinity(type)) + 1;
+			domain.max_key = domain.Key(Value::Infinity(type)) - 1;
+		} else {
+			domain.min_key = domain.Key(Value::MinimumValue(type));
+			domain.max_key = domain.Key(Value::MaximumValue(type));
+		}
 		return domain;
 	}
 
@@ -467,6 +478,14 @@ Bracket BracketBoundary(Evaluator &evaluator, const Domain &domain, PRED &pred, 
 			boundary.none = upward;
 			boundary.found = !upward;
 			boundary.key = domain.min_key;
+			if (!upward && domain.sentinels) {
+				if (!Probe(evaluator, pred, domain.Lowest(), result)) {
+					return Bracket::FAILED;
+				}
+				if (result) {
+					boundary.key = domain.Lowest();
+				}
+			}
 			return Bracket::SETTLED;
 		}
 		const uint64_t room = upward ? uint64_t(limit) - uint64_t(key) : uint64_t(key) - uint64_t(limit);
@@ -610,6 +629,15 @@ struct RangeBuilder {
 	bool folds;
 
 	unique_ptr<Expression> Key(ExpressionType type, int64_t key) const {
+		if (domain.sentinels && type == ExpressionType::COMPARE_GREATERTHANOREQUALTO && key == domain.Lowest()) {
+			return Compare(ExpressionType::COMPARE_NOTEQUAL, input, Value::NegativeInfinity(domain.type));
+		}
+		if (domain.sentinels && type == ExpressionType::COMPARE_GREATERTHANOREQUALTO && key == domain.min_key) {
+			return Compare(ExpressionType::COMPARE_GREATERTHAN, input, Value::NegativeInfinity(domain.type));
+		}
+		if (domain.sentinels && type == ExpressionType::COMPARE_LESSTHANOREQUALTO && key == domain.max_key) {
+			return Compare(ExpressionType::COMPARE_LESSTHAN, input, Value::Infinity(domain.type));
+		}
 		return Compare(type, input, domain.ToValue(key));
 	}
 	unique_ptr<Expression> Infinite(ExpressionType type) const {
@@ -627,7 +655,7 @@ struct RangeBuilder {
 		               Key(ExpressionType::COMPARE_LESSTHAN, domain.max_key));
 	}
 	unique_ptr<Expression> FiniteLower() const {
-		return ExcludedInfinity() ? Key(ExpressionType::COMPARE_GREATERTHANOREQUALTO, domain.min_key) : nullptr;
+		return ExcludedInfinity() ? Key(ExpressionType::COMPARE_GREATERTHANOREQUALTO, domain.Lowest()) : nullptr;
 	}
 	unique_ptr<Expression> FiniteUpper() const {
 		return ExcludedInfinity() ? Key(ExpressionType::COMPARE_LESSTHANOREQUALTO, domain.max_key) : nullptr;
@@ -662,13 +690,15 @@ struct RangeBuilder {
 			}
 			return Conjoin(Ceiling(), std::move(finite));
 		}
+		if (domain.sentinels && boundary.key == domain.Lowest()) {
+			return InhabitedInfinity()
+			           ? Compare(ExpressionType::COMPARE_EQUAL, input, Value::NegativeInfinity(domain.type))
+			           : Empty();
+		}
 		return Conjoin(Key(ExpressionType::COMPARE_LESSTHAN, boundary.key), FiniteLower());
 	}
 
 	unique_ptr<Expression> Outside(const Boundary &lower, const Boundary &upper) const {
-		if (lower.none) {
-			return Below(lower);
-		}
 		if (upper.none) {
 			return Disjoin(Below(lower), Top());
 		}
@@ -829,28 +859,70 @@ private:
 		return Constant(expr, type, value, infinite) && !infinite;
 	}
 
-	unique_ptr<Expression> InfiniteConstant(const Search &search, ExpressionType type, const Value &constant) {
-		const auto &domain = search.domain;
-		if (search.chain.infinity != InfinityRule::PRESERVED || !domain.has_infinity || domain.floating) {
-			return nullptr;
-		}
-		const bool positive = constant == Value::Infinity(search.ResultType());
-		const auto &input = search.chain.input.get();
-		const auto infinity = positive ? Value::Infinity(domain.type) : Value::NegativeInfinity(domain.type);
+	static bool Holds(ExpressionType type, const Value &left, const Value &right) {
 		switch (type) {
 		case ExpressionType::COMPARE_EQUAL:
-			return Compare(positive ? ExpressionType::COMPARE_GREATERTHANOREQUALTO
-			                        : ExpressionType::COMPARE_LESSTHANOREQUALTO,
-			               input, infinity);
+			return left == right;
 		case ExpressionType::COMPARE_NOTEQUAL:
-			return Compare(positive ? ExpressionType::COMPARE_LESSTHAN : ExpressionType::COMPARE_GREATERTHAN, input,
+			return left != right;
+		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+			return left >= right;
+		case ExpressionType::COMPARE_GREATERTHAN:
+			return left > right;
+		case ExpressionType::COMPARE_LESSTHAN:
+			return left < right;
+		default:
+			return left <= right;
+		}
+	}
+
+	unique_ptr<Expression> NegativeInfiniteConstant(Search &search, ExpressionType type, const Value &constant) {
+		const auto &domain = search.domain;
+		Value lowest;
+		if (!search.evaluator.Evaluate(domain.Lowest(), lowest)) {
+			return nullptr;
+		}
+		const bool matches = Holds(type, lowest, constant);
+		const auto &input = search.chain.input.get();
+		const auto infinity = Value::NegativeInfinity(domain.type);
+		switch (type) {
+		case ExpressionType::COMPARE_EQUAL:
+		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+			return Compare(matches ? ExpressionType::COMPARE_LESSTHANOREQUALTO : ExpressionType::COMPARE_EQUAL, input,
+			               infinity);
+		case ExpressionType::COMPARE_NOTEQUAL:
+		case ExpressionType::COMPARE_GREATERTHAN:
+			return Compare(matches ? ExpressionType::COMPARE_NOTEQUAL : ExpressionType::COMPARE_GREATERTHAN, input,
 			               infinity);
 		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-			return Compare(ExpressionType::COMPARE_GREATERTHANOREQUALTO, input, infinity);
-		case ExpressionType::COMPARE_GREATERTHAN:
-			return positive ? search.Builder().Empty() : Compare(ExpressionType::COMPARE_GREATERTHAN, input, infinity);
+			return Compare(ExpressionType::COMPARE_GREATERTHANOREQUALTO, input,
+			               matches ? domain.ToValue(domain.Lowest()) : infinity);
 		case ExpressionType::COMPARE_LESSTHAN:
-			return positive ? Compare(ExpressionType::COMPARE_LESSTHAN, input, infinity) : search.Builder().Empty();
+			return matches ? Compare(ExpressionType::COMPARE_LESSTHAN, input, infinity) : search.Builder().Empty();
+		default:
+			return nullptr;
+		}
+	}
+
+	unique_ptr<Expression> InfiniteConstant(Search &search, ExpressionType type, const Value &constant) {
+		const auto &domain = search.domain;
+		if (search.chain.infinity != InfinityRule::PRESERVED || !domain.sentinels) {
+			return nullptr;
+		}
+		if (constant != Value::Infinity(search.ResultType())) {
+			return NegativeInfiniteConstant(search, type, constant);
+		}
+		const auto &input = search.chain.input.get();
+		const auto infinity = Value::Infinity(domain.type);
+		switch (type) {
+		case ExpressionType::COMPARE_EQUAL:
+		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+			return Compare(ExpressionType::COMPARE_GREATERTHANOREQUALTO, input, infinity);
+		case ExpressionType::COMPARE_NOTEQUAL:
+		case ExpressionType::COMPARE_LESSTHAN:
+			return Compare(ExpressionType::COMPARE_LESSTHAN, input, infinity);
+		case ExpressionType::COMPARE_GREATERTHAN:
+			return search.Builder().Empty();
 		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
 			return Compare(ExpressionType::COMPARE_LESSTHANOREQUALTO, input, infinity);
 		default:
