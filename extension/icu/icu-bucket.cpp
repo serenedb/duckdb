@@ -785,7 +785,7 @@ struct ICUBucket : public ICUDateFunc {
 		}
 		const bool origin_at_midnight = [&]() {
 			int64_t start = 0;
-			return ICUOriginDay::TryBucketStart(*zoned.lut, origin_day, start) && start == origin.value;
+			return zoned.lut->TryResolveMidnight(origin_day, start) && start == origin.value;
 		}();
 		BucketSpec spec;
 		switch (ICUTimeBucketFast::Classify(width)) {

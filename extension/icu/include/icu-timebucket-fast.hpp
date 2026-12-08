@@ -224,7 +224,7 @@ struct ICUTimeBucketFast {
 		return Execute<TB>(ts_arg, result, count, [&](int64_t ts, int64_t &bucket) {
 			int64_t day = 0;
 			if (!ICUOriginDay::TryOriginDay(lut, ts, day) ||
-			    !ICUOriginDay::TryBucketStart(lut, DateTrunc::MonthIndexStartDays(first_month(day)), bucket)) {
+			    !lut.TryResolveMidnight(DateTrunc::MonthIndexStartDays(first_month(day)), bucket)) {
 				return false;
 			}
 			return ts >= bucket;
@@ -236,8 +236,7 @@ struct ICUTimeBucketFast {
 		if (!lut.TryOffset(micros, offset)) {
 			return false;
 		}
-		const auto local = micros + offset;
-		wall = local - DateTrunc::FloorDiv(local, Interval::MICROS_PER_DAY) * Interval::MICROS_PER_DAY;
+		wall = DateTrunc::FloorMod(micros + offset, Interval::MICROS_PER_DAY);
 		return true;
 	}
 
@@ -295,10 +294,11 @@ struct ICUTimeBucketFast {
 			result = base;
 			return true;
 		}
-		const int64_t t = base + days * Interval::MICROS_PER_DAY;
+		int64_t t = 0;
 		int64_t offset = 0;
 		int64_t wall = 0;
-		if (!TryWall(lut, t, offset, wall)) {
+		if (!DateTrunc::TryFromDays(days, t) || !TryAddOperator::Operation(base, t, t) ||
+		    !TryWall(lut, t, offset, wall)) {
 			return false;
 		}
 		if (wall == prev_wall || offset == prev_offset) {

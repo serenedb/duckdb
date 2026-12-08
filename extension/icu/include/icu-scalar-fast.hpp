@@ -439,10 +439,12 @@ struct ICUScalarFast {
 	static inline bool TryResolveAdjusted(const ZoneLUT &lut, int64_t start, ADJUST &&adjust, int64_t &out) {
 		int32_t y, m, d;
 		int64_t time = 0;
-		if (!TryLocalDate(lut, start, y, m, d, time) || !adjust(y, m)) {
+		int64_t wall = 0;
+		if (!TryLocalDate(lut, start, y, m, d, time) || !adjust(y, m) ||
+		    !DateTrunc::TryFromDays(Date::FromDate(y, m, d).days, wall)) {
 			return false;
 		}
-		return lut.TryResolve(int64_t(Date::FromDate(y, m, d).days) * Interval::MICROS_PER_DAY + time, out);
+		return lut.TryResolve(wall + time, out);
 	}
 
 	static inline bool TryTruncYears(const ZoneLUT &lut, int64_t micros, int64_t multiple, int64_t &out) {
@@ -489,8 +491,8 @@ struct ICUScalarFast {
 			return false;
 		}
 		const auto days = DateTrunc::ToDays(timestamp_t(local));
-		const int64_t start = year ? DateTrunc::YearOperator::Days(days) : DateTrunc::MonthOperator::Days(days);
-		return lut.TryResolve(start * Interval::MICROS_PER_DAY, out);
+		return lut.TryResolveMidnight(year ? DateTrunc::YearOperator::Days(days) : DateTrunc::MonthOperator::Days(days),
+		                              out);
 	}
 
 	static inline bool TryTruncQuarter(const ZoneLUT &lut, int64_t micros, int64_t &out) {
@@ -508,37 +510,27 @@ struct ICUScalarFast {
 	static inline bool TryTrunc(const ZoneLUT &lut, DatePartSpecifier part, int64_t micros, int64_t &out) {
 		int64_t offset = 0;
 		int64_t local = 0;
+		int64_t wall = 0;
 		switch (part) {
 		case DatePartSpecifier::MICROSECONDS:
 			out = micros;
 			return true;
 		case DatePartSpecifier::MILLISECONDS:
-			out = StartMillis(micros) * Interval::MICROS_PER_MSEC;
-			return true;
+			return DateTrunc::TryTruncFixed(micros, Interval::MICROS_PER_MSEC, out);
 		case DatePartSpecifier::SECOND:
 		case DatePartSpecifier::MINUTE: {
 			const int64_t unit =
 			    part == DatePartSpecifier::SECOND ? Interval::MICROS_PER_SEC : Interval::MICROS_PER_MINUTE;
-			if (!TryLocal(lut, micros, offset, local)) {
-				return false;
-			}
-			out = DateTrunc::FloorDiv(local, unit) * unit - offset;
-			return true;
+			return TryLocal(lut, micros, offset, local) && DateTrunc::TryTruncFixed(local, unit, wall) &&
+			       lut.TryShiftBack(wall, offset, out);
 		}
 		case DatePartSpecifier::HOUR:
-			if (!TryLocal(lut, micros, offset, local)) {
-				return false;
-			}
-			return lut.TryResolve(DateTrunc::FloorDiv(local, Interval::MICROS_PER_HOUR) * Interval::MICROS_PER_HOUR,
-			                      out);
+			return TryLocal(lut, micros, offset, local) &&
+			       DateTrunc::TryTruncFixed(local, Interval::MICROS_PER_HOUR, wall) && lut.TryResolve(wall, out);
 		case DatePartSpecifier::DAY:
-		case DatePartSpecifier::WEEK: {
-			if (!TryLocal(lut, micros, offset, local)) {
-				return false;
-			}
-			const int64_t day = DateTrunc::FloorDiv(local, Interval::MICROS_PER_DAY);
-			return lut.TryResolveDay(day - DateTruncTable::FIRST_DAY, day * Interval::MICROS_PER_DAY, out);
-		}
+		case DatePartSpecifier::WEEK:
+			return TryLocal(lut, micros, offset, local) &&
+			       lut.TryResolveMidnight(DateTrunc::FloorDiv(local, Interval::MICROS_PER_DAY), out);
 		case DatePartSpecifier::MONTH:
 			return TryTruncMonth(lut, micros, false, out);
 		case DatePartSpecifier::QUARTER:
