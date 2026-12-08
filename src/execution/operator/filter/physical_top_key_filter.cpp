@@ -756,7 +756,7 @@ public:
 	GroupedAggregateHashTable cache;
 	AggregateHTLookupState cache_lookup;
 	AggregateHTLookupState admitted_lookup;
-	AggregateHTLookupState frozen_lookup;
+	unique_ptr<AggregateHTLookupState> frozen_lookup;
 	TopNBoundarySelector selector;
 	shared_ptr<AdmittedKeys> frozen;
 	DataChunk frozen_bound;
@@ -880,6 +880,7 @@ public:
 			}
 			if (gstate.frozen != frozen) {
 				frozen = gstate.frozen;
+				frozen_lookup = make_uniq<AggregateHTLookupState>();
 				refreshed = true;
 			}
 		}
@@ -909,14 +910,14 @@ public:
 		executor.Execute(input, key_chunk);
 		const auto count = input.size();
 		if (frozen && frozen->bound.empty()) {
-			Output(input, chunk, found, frozen->keys->LookupGroups(key_chunk, frozen_lookup, found));
+			Output(input, chunk, found, frozen->keys->LookupGroups(key_chunk, *frozen_lookup, found));
 			return;
 		}
 		rows_seen += count;
 		std::fill_n(passes.get(), count, false);
 		idx_t lock_count;
 		if (frozen) {
-			const auto missing_count = Probe(*frozen->keys, frozen_lookup, nullptr, count, missing_sel);
+			const auto missing_count = Probe(*frozen->keys, *frozen_lookup, nullptr, count, missing_sel);
 			const auto undecided_count = missing_count == 0 ? idx_t(0)
 			                                                : selector.Select(key_chunk, frozen_bound, &missing_sel,
 			                                                                  missing_count, TopNBoundaryTies::INCLUDE,

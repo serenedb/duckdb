@@ -292,6 +292,13 @@ SELECT k, sum(v), count(*) FROM descending GROUP BY k ORDER BY k LIMIT 3
 statement ok
 SET threads = 1
 
+query III
+SELECT k, sum(v), count(*) FROM descending GROUP BY k ORDER BY k LIMIT 3
+----
+70001	0	10
+70002	0	10
+70003	0	10
+
 query II
 EXPLAIN ANALYZE SELECT k, count(*) FROM d GROUP BY k LIMIT 10
 ----
