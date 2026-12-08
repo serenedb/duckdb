@@ -24,9 +24,6 @@ statement ok
 SET GLOBAL threads=1;
 
 statement ok
-SET external_threads=1;
-
-statement ok
 SET max_execution_time=60000;
 
 query I
