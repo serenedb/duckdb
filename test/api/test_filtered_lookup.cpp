@@ -64,7 +64,8 @@ static void CheckFilteredLookups(Connection &con, const string &scan, const stri
 			seen[survivors[r]] = true;
 			for (idx_t c = 0; c < positions.size(); c++) {
 				CAPTURE(names[positions[c]].GetIdentifierName());
-				REQUIRE(found.GetValue(c, r) == expected.GetValue(positions[c], rows[survivors[r]]));
+				REQUIRE(
+				    Value::NotDistinctFrom(found.GetValue(c, r), expected.GetValue(positions[c], rows[survivors[r]])));
 			}
 		}
 		for (idx_t i = 0; i < rows.size(); i++) {
