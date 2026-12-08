@@ -40,6 +40,15 @@ FROM (VALUES (1::BIGINT),(2),(4)) t(x) ORDER BY x;
 2	3
 4	6
 
+query II
+SELECT x, sum(x) OVER (ORDER BY x RANGE BETWEEN (1 + 1) * 2 PRECEDING AND CURRENT ROW)
+FROM (VALUES (1),(2),(4),(7)) t(x) ORDER BY x;
+----
+1	1
+2	3
+4	7
+7	11
+
 endloop
 
 endloop

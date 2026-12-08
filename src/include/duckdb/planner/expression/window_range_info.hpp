@@ -25,9 +25,7 @@ struct WindowRangeCast {
 	void Serialize(Serializer &serializer) const;
 	static WindowRangeCast Deserialize(Deserializer &deserializer);
 
-	//! Records the casts the binder wrapped around an operand of the range arithmetic. The operand is the expression
-	//! still in place, or a copy of a constant operand the function binder may have folded - the chain then ends in
-	//! that constant
+	//! Records the casts the binder wrapped around an operand of the range arithmetic
 	static bool Capture(const Expression &expression, const Expression &operand, vector<WindowRangeCast> &casts);
 	static optional_ptr<const Expression> Match(const Expression &expression, const vector<WindowRangeCast> &casts);
 };

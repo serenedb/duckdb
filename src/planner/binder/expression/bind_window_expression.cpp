@@ -66,11 +66,9 @@ static LogicalType BindRangeExpression(ClientContext &context, const string &nam
 	if (bound->GetReturnType() == LogicalType::SQLNULL) {
 		throw BinderException(error_context, "Window RANGE expressions cannot be NULL");
 	}
-	// the function binder casts the operands and folds a constant offset to its value. The origin recognizes a
-	// constant offset in the bound call by value, so keep a copy of it - any other offset stays in place
-	unique_ptr<Expression> offset_copy = origin && bound->IsFoldable() ? bound->Copy() : nullptr;
-	optional_ptr<const Expression> offset = offset_copy ? offset_copy.get() : bound.get();
 	children.emplace_back(std::move(bound));
+	const auto &order_input = *children[0];
+	const auto &offset_input = *children[1];
 
 	FunctionBinder function_binder(context);
 	auto function =
@@ -81,7 +79,7 @@ static LogicalType BindRangeExpression(ClientContext &context, const string &nam
 		throw BinderException(error_context, "Invalid type for Window RANGE expression");
 	}
 	if (origin) {
-		*origin = WindowRangeBoundary::Capture(*function, *bound_order, *offset);
+		*origin = WindowRangeBoundary::Capture(*function, order_input, offset_input);
 	}
 	bound = std::move(function);
 	return bound->GetReturnType();

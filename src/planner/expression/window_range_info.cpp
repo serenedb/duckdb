@@ -17,13 +17,7 @@ static bool HasDirectRangeArguments(const BoundScalarFunction &function) {
 
 bool WindowRangeCast::Capture(const Expression &expression, const Expression &operand, vector<WindowRangeCast> &casts) {
 	optional_ptr<const Expression> current = expression;
-	// the operand is the expression itself when it is still in place, or a copy of it when the function binder may
-	// have folded it (a subquery can neither be copied nor compared, it is always matched by identity)
-	while (current.get() != &operand && !current->Equals(operand)) {
-		if (operand.IsFoldable() && current->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
-			// the function binder folded the constant operand to its value
-			return true;
-		}
+	while (current.get() != &operand) {
 		if (!BoundCastExpression::IsCast(*current)) {
 			return false;
 		}
