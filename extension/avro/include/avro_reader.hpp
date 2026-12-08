@@ -205,10 +205,10 @@ private:
 	}
 	bool ParseBlock(idx_t start, int64_t &count, idx_t &data_start, idx_t &size);
 	void OpenBlock(idx_t data_start, idx_t size);
-	void InstallBlock(const char *data, idx_t size, shared_ptr<RowBytes> source);
-	shared_ptr<RowBytes> PoolBuffer();
+	void InstallBlock(const char *data, idx_t size, buffer_ptr<RowBytes> source);
+	buffer_ptr<RowBytes> PoolBuffer();
 	bool LookupBlock(RowLookup &lookup, idx_t block, idx_t &records);
-	void Pin(const shared_ptr<RowBytes> &bytes);
+	void Pin(const buffer_ptr<RowBytes> &bytes);
 	void Target(DataChunk &output, const AvroField &field);
 	idx_t Fill(DataChunk &output);
 	void Walk(idx_t first, idx_t count, DataChunk &output);
@@ -238,10 +238,10 @@ private:
 	const char *cursor = nullptr;
 	const char *block_end = nullptr;
 	bool block_ascii = false;
-	shared_ptr<RowBytes> block_bytes;
+	buffer_ptr<RowBytes> block_bytes;
 	unique_ptr<RowLookup> row_lookup;
-	vector<shared_ptr<RowBytes>> pins;
-	vector<shared_ptr<RowBytes>> pool;
+	vector<buffer_ptr<RowBytes>> pins;
+	vector<buffer_ptr<RowBytes>> pool;
 	vector<AvroTarget> targets;
 	vector<const char *> positions;
 	const char *row_ends[STANDARD_VECTOR_SIZE];

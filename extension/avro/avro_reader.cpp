@@ -639,7 +639,7 @@ bool ValidatesUtf8(const AvroNode &node) {
 	return false;
 }
 
-void HoldStrings(Vector &target, const vector<shared_ptr<RowBytes>> &pins) {
+void HoldStrings(Vector &target, const vector<buffer_ptr<RowBytes>> &pins) {
 	switch (target.GetType().InternalType()) {
 	case PhysicalType::VARCHAR:
 		for (auto &pin : pins) {
@@ -1088,17 +1088,17 @@ bool AvroReader::ParseBlock(idx_t start, int64_t &count, idx_t &data_start, idx_
 	return memcmp(At(data_start + size), header.sync, AVRO_SYNC_SIZE) == 0;
 }
 
-shared_ptr<RowBytes> AvroReader::PoolBuffer() {
+buffer_ptr<RowBytes> AvroReader::PoolBuffer() {
 	for (auto &entry : pool) {
 		if (entry.use_count() == 1) {
 			return entry;
 		}
 	}
-	pool.push_back(make_shared_ptr<RowBytes>());
+	pool.push_back(make_buffer<RowBytes>());
 	return pool.back();
 }
 
-void AvroReader::Pin(const shared_ptr<RowBytes> &bytes) {
+void AvroReader::Pin(const buffer_ptr<RowBytes> &bytes) {
 	if (pins.empty() || pins.back() != bytes) {
 		pins.push_back(bytes);
 	}
@@ -1108,7 +1108,7 @@ void AvroReader::OpenBlock(idx_t data_start, idx_t size) {
 	InstallBlock(At(data_start), size, window.bytes);
 }
 
-void AvroReader::InstallBlock(const char *data, idx_t size, shared_ptr<RowBytes> source) {
+void AvroReader::InstallBlock(const char *data, idx_t size, buffer_ptr<RowBytes> source) {
 	if (header.codec) {
 		auto buffer = PoolBuffer();
 		const idx_t length = decompressor.Decompress(*header.codec, data, size, buffer->owned);

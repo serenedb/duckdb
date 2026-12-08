@@ -163,7 +163,7 @@ private:
 	void Fill(idx_t bytes);
 	void SkipBlank();
 	void HoldWindow(Vector &vector);
-	void HoldBytes(const shared_ptr<RowBytes> &bytes);
+	void HoldBytes(const buffer_ptr<RowBytes> &bytes);
 	void CollectStringTargets(idx_t id);
 	void BindDirect(const vector<Vector *> &vectors);
 	bool NextRecords();
@@ -196,7 +196,7 @@ private:
 	JsonRecordResult Redecode(std::string_view text, idx_t row, JsonDirectPass pass, const vector<Vector *> &vectors);
 	JsonRecordResult Rewrite(const char *json, idx_t len, idx_t row, JsonDirectPass pass,
 	                         const vector<Vector *> &vectors, JSONParseError &error, bool &parsed);
-	JsonRecordResult DecodeOwned(shared_ptr<RowBytes> bytes, idx_t content, idx_t row, JsonDirectPass pass,
+	JsonRecordResult DecodeOwned(buffer_ptr<RowBytes> bytes, idx_t content, idx_t row, JsonDirectPass pass,
 	                             const vector<Vector *> &vectors);
 	[[gnu::always_inline]] JsonRecordResult DecodeRecord(idx_t record, idx_t row, JsonDirectPass pass,
 	                                                     const vector<Vector *> &vectors);
@@ -228,7 +228,7 @@ private:
 	const char *direct_base = nullptr;
 	idx_t direct_offset = 0;
 	idx_t direct_size = 0;
-	shared_ptr<RowBytes> direct_clean;
+	buffer_ptr<RowBytes> direct_clean;
 	vector<idx_t> direct_commas;
 	idx_t cursor = 0;
 	idx_t line_start = 0;
@@ -255,7 +255,7 @@ private:
 	idx_t wrapped_starts[STANDARD_VECTOR_SIZE];
 	const char *lookup_records[STANDARD_VECTOR_SIZE];
 	unique_ptr<RowLookup> row_lookup;
-	vector<shared_ptr<RowBytes>> lookup_segments;
+	vector<buffer_ptr<RowBytes>> lookup_segments;
 	idx_t sizes[STANDARD_VECTOR_SIZE];
 	idx_t lengths[STANDARD_VECTOR_SIZE];
 	idx_t roots[STANDARD_VECTOR_SIZE];

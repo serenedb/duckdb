@@ -103,14 +103,14 @@ private:
 	buffer_ptr<VectorBuffer> buffer;
 };
 
-template <class T>
+template <class POINTER>
 class SharedDataHolder : public AuxiliaryDataHolder {
 public:
-	explicit SharedDataHolder(shared_ptr<T> data_p) : data(std::move(data_p)) {
+	explicit SharedDataHolder(POINTER data_p) : data(std::move(data_p)) {
 	}
 
 private:
-	shared_ptr<T> data;
+	POINTER data;
 };
 
 //! The VectorBuffer is a class used by the vector to hold its data

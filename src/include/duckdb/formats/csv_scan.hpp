@@ -221,7 +221,7 @@ private:
 
 struct CsvLookupRun {
 	idx_t first;
-	shared_ptr<RowBytes> bytes;
+	buffer_ptr<RowBytes> bytes;
 	idx_t anchor;
 };
 
@@ -270,7 +270,7 @@ private:
 	void FinishLeanChunk(idx_t count, DataChunk &output);
 	void ReportAndCast(idx_t first, idx_t count, idx_t cast_count, bool late, DataChunk &output);
 	void DecodeLeanColumn(idx_t column, idx_t first, idx_t count, DataChunk &output, bool selected_only, idx_t valid_to,
-	                      const shared_ptr<RowBytes> &window, bool hold);
+	                      const buffer_ptr<RowBytes> &window, bool hold);
 	LeanSource LeanSourceFor(const CsvScanColumn &column, idx_t first, bool selected_only,
 	                         const RowBytes &window) const;
 	bool SniffDecodes(idx_t column, idx_t first, idx_t count, bool utf8_valid, DataChunk &output);
@@ -325,7 +325,7 @@ private:
 	const CSVReaderOptions &options;
 	const CsvGrammar &grammar;
 	RowRangeReader reader;
-	shared_ptr<RowBytes> &bytes;
+	buffer_ptr<RowBytes> &bytes;
 	RowCursor &cursor;
 	RowFields &fields;
 	idx_t base = 0;
@@ -380,7 +380,7 @@ private:
 	ValueParseContext sniff_context {};
 	vector<bool> sniff_checking;
 	vector<unique_ptr<Vector>> sniff_scratch;
-	vector<std::pair<idx_t, shared_ptr<RowBytes>>> sniff_batches;
+	vector<std::pair<idx_t, buffer_ptr<RowBytes>>> sniff_batches;
 };
 
 } // namespace duckdb

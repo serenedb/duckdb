@@ -26,6 +26,8 @@
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/formats/row_lexer.hpp"
+#include "duckdb/formats/row_ranges.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -44,6 +46,28 @@ string_t WriteToArena(ArenaAllocator &arena, const string &value) {
 	memcpy(data, value.c_str(), value.size());
 	return string_t(data, UnsafeNumericCast<uint32_t>(value.size()));
 }
+
+class TextRowSource : public RowSource {
+public:
+	explicit TextRowSource(string text_p) : text(std::move(text_p)) {
+	}
+
+	idx_t Read(char *out, idx_t count, idx_t offset) const override {
+		if (offset >= text.size()) {
+			return 0;
+		}
+		const idx_t size = MinValue<idx_t>(count, text.size() - offset);
+		memcpy(out, text.data() + offset, size);
+		return size;
+	}
+
+	optional_idx End() const override {
+		return text.size();
+	}
+
+private:
+	string text;
+};
 
 } // namespace
 
@@ -172,6 +196,55 @@ TEST_CASE("A JSON result that another thread released is written again", "[vecto
 	REQUIRE(FlatVector::GetData<string_t>(next)[0].GetData() == written.GetData());
 	REQUIRE(read == value);
 	REQUIRE(next.GetValue(0) == Value(next_value));
+}
+
+TEST_CASE("A CSV result that another thread released is written again", "[vector][csv]") {
+	string text;
+	for (idx_t row = 0; row < 20000; row++) {
+		text += to_string(row) + "," + string(40, static_cast<char>('a' + row % 26)) + "\n";
+	}
+	RowLexer lexer(RowDialect::PostgresCsv(',', '"', '"'), 2, 1 << 20, true);
+	TextRowSource source(text);
+	RowRanges ranges(Allocator::DefaultAllocator(), lexer, source, 0, text.size(), text.size(), true);
+	idx_t range = DConstants::INVALID_INDEX;
+	REQUIRE(ranges.Claim(range));
+	RowRangeReader reader(ranges);
+	reader.Start(range, true, false, false);
+	REQUIRE(reader.Advance(STANDARD_VECTOR_SIZE) == RowReadResult::ROWS);
+	const auto bytes = reader.window.bytes.get();
+	const auto memory = bytes->owned.get();
+	REQUIRE(bytes->offset == 0);
+	const string value = text.substr(0, text.find('\n'));
+	const string_t written(bytes->data, UnsafeNumericCast<uint32_t>(value.size()));
+	auto result = make_uniq<Vector>(LogicalType::VARCHAR);
+	StringVector::AddAuxiliaryData(*result, make_uniq<RowBytesHolder>(reader.window.bytes));
+	std::atomic<bool> released {false};
+	string read;
+	std::thread holder([&, held = std::move(result)]() mutable {
+		read = written.GetString();
+		held.reset();
+		released.store(true, std::memory_order_relaxed);
+	});
+	while (!released.load(std::memory_order_relaxed)) {
+		std::this_thread::yield();
+	}
+	idx_t rows = reader.Ready();
+	reader.Emit(rows);
+	const auto next = reader.Advance(STANDARD_VECTOR_SIZE);
+	holder.join();
+	REQUIRE(next == RowReadResult::ROWS);
+	REQUIRE(read == value);
+	REQUIRE(reader.window.bytes.get() == bytes);
+	REQUIRE(bytes->owned.get() == memory);
+	REQUIRE(const_data_ptr_cast(bytes->data) == memory);
+	REQUIRE(bytes->offset > 0);
+	REQUIRE(string(bytes->data, bytes->size) == text.substr(bytes->offset, bytes->size));
+	do {
+		rows += reader.Ready();
+		reader.Emit(reader.Ready());
+	} while (reader.Advance(STANDARD_VECTOR_SIZE) == RowReadResult::ROWS);
+	ranges.Finish(range);
+	REQUIRE(rows == 20000);
 }
 
 TEST_CASE("A string slice keeps its strings when its source is written again", "[vector]") {
