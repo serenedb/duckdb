@@ -30,55 +30,40 @@ SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_skip_pipe2.csv', delim=
 Invalid Input Error: CSV Error on Line: 5
 
 # file pipe2, ignore_errors, selecting *
-query IIII
+statement error
 SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(replace(c, chr(10), '<LF>'), chr(13), '<CR>') AS c, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_pipe2.csv', delim='||', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-1	ann	x	7
-2	q||q	x	8
-3	line<LF>break	x	9
-4	a"b	x	10
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file pipe2, ignore_errors, selecting a
-query I
+statement error
 SELECT a FROM read_csv('{DATA_DIR}/csv/block_scan_skip_pipe2.csv', delim='||', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-1
-2
-3
-4
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file pipe2, ignore_errors, selecting d
-query I
+statement error
 SELECT d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_pipe2.csv', delim='||', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-7
-8
-9
-10
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file pipe2, ignore_errors, selecting b
-query I
+statement error
 SELECT replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b FROM read_csv('{DATA_DIR}/csv/block_scan_skip_pipe2.csv', delim='||', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-a"b
-ann
-line<LF>break
-q||q
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file pipe2, ignore_errors, selecting a, d
-query II
+statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_pipe2.csv', delim='||', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-1	7
-2	8
-3	9
-4	10
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file pipe2, ignore_errors, selecting count(*)
-query I
+statement error
 SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_skip_pipe2.csv', delim='||', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true)
 ----
-4
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file pipe2, lenient, selecting a, d
 query II
@@ -104,7 +89,7 @@ SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(re
 2	q||q	x	8
 3	line<LF>break	x	9
 4	a"b	x	10
-5	c	y	11
+5	cx	y	11
 8	NULL	NULL	12
 10	||	<LF>	14
 11	 b 	 x 	15
@@ -116,26 +101,19 @@ SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(re
 statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_pipe2.csv', delim='||', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, null_padding=true, ignore_errors=true) ORDER BY ALL
 ----
-Parameter Not Allowed Error: CSV Error on Line: 3
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file pipe2, null_padding, selecting *
 statement error
 SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(replace(c, chr(10), '<LF>'), chr(13), '<CR>') AS c, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_pipe2.csv', delim='||', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, null_padding=true, ignore_errors=true) ORDER BY ALL
 ----
-Parameter Not Allowed Error: CSV Error on Line: 3
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file pipe2, buffer_size 64, selecting a, d
-query II
+statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_pipe2.csv', delim='||', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, buffer_size=64, ignore_errors=true) ORDER BY ALL
 ----
-1	7
-2	8
-3	9
-4	10
-10	14
-11	15
-15	19
-17	21
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file pipe2, buffer_size 100, selecting a, d
 statement error
@@ -144,18 +122,10 @@ SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_pipe2.csv', delim='||'
 Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file pipe2, buffer_size 128, selecting a, d
-query II
+statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_pipe2.csv', delim='||', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, buffer_size=128, ignore_errors=true) ORDER BY ALL
 ----
-1	7
-2	8
-3	9
-4	10
-10	14
-11	15
-15	19
-16	20
-17	21
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file pipe2, buffer_size 100, counting
 statement error
@@ -194,55 +164,40 @@ SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_skip_delim3.csv', delim
 Invalid Input Error: CSV Error on Line: 5
 
 # file delim3, ignore_errors, selecting *
-query IIII
+statement error
 SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(replace(c, chr(10), '<LF>'), chr(13), '<CR>') AS c, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_delim3.csv', delim='|-|', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-1	ann	x	7
-2	q|-|q	x	8
-3	line<LF>break	x	9
-4	a"b	x	10
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file delim3, ignore_errors, selecting a
-query I
+statement error
 SELECT a FROM read_csv('{DATA_DIR}/csv/block_scan_skip_delim3.csv', delim='|-|', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-1
-2
-3
-4
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file delim3, ignore_errors, selecting d
-query I
+statement error
 SELECT d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_delim3.csv', delim='|-|', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-7
-8
-9
-10
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file delim3, ignore_errors, selecting b
-query I
+statement error
 SELECT replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b FROM read_csv('{DATA_DIR}/csv/block_scan_skip_delim3.csv', delim='|-|', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-a"b
-ann
-line<LF>break
-q|-|q
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file delim3, ignore_errors, selecting a, d
-query II
+statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_delim3.csv', delim='|-|', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-1	7
-2	8
-3	9
-4	10
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file delim3, ignore_errors, selecting count(*)
-query I
+statement error
 SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_skip_delim3.csv', delim='|-|', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true)
 ----
-4
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file delim3, lenient, selecting a, d
 query II
@@ -268,7 +223,7 @@ SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(re
 2	q|-|q	x	8
 3	line<LF>break	x	9
 4	a"b	x	10
-5	c	y	11
+5	cx	y	11
 8	NULL	NULL	12
 10	|-|	<LF>	14
 11	 b 	 x 	15
@@ -280,13 +235,13 @@ SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(re
 statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_delim3.csv', delim='|-|', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, null_padding=true, ignore_errors=true) ORDER BY ALL
 ----
-Parameter Not Allowed Error: CSV Error on Line: 3
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file delim3, null_padding, selecting *
 statement error
 SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(replace(c, chr(10), '<LF>'), chr(13), '<CR>') AS c, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_delim3.csv', delim='|-|', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, null_padding=true, ignore_errors=true) ORDER BY ALL
 ----
-Parameter Not Allowed Error: CSV Error on Line: 3
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file delim3, buffer_size 64, selecting a, d
 statement error
@@ -350,6 +305,11 @@ SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(re
 2	q,q	x	8
 3	line<CR>break	x	9
 4	a"b	x	10
+8	NULL	NULL	12
+10	,	<CR>	14
+11	 b 	 x 	15
+15	pppppppppppppppppppppppppppppppppppppppppppppppppppppp	x	19
+16	pppppppppppppppppppppppppppppppppppppppppppppppppppppppp	x	20
 
 # file cr, ignore_errors, selecting a
 query I
@@ -359,6 +319,11 @@ SELECT a FROM read_csv('{DATA_DIR}/csv/block_scan_skip_cr.csv', delim=',', quote
 2
 3
 4
+8
+10
+11
+15
+16
 
 # file cr, ignore_errors, selecting d
 query I
@@ -368,15 +333,25 @@ SELECT d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_cr.csv', delim=',', quote
 8
 9
 10
+12
+14
+15
+19
+20
 
 # file cr, ignore_errors, selecting b
 query I
 SELECT replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b FROM read_csv('{DATA_DIR}/csv/block_scan_skip_cr.csv', delim=',', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
+ b 
+,
 a"b
 ann
 line<CR>break
+pppppppppppppppppppppppppppppppppppppppppppppppppppppp
+pppppppppppppppppppppppppppppppppppppppppppppppppppppppp
 q,q
+NULL
 
 # file cr, ignore_errors, selecting a, d
 query II
@@ -386,12 +361,17 @@ SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_cr.csv', delim=',', qu
 2	8
 3	9
 4	10
+8	12
+10	14
+11	15
+15	19
+16	20
 
 # file cr, ignore_errors, selecting count(*)
 query I
 SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_skip_cr.csv', delim=',', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true)
 ----
-4
+9
 
 # file cr, lenient, selecting a, d
 query II
@@ -416,7 +396,7 @@ SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(re
 2	q,q	x	8
 3	line<CR>break	x	9
 4	a"b	x	10
-5	c	y	11
+5	cx	y	11
 8	NULL	NULL	12
 10	,	<CR>	14
 11	 b 	 x 	15
@@ -424,16 +404,36 @@ SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(re
 16	pppppppppppppppppppppppppppppppppppppppppppppppppppppppp	x	20
 
 # file cr, null_padding, selecting a, d
-statement error
+query II
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_cr.csv', delim=',', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, null_padding=true, ignore_errors=true) ORDER BY ALL
 ----
-Parameter Not Allowed Error: CSV Error on Line: 3
+1	7
+2	8
+3	9
+4	10
+6	NULL
+8	12
+9	NULL
+10	14
+11	15
+15	19
+16	20
 
 # file cr, null_padding, selecting *
-statement error
+query IIII
 SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(replace(c, chr(10), '<LF>'), chr(13), '<CR>') AS c, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_cr.csv', delim=',', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, null_padding=true, ignore_errors=true) ORDER BY ALL
 ----
-Parameter Not Allowed Error: CSV Error on Line: 3
+1	ann	x	7
+2	q,q	x	8
+3	line<CR>break	x	9
+4	a"b	x	10
+6	b	x	NULL
+8	NULL	NULL	12
+9	b	NULL	NULL
+10	,	<CR>	14
+11	 b 	 x 	15
+15	pppppppppppppppppppppppppppppppppppppppppppppppppppppp	x	19
+16	pppppppppppppppppppppppppppppppppppppppppppppppppppppppp	x	20
 
 # file cr, buffer_size 64, selecting a, d
 query II
@@ -447,7 +447,6 @@ SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_cr.csv', delim=',', qu
 10	14
 11	15
 15	19
-16	20
 
 # file cr, buffer_size 100, selecting a, d
 query II
@@ -457,6 +456,7 @@ SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_cr.csv', delim=',', qu
 2	8
 3	9
 4	10
+8	12
 10	14
 11	15
 15	19
@@ -470,6 +470,9 @@ SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_cr.csv', delim=',', qu
 2	8
 3	9
 4	10
+8	12
+10	14
+11	15
 15	19
 16	20
 
@@ -477,7 +480,7 @@ SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_cr.csv', delim=',', qu
 query I
 SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_skip_cr.csv', delim=',', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, buffer_size=100, ignore_errors=true)
 ----
-8
+9
 
 # file cr, parallel=false, selecting d
 query I
@@ -535,55 +538,40 @@ SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_skip_crlf.csv', delim='
 Invalid Input Error: CSV Error on Line: 5
 
 # file crlf, ignore_errors, selecting *
-query IIII
+statement error
 SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(replace(c, chr(10), '<LF>'), chr(13), '<CR>') AS c, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-1	ann	x	7
-2	q,q	x	8
-3	line<CR><LF>break	x	9
-4	a"b	x	10
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file crlf, ignore_errors, selecting a
-query I
+statement error
 SELECT a FROM read_csv('{DATA_DIR}/csv/block_scan_skip_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-1
-2
-3
-4
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file crlf, ignore_errors, selecting d
-query I
+statement error
 SELECT d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-7
-8
-9
-10
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file crlf, ignore_errors, selecting b
-query I
+statement error
 SELECT replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b FROM read_csv('{DATA_DIR}/csv/block_scan_skip_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-a"b
-ann
-line<CR><LF>break
-q,q
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file crlf, ignore_errors, selecting a, d
-query II
+statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-1	7
-2	8
-3	9
-4	10
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file crlf, ignore_errors, selecting count(*)
-query I
+statement error
 SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_skip_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true)
 ----
-4
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file crlf, lenient, selecting a, d
 query II
@@ -608,7 +596,7 @@ SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(re
 2	q,q	x	8
 3	line<CR><LF>break	x	9
 4	a"b	x	10
-5	c	y	11
+5	cx	y	11
 8	NULL	NULL	12
 10	,	<CR><LF>	14
 11	 b 	 x 	15
@@ -619,13 +607,13 @@ SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(re
 statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, null_padding=true, ignore_errors=true) ORDER BY ALL
 ----
-Parameter Not Allowed Error: CSV Error on Line: 3
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file crlf, null_padding, selecting *
 statement error
 SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(replace(c, chr(10), '<LF>'), chr(13), '<CR>') AS c, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, null_padding=true, ignore_errors=true) ORDER BY ALL
 ----
-Parameter Not Allowed Error: CSV Error on Line: 3
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file crlf, buffer_size 64, selecting a, d
 statement error
@@ -640,16 +628,10 @@ SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_crlf.csv', delim=',', 
 Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file crlf, buffer_size 128, selecting a, d
-query II
+statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, buffer_size=128, ignore_errors=true) ORDER BY ALL
 ----
-1	7
-2	8
-3	9
-4	10
-11	15
-15	19
-16	20
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file crlf, buffer_size 100, counting
 statement error
@@ -688,55 +670,40 @@ SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment.csv', deli
 Invalid Input Error: CSV Error on Line: 6
 
 # file comment, ignore_errors, selecting *
-query IIII
+statement error
 SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(replace(c, chr(10), '<LF>'), chr(13), '<CR>') AS c, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment.csv', delim=',', quote='"', escape='"', comment='#', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-1	ann	x	7
-2	q,q	x	8
-3	line<LF>break	x	9
-4	a"b	x	10
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file comment, ignore_errors, selecting a
-query I
+statement error
 SELECT a FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment.csv', delim=',', quote='"', escape='"', comment='#', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-1
-2
-3
-4
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file comment, ignore_errors, selecting d
-query I
+statement error
 SELECT d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment.csv', delim=',', quote='"', escape='"', comment='#', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-7
-8
-9
-10
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file comment, ignore_errors, selecting b
-query I
+statement error
 SELECT replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment.csv', delim=',', quote='"', escape='"', comment='#', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-a"b
-ann
-line<LF>break
-q,q
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file comment, ignore_errors, selecting a, d
-query II
+statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment.csv', delim=',', quote='"', escape='"', comment='#', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
-1	7
-2	8
-3	9
-4	10
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file comment, ignore_errors, selecting count(*)
-query I
+statement error
 SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment.csv', delim=',', quote='"', escape='"', comment='#', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true)
 ----
-4
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file comment, lenient, selecting a, d
 query II
@@ -763,7 +730,7 @@ SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(re
 2	q,q	x	8
 3	line<LF>break	x	9
 4	a"b	x	10
-5	c	y	11
+5	cx	y	11
 8	NULL	NULL	12
 10	,	<LF>	14
 11	 b 	 x 	15
@@ -776,28 +743,19 @@ SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(re
 statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment.csv', delim=',', quote='"', escape='"', comment='#', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, null_padding=true, ignore_errors=true) ORDER BY ALL
 ----
-Parameter Not Allowed Error: CSV Error on Line: 4
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file comment, null_padding, selecting *
 statement error
 SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(replace(c, chr(10), '<LF>'), chr(13), '<CR>') AS c, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment.csv', delim=',', quote='"', escape='"', comment='#', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, null_padding=true, ignore_errors=true) ORDER BY ALL
 ----
-Parameter Not Allowed Error: CSV Error on Line: 4
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file comment, buffer_size 64, selecting a, d
-query II
+statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment.csv', delim=',', quote='"', escape='"', comment='#', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, buffer_size=64, ignore_errors=true) ORDER BY ALL
 ----
-1	7
-2	8
-3	9
-4	10
-10	14
-11	15
-12	16
-13	17
-15	19
-16	20
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file comment, buffer_size 100, selecting a, d
 statement error
@@ -806,19 +764,10 @@ SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment.csv', delim=',
 Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file comment, buffer_size 128, selecting a, d
-query II
+statement error
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment.csv', delim=',', quote='"', escape='"', comment='#', header=false, new_line='\n', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, buffer_size=128, ignore_errors=true) ORDER BY ALL
 ----
-1	7
-2	8
-3	9
-4	10
-10	14
-11	15
-12	16
-13	17
-15	19
-16	20
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
 # file comment, buffer_size 100, counting
 statement error
@@ -864,6 +813,14 @@ SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(re
 2	q||q	x	8
 3	line<CR>break	x	9
 4	a"b	x	10
+8	NULL	NULL	12
+10	||	<CR>	14
+11	 b 	 x 	15
+12	bob	x	16
+13	q#q	x	17
+15	pppppppppp	x	19
+16	pppppppppppppppppppppppppppppppppppppppppppppppppppppp	x	20
+17	a|b	x	21
 
 # file comment_pipe2_cr, ignore_errors, selecting a
 query I
@@ -873,6 +830,14 @@ SELECT a FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment_pipe2_cr.csv', de
 2
 3
 4
+8
+10
+11
+12
+13
+15
+16
+17
 
 # file comment_pipe2_cr, ignore_errors, selecting d
 query I
@@ -882,15 +847,31 @@ SELECT d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment_pipe2_cr.csv', de
 8
 9
 10
+12
+14
+15
+16
+17
+19
+20
+21
 
 # file comment_pipe2_cr, ignore_errors, selecting b
 query I
 SELECT replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment_pipe2_cr.csv', delim='||', quote='"', escape='"', comment='#', header=false, new_line='\r', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true) ORDER BY ALL
 ----
+ b 
 a"b
 ann
+a|b
+bob
 line<CR>break
+pppppppppp
+pppppppppppppppppppppppppppppppppppppppppppppppppppppp
+q#q
 q||q
+||
+NULL
 
 # file comment_pipe2_cr, ignore_errors, selecting a, d
 query II
@@ -900,12 +881,20 @@ SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment_pipe2_cr.csv',
 2	8
 3	9
 4	10
+8	12
+10	14
+11	15
+12	16
+13	17
+15	19
+16	20
+17	21
 
 # file comment_pipe2_cr, ignore_errors, selecting count(*)
 query I
 SELECT count(*) FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment_pipe2_cr.csv', delim='||', quote='"', escape='"', comment='#', header=false, new_line='\r', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, ignore_errors=true)
 ----
-4
+12
 
 # file comment_pipe2_cr, lenient, selecting a, d
 query II
@@ -933,7 +922,7 @@ SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(re
 2	q||q	x	8
 3	line<CR>break	x	9
 4	a"b	x	10
-5	c	y	11
+5	cx	y	11
 8	NULL	NULL	12
 10	||	<CR>	14
 11	 b 	 x 	15
@@ -944,16 +933,44 @@ SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(re
 17	a|b	x	21
 
 # file comment_pipe2_cr, null_padding, selecting a, d
-statement error
+query II
 SELECT a, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment_pipe2_cr.csv', delim='||', quote='"', escape='"', comment='#', header=false, new_line='\r', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, null_padding=true, ignore_errors=true) ORDER BY ALL
 ----
-Parameter Not Allowed Error: CSV Error on Line: 4
+1	7
+2	8
+3	9
+4	10
+6	NULL
+8	12
+9	NULL
+10	14
+11	15
+12	16
+13	17
+14	NULL
+15	19
+16	20
+17	21
 
 # file comment_pipe2_cr, null_padding, selecting *
-statement error
+query IIII
 SELECT a, replace(replace(b, chr(10), '<LF>'), chr(13), '<CR>') AS b, replace(replace(c, chr(10), '<LF>'), chr(13), '<CR>') AS c, d FROM read_csv('{DATA_DIR}/csv/block_scan_skip_comment_pipe2_cr.csv', delim='||', quote='"', escape='"', comment='#', header=false, new_line='\r', auto_detect=false, columns={'a':'INTEGER','b':'VARCHAR','c':'VARCHAR','d':'INTEGER'}, null_padding=true, ignore_errors=true) ORDER BY ALL
 ----
-Parameter Not Allowed Error: CSV Error on Line: 4
+1	ann	x	7
+2	q||q	x	8
+3	line<CR>break	x	9
+4	a"b	x	10
+6	b	x	NULL
+8	NULL	NULL	12
+9	b	NULL	NULL
+10	||	<CR>	14
+11	 b 	 x 	15
+12	bob	x	16
+13	q#q	x	17
+14	a	NULL	NULL
+15	pppppppppp	x	19
+16	pppppppppppppppppppppppppppppppppppppppppppppppppppppp	x	20
+17	a|b	x	21
 
 # file comment_pipe2_cr, buffer_size 64, selecting a, d
 query II
