@@ -23,9 +23,9 @@ static bool ContainsThrowingVariantCast(const Expression &expr) {
 }
 
 //! Folding a NULL check removes its child from the plan
-static bool CanFoldNullCheck(const BoundOperatorExpression &expr) {
+static bool CanFoldNullCheck(const BoundOperatorExpression &expr, bool inside_try) {
 	auto &child = *expr.GetChildren()[0];
-	return !child.IsVolatile() && !ContainsThrowingVariantCast(child);
+	return !child.IsVolatile() && !ContainsThrowingVariantCast(child) && !(inside_try && child.CanThrow());
 }
 
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperatorExpression &expr,
@@ -33,6 +33,9 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperat
 	bool all_have_stats = true;
 	vector<unique_ptr<BaseStatistics>> child_stats;
 	child_stats.reserve(expr.GetChildren().size());
+	const auto outer_inside_try = inside_try;
+	inside_try = inside_try || expr.GetExpressionType() == ExpressionType::OPERATOR_TRY ||
+	             expr.GetExpressionType() == ExpressionType::OPERATOR_HAS_ERROR;
 	for (auto &child : expr.GetChildrenMutable()) {
 		auto stats = PropagateExpression(child);
 		if (!stats) {
@@ -40,6 +43,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperat
 		}
 		child_stats.push_back(std::move(stats));
 	}
+	inside_try = outer_inside_try;
 	if ((expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
 	     expr.GetExpressionType() == ExpressionType::COMPARE_NOT_IN) &&
 	    !child_stats.empty() && HasNoValidValue(child_stats[0].get())) {
@@ -98,7 +102,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperat
 		}
 		return std::move(child_stats[0]);
 	case ExpressionType::OPERATOR_IS_NULL:
-		if (!CanFoldNullCheck(expr)) {
+		if (!CanFoldNullCheck(expr, inside_try)) {
 			return nullptr;
 		}
 		if (!child_stats[0]->CanHaveNull()) {
@@ -113,7 +117,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperat
 		}
 		return nullptr;
 	case ExpressionType::OPERATOR_IS_NOT_NULL:
-		if (!CanFoldNullCheck(expr)) {
+		if (!CanFoldNullCheck(expr, inside_try)) {
 			return nullptr;
 		}
 		if (!child_stats[0]->CanHaveNull()) {
