@@ -732,9 +732,12 @@ struct PlanSignatureEquality {
 	}
 };
 
+using occurrence_map_t = arena_unordered_map<TableIndex, TableIndex>;
+
 struct Subplan {
 	reference<unique_ptr<LogicalOperator>> op;
 	arena_vector<ColumnBinding> canonical_bindings;
+	arena_ptr<occurrence_map_t> occurrences;
 };
 
 struct SubplanInfo {
@@ -743,7 +746,7 @@ struct SubplanInfo {
 	            idx_t discovery_order_p)
 	    : canonical_table_indices(std::move(canonical_table_indices_p)), subplans(allocator),
 	      lowest_common_ancestor(op), discovery_order(discovery_order_p) {
-		subplans.push_back({op, std::move(canonical_bindings)});
+		subplans.push_back({op, std::move(canonical_bindings), nullptr});
 	}
 	arena_vector<idx_t> canonical_table_indices;
 	arena_vector<Subplan> subplans;
@@ -846,7 +849,8 @@ public:
 
 						// Add new subplan
 						SubplanInfo subplan_info(state.allocator, current.op, std::move(canonical_table_indices),
-						                         GetCanonicalBindings(*current.op), subplans.size());
+						                         GetCanonicalBindings(current.op->GetColumnBindings(), nullptr),
+						                         subplans.size());
 						subplans.emplace(*signature, std::move(subplan_info));
 					} else {
 						auto &info = it->second;
@@ -858,7 +862,8 @@ public:
 						}
 
 						// Add subplan to existing
-						info.subplans.push_back({current.op, GetCanonicalBindings(*current.op)});
+						info.subplans.push_back(
+						    {current.op, GetCanonicalBindings(current.op->GetColumnBindings(), nullptr), nullptr});
 						info.lowest_common_ancestor = LowestCommonAncestor(stack, info.lowest_common_ancestor);
 					}
 				}
@@ -902,25 +907,8 @@ public:
 				}
 			}
 
-			// We can bail on a subplan for various reasons (some of which could potentially be fixed)
-			bool bail = false;
-
-			for (auto &subplan : subplan_info.subplans) {
-				column_binding_set_t subplan_bindings;
-				for (auto &cb : subplan.canonical_bindings) {
-					if (subplan_bindings.find(cb) != subplan_bindings.end()) {
-						bail =
-						    true; // Subplan contains duplicate column bindings, i.e., another nested duplicate subplan
-						break;
-					}
-					subplan_bindings.insert(cb);
-				}
-				if (bail) {
-					break;
-				}
-			}
-
-			if (bail || !SelectPrimarySubplan(subplan_info)) {
+			IdentifyOccurrences(subplan_info);
+			if (!SelectPrimarySubplan(subplan_info)) {
 				to_remove.push_back(signature);
 				continue;
 			}
@@ -983,7 +971,8 @@ public:
 			}
 
 			const auto materialized_bindings = primary_subplan.op.get()->GetColumnBindings();
-			const auto materialized_canonical_bindings = GetCanonicalBindings(*primary_subplan.op.get());
+			const auto materialized_canonical_bindings =
+			    GetCanonicalBindings(materialized_bindings, primary_subplan.occurrences.get());
 			column_binding_map_t<idx_t> materialized_binding_index;
 			for (idx_t i = 0; i < materialized_canonical_bindings.size(); i++) {
 				materialized_binding_index.emplace(materialized_canonical_bindings[i], i);
@@ -1059,11 +1048,12 @@ public:
 				D_ASSERT(subplan.canonical_bindings.size() == new_bindings.size());
 				for (idx_t i = 0; i < old_bindings[subplan_idx].size(); i++) {
 					replacer.replacement_bindings.emplace_back(old_bindings[subplan_idx][i], new_bindings[i]);
+					const auto original_binding = GetOriginalBinding(old_bindings[subplan_idx][i]);
 #ifdef D_ASSERT_IS_ENABLED
-					const auto inserted = generated_binding_map.emplace(new_bindings[i], subplan.canonical_bindings[i]);
+					const auto inserted = generated_binding_map.emplace(new_bindings[i], original_binding);
 					D_ASSERT(inserted.second);
 #else
-					generated_binding_map.emplace(new_bindings[i], subplan.canonical_bindings[i]);
+					generated_binding_map.emplace(new_bindings[i], original_binding);
 #endif
 				}
 			}
@@ -1137,12 +1127,6 @@ private:
 		return PlanSignature::Create(state, *op, std::move(child_signatures));
 	}
 
-	arena_vector<ColumnBinding> GetCanonicalBindings(LogicalOperator &op) {
-		// Compute the canonical column bindings coming out of this operator for convenience later
-		const auto original_bindings = op.GetColumnBindings();
-		return GetCanonicalBindings(original_bindings);
-	}
-
 	unique_ptr<LogicalOperator> &LowestCommonAncestor(const arena_vector<StackNode> &stack,
 	                                                  reference<unique_ptr<LogicalOperator>> op) {
 		auto op_it = operator_infos.find(op);
@@ -1155,29 +1139,79 @@ private:
 		return std::prev(ancestor)->op;
 	}
 
-	arena_vector<ColumnBinding> GetCanonicalBindings(const vector<ColumnBinding> &original_bindings) {
-		const auto &table_index_map = state.table_index_map.GetMap();
+	ColumnBinding GetOriginalBinding(const ColumnBinding &binding) const {
+		const auto entry = generated_binding_map.find(binding);
+		return entry == generated_binding_map.end() ? binding : entry->second;
+	}
+
+	ColumnBinding GetCanonicalBinding(const ColumnBinding &binding,
+	                                  optional_ptr<const occurrence_map_t> occurrences) const {
+		const auto original = GetOriginalBinding(binding);
+		const auto table_index =
+		    occurrences ? occurrences->at(original.table_index) : to_canonical_table_index.at(original.table_index);
+		const auto &table_map = state.table_index_map.GetMap().at(original.table_index);
+		if (table_map.Empty<ConversionType::TO_CANONICAL>()) {
+			return ColumnBinding(table_index, original.column_index);
+		}
+		return ColumnBinding(table_index, table_map.Get<ConversionType::TO_CANONICAL>(original.column_index));
+	}
+
+	arena_vector<ColumnBinding> GetCanonicalBindings(const vector<ColumnBinding> &bindings,
+	                                                 optional_ptr<const occurrence_map_t> occurrences) {
 		arena_vector<ColumnBinding> canonical_bindings(state.allocator);
-		for (auto &cb : original_bindings) {
-			auto generated_entry = generated_binding_map.find(cb);
-			if (generated_entry != generated_binding_map.end()) {
-				canonical_bindings.push_back(generated_entry->second);
-				continue;
-			}
-			const auto canonical_table_index = to_canonical_table_index.at(cb.table_index);
-			auto &table_map = table_index_map.at(cb.table_index);
-			if (table_map.Empty<ConversionType::TO_CANONICAL>()) {
-				canonical_bindings.emplace_back(canonical_table_index, cb.column_index);
-			} else {
-				const auto canonical_col_idx = table_map.Get<ConversionType::TO_CANONICAL>(cb.column_index);
-				canonical_bindings.emplace_back(canonical_table_index, canonical_col_idx);
-			}
+		canonical_bindings.reserve(bindings.size());
+		for (auto &binding : bindings) {
+			canonical_bindings.push_back(GetCanonicalBinding(binding, occurrences));
 		}
 		return canonical_bindings;
 	}
 
-	arena_vector<ColumnBinding> GetExpandedCanonicalBindings(LogicalOperator &op) {
-		return GetCanonicalBindings(GetExpandedColumnBindings(op));
+	arena_vector<TableIndex> GetSubtreeTableIndices(LogicalOperator &root) {
+		arena_vector<TableIndex> table_indices(state.allocator);
+		arena_vector<reference<LogicalOperator>> stack(state.allocator);
+		stack.push_back(root);
+		while (!stack.empty()) {
+			auto &op = stack.back().get();
+			stack.pop_back();
+			for (auto &table_index : op.GetTableIndex()) {
+				table_indices.push_back(table_index);
+			}
+			for (auto child = op.children.rbegin(); child != op.children.rend(); ++child) {
+				stack.push_back(**child);
+			}
+		}
+		return table_indices;
+	}
+
+	bool RepeatsCanonicalTableIndex(const arena_vector<TableIndex> &table_indices) {
+		arena_vector<TableIndex> sources(state.allocator);
+		sources.reserve(table_indices.size());
+		for (auto &table_index : table_indices) {
+			sources.push_back(to_canonical_table_index.at(table_index));
+		}
+		std::sort(sources.begin(), sources.end());
+		return std::adjacent_find(sources.begin(), sources.end()) != sources.end();
+	}
+
+	void IdentifyOccurrences(SubplanInfo &subplan_info) {
+		auto table_indices = GetSubtreeTableIndices(*subplan_info.subplans[0].op.get());
+		if (!RepeatsCanonicalTableIndex(table_indices)) {
+			return;
+		}
+		const auto table_index_count = table_indices.size();
+		for (idx_t subplan_idx = 0; subplan_idx < subplan_info.subplans.size(); subplan_idx++) {
+			auto &subplan = subplan_info.subplans[subplan_idx];
+			if (subplan_idx != 0) {
+				table_indices = GetSubtreeTableIndices(*subplan.op.get());
+			}
+			D_ASSERT(table_indices.size() == table_index_count);
+			subplan.occurrences = state.allocator.MakePtr<occurrence_map_t>(state.allocator);
+			for (idx_t occurrence = 0; occurrence < table_index_count; occurrence++) {
+				subplan.occurrences->emplace(table_indices[occurrence], TableIndex(occurrence));
+			}
+			subplan.canonical_bindings =
+			    GetCanonicalBindings(subplan.op.get()->GetColumnBindings(), subplan.occurrences.get());
+		}
 	}
 
 	//! Moves a subplan that can expose every binding required by the duplicate occurrences to the front
@@ -1191,7 +1225,8 @@ private:
 		idx_t primary_subplan_binding_count = 0;
 		for (idx_t subplan_idx = 0; subplan_idx < subplan_info.subplans.size(); subplan_idx++) {
 			auto &subplan = subplan_info.subplans[subplan_idx];
-			const auto expanded_bindings = GetExpandedCanonicalBindings(*subplan.op.get());
+			const auto expanded_bindings =
+			    GetCanonicalBindings(GetExpandedColumnBindings(*subplan.op.get()), subplan.occurrences.get());
 			bool contains_required_bindings = true;
 			for (auto &cb : required_bindings) {
 				if (std::find(expanded_bindings.begin(), expanded_bindings.end(), cb) == expanded_bindings.end()) {
@@ -1308,7 +1343,7 @@ private:
 	subplan_map_t subplans;
 	//! Mapping from original table index to canonical table index
 	unordered_map<TableIndex, TableIndex> to_canonical_table_index;
-	//! Mapping from generated CTE bindings to canonical bindings
+	//! Mapping from generated CTE bindings to the original bindings they replaced
 	column_binding_map_t<ColumnBinding> generated_binding_map;
 	//! Minimum CTE index created by this optimizer
 	TableIndex min_cte_idx;
