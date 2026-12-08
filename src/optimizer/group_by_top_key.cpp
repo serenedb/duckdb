@@ -5,6 +5,7 @@
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
+#include "duckdb/function/scalar/date_bucket_rewrite.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/optimizer/expression_heuristics.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -175,7 +176,8 @@ bool TryGetForwardedColumn(const Expression &expr, ColumnBinding &result) {
 		    !BoundCastExpression::TargetType(function).IsIntegral()) {
 			return false;
 		}
-	} else if (!StringUtil::StartsWith(function.Function().GetName().GetIdentifierName(), "__internal_decompress_")) {
+	} else if (!StringUtil::StartsWith(function.Function().GetName().GetIdentifierName(), "__internal_decompress_") &&
+	           !IsOrderPreservingUnbucket(function)) {
 		return false;
 	}
 	if (function.GetChildren().empty() || !IsInputColumn(*function.GetChildren()[0])) {
