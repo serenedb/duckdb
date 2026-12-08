@@ -560,7 +560,15 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 	if (need_scalar_wrap) {
 		if (!func_catalog_ptr) {
 			EntryLookupInfo scalar_function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, bound_name, error_context);
-			func_catalog_ptr = GetCatalogEntry(AclMode::NoRights, scalar_function_lookup, OnEntryNotFound::RETURN_NULL);
+			auto scalar = entry_retriever.Find(
+			    AclMode::NoRights, EntryLookupInfo(scalar_function_lookup, bound_name, fexpr.PositionalArgumentCount()),
+			    OnEntryNotFound::RETURN_NULL);
+			func_catalog_ptr = scalar.entry;
+			if (scalar.shadowed &&
+			    ExpressionBinder(*this, context)
+			        .PrefersShadowedRoutine(fexpr, scalar_function_lookup, *scalar.entry, *scalar.shadowed, 0)) {
+				func_catalog_ptr = scalar.shadowed;
+			}
 			if (!func_catalog_ptr) {
 				EntryLookupInfo scalar_macro_lookup(CatalogType::MACRO_ENTRY, bound_name, error_context);
 				func_catalog_ptr =

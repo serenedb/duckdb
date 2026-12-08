@@ -597,11 +597,14 @@ TEST_CASE("A sequence belongs to the table whose column its OWNED BY names", "[a
 
 TEST_CASE("Exported SQL functions and procedures stay what they are", "[api][dialect]") {
 	DBConfig config;
+	UseTestRoles(config);
 	StorageExtension::Register(config, "postgres_dialect", make_shared_ptr<PostgresDialectStorageExtension>());
 	DuckDB db(nullptr, &config);
+	PublishTestRoles(db);
 	ExtensionLoader loader(*db.instance, "void_type");
 	loader.RegisterType("void", LogicalType(LogicalTypeId::SQLNULL).WithAlias("void"));
 	Connection con(db);
+	ActAs(con, TEST_ADMIN);
 	auto run = [&](const string &query) {
 		INFO(query);
 		REQUIRE_NO_FAIL(con.Query(query));
