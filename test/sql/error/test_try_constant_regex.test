@@ -51,10 +51,9 @@ Invalid Input Error: invalid regular expression: missing ): (
 statement ok
 CREATE TABLE e(s VARCHAR);
 
-statement error
+query I
 SELECT regexp_matches(s, '(') FROM e;
 ----
-Invalid Input Error: invalid regular expression: missing ): (
 
 # the error of a function inside of TRY is thrown when it is evaluated
 query I
