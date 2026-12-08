@@ -27,7 +27,7 @@ CREATE EXTERNAL RESOURCE 'nobody.provides.this' AS r;
 statement error
 REGISTER EXTERNAL RESOURCE 'aws.cloudformation.stack' AS r FROM MAP {'id': 'x'};
 ----
-<REGEX>:.*provided by the aws extension.*INSTALL AND LOAD aws;.*
+<REGEX>:.*resource type "aws.cloudformation.stack" does not exist in SereneDB \(DuckDB provides it in its aws extension\).*
 
 # Discovery of a type does the same lookup, so a type restriction can load the provider.
 statement error
@@ -38,7 +38,7 @@ SELECT * FROM duckdb_external_resources(discover := true, type := 'nobody.provid
 statement error
 SELECT * FROM duckdb_external_resources(discover := true, type := 'aws.cloudformation.stack');
 ----
-<REGEX>:.*provided by the aws extension.*INSTALL AND LOAD aws;.*
+<REGEX>:.*resource type "aws.cloudformation.stack" does not exist in SereneDB \(DuckDB provides it in its aws extension\).*
 
 # Listing the registry under a type looks nothing up: nothing is registered under it, so nothing is listed.
 query TTTTTTTT
@@ -51,8 +51,6 @@ SELECT count(*) FROM duckdb_external_resources();
 ----
 0
 
-# With autoloading on, the type triggers the autoload of aws. An extension directory of its own and a repository that
-# does not exist make the install fail, so the statement fails with the autoload error rather than "unknown type".
 statement ok
 SET extension_directory = '{TEST_DIR}/extensions';
 
@@ -68,12 +66,12 @@ SET autoinstall_known_extensions = true;
 statement error
 REGISTER EXTERNAL RESOURCE 'aws.cloudformation.stack' AS r FROM MAP {'id': 'x'};
 ----
-<REGEX>:.*Extension Autoloading Error.*automatically install the required extension 'aws.*
+<REGEX>:.*resource type "aws.cloudformation.stack" does not exist in SereneDB \(DuckDB provides it in its aws extension\).*
 
 statement error
 SELECT * FROM duckdb_external_resources(discover := true, type := 'aws.cloudformation.stack');
 ----
-<REGEX>:.*Extension Autoloading Error.*automatically install the required extension 'aws.*
+<REGEX>:.*resource type "aws.cloudformation.stack" does not exist in SereneDB \(DuckDB provides it in its aws extension\).*
 
 # A type no extension provides does not try to autoload anything.
 statement error

@@ -20,27 +20,25 @@ SELECT repository_name, prefix, host FROM duckdb_extension_repositories() WHERE 
 ----
 pointing.example	{TEST_DIR}/repo	NULL
 
-# INSTALL and LOAD take the dotted name as well as the string; an extension that is not served fails on the download,
-# not on the name.
 statement error
 INSTALL nonexistent_extension FROM pointing.example
 ----
-<REGEX>:IO Error.*
+INSTALL is not supported by SereneDB
 
 statement error
 INSTALL nonexistent_extension FROM 'pointing.example'
 ----
-<REGEX>:IO Error.*
+INSTALL is not supported by SereneDB
 
 statement error
 LOAD nonexistent_extension FROM pointing.example
 ----
-<REGEX>:IO Error.*
+LOAD is not supported by SereneDB
 
 statement error
 INSTALL nonexistent_extension FROM unknown.example
 ----
-<REGEX>:Binder Error.*not a known repository name.*
+INSTALL is not supported by SereneDB
 
 # The conflict is decided before any host is contacted: IF NOT EXISTS returns the stored definition, and a plain CREATE
 # of the host form reports that the stored repository was added with a prefix instead, neither reaching for
@@ -99,7 +97,7 @@ my-pointing.example
 statement error
 INSTALL nonexistent_extension FROM my-pointing.example
 ----
-<REGEX>:IO Error.*
+INSTALL is not supported by SereneDB
 
 statement ok
 CREATE EXTENSION REPOSITORY IF NOT EXISTS My-Pointing.EXAMPLE
@@ -198,7 +196,7 @@ CREATE EXTENSION REPOSITORY 127.0.0.1
 statement error
 INSTALL nonexistent_extension FROM 127.0.0.1
 ----
-<REGEX>:Binder Error.*'127.0.0.1' is not a known repository name.*
+INSTALL is not supported by SereneDB
 
 statement error
 CREATE EXTENSION REPOSITORY localhost
@@ -256,11 +254,10 @@ CREATE EXTENSION REPOSITORY other WITH PREFIX '{TEST_DIR}/repo'
 ----
 <REGEX>:Permission Error.*Cannot create extension repository 'other'.*allow_extension_repositories is 'hosts_only'.*Consider creating the repository by its host.*Check the docs: https://duckdb.org/docs/stable/extensions/extension_repositories.*
 
-# the repository added by prefix is distrusted: installing from it is refused before anything is fetched
 statement error
 INSTALL nonexistent_extension FROM byprefix
 ----
-<REGEX>:Permission Error.*'byprefix' is not permitted while allow_extension_repositories='hosts_only'.*
+INSTALL is not supported by SereneDB
 
 # a plain CREATE that asks for the stored repository adds nothing, so it passes under 'hosts_only' too; one that asks
 # for something else reports the difference, not the opt-in
