@@ -56,16 +56,7 @@ BoundStatement Binder::Bind(SubqueryRef &ref) {
 	}
 	binder->alias = ref.alias.empty() ? "unnamed_subquery" : ref.alias;
 	auto bind_index = subquery.plan->GetRootIndex();
-	Identifier subquery_alias;
-	if (ref.alias.empty()) {
-		auto index = unnamed_subquery_index++;
-		subquery_alias = "unnamed_subquery";
-		if (index > 1) {
-			subquery_alias = Identifier(subquery_alias + to_string(index));
-		}
-	} else {
-		subquery_alias = ref.alias;
-	}
+	auto subquery_alias = ref.alias.empty() ? SubqueryRef::UnnamedAlias(unnamed_subquery_index++) : ref.alias;
 	binder->is_outside_flattened = is_outside_flattened;
 	bind_context.AddSubquery(bind_index, subquery_alias, ref, subquery);
 	MoveCorrelatedExpressions(*binder);

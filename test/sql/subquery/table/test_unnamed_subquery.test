@@ -40,3 +40,18 @@ query II
 SELECT unnamed_subquery.a, unnamed_subquery2.b FROM (SELECT 42 a), (SELECT 43 b)
 ----
 42	43
+
+statement ok
+CREATE TABLE t AS SELECT * FROM range(4) r(i)
+
+statement ok
+UPDATE t SET i = i + 10 FROM (SELECT 0 a), (SELECT 1 b) WHERE i = unnamed_subquery.a OR i = unnamed_subquery2.b
+
+statement ok
+DELETE FROM t USING (SELECT 2 a), (SELECT 3 b) WHERE i = unnamed_subquery.a OR i = unnamed_subquery2.b
+
+query I
+SELECT i FROM t ORDER BY i
+----
+10
+11

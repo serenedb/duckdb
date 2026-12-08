@@ -34,6 +34,10 @@ SubqueryRef::SubqueryRef(unique_ptr<SelectStatement> subquery_p, Identifier alia
 	this->alias = std::move(alias_p);
 }
 
+Identifier SubqueryRef::UnnamedAlias(idx_t index) {
+	return Identifier(index > 1 ? "unnamed_subquery" + to_string(index) : "unnamed_subquery");
+}
+
 bool SubqueryRef::Equals(const TableRef &other_p) const {
 	if (!TableRef::Equals(other_p)) {
 		return false;
