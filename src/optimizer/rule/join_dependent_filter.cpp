@@ -27,8 +27,9 @@ static inline bool ExpressionReferencesMultipleTables(const Expression &binding)
 	return table_idxs.size() > 1;
 }
 
-static inline void ExtractConjunctedExpressions(Expression &expression,
-                                                unordered_map<TableIndex, unique_ptr<Expression>> &expressions) {
+static inline void
+ExtractConjunctedExpressions(Expression &expression,
+                             unordered_map<TableIndex, vector<unique_ptr<Expression>>> &expressions) {
 	if (expression.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
 		auto &conjunction = expression.Cast<BoundConjunctionExpression>();
 		for (auto &child : conjunction.GetChildren()) {
@@ -41,12 +42,7 @@ static inline void ExtractConjunctedExpressions(Expression &expression,
 			return; // Needs to reference exactly one table
 		}
 
-		// If there was already an expression, AND it together
-		auto &table_expressions = expressions[*table_idxs.begin()];
-		table_expressions = table_expressions
-		                        ? make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND,
-		                                                                std::move(table_expressions), expression.Copy())
-		                        : expression.Copy();
+		expressions[*table_idxs.begin()].push_back(expression.Copy());
 	}
 }
 
@@ -101,9 +97,9 @@ unique_ptr<Expression> JoinDependentFilterRule::Apply(LogicalOperator &op, vecto
 	}
 
 	// Extract all comparison expressions between column references and constants that are AND'ed together
-	auto conjuncted_expressions = make_uniq_array<unordered_map<TableIndex, unique_ptr<Expression>>>(children.size());
+	auto conjuncted_expressions =
+	    make_uniq_array<unordered_map<TableIndex, vector<unique_ptr<Expression>>>>(children.size());
 	for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
-		conjuncted_expressions[child_idx] = unordered_map<TableIndex, unique_ptr<Expression>>();
 		ExtractConjunctedExpressions(*children[child_idx], conjuncted_expressions[child_idx]);
 	}
 
@@ -111,7 +107,8 @@ unique_ptr<Expression> JoinDependentFilterRule::Apply(LogicalOperator &op, vecto
 	for (auto &entry : conjuncted_expressions[0]) {
 		auto derived_entry_filter = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_OR);
 		derived_entry_filter->SetRewriteGuard(RewriteGuard::DERIVED);
-		derived_entry_filter->GetChildrenMutable().push_back(entry.second->Copy());
+		derived_entry_filter->GetChildrenMutable().push_back(
+		    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(entry.second)));
 
 		bool found = true;
 		for (idx_t conj_idx = 1; conj_idx < children.size(); conj_idx++) {
@@ -121,7 +118,8 @@ unique_ptr<Expression> JoinDependentFilterRule::Apply(LogicalOperator &op, vecto
 				found = false;
 				break; // Expression does not appear in every conjuncted expression, cannot derive any restriction
 			}
-			derived_entry_filter->GetChildrenMutable().push_back(other_it->second->Copy());
+			derived_entry_filter->GetChildrenMutable().push_back(
+			    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(other_it->second)));
 		}
 
 		if (!found) {

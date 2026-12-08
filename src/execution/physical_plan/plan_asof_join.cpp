@@ -25,19 +25,16 @@ namespace duckdb {
 
 //! Create a combined predicate expression from non-comparison conditions
 static unique_ptr<Expression> CreatePredicateFromConditions(const vector<JoinCondition> &conditions) {
-	unique_ptr<Expression> predicate;
+	vector<unique_ptr<Expression>> predicates;
 	for (const auto &cond : conditions) {
 		if (!cond.IsComparison()) {
-			auto expr = cond.GetJoinExpression().Copy();
-			if (!predicate) {
-				predicate = std::move(expr);
-			} else {
-				predicate = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(predicate),
-				                                                  std::move(expr));
-			}
+			predicates.push_back(cond.GetJoinExpression().Copy());
 		}
 	}
-	return predicate;
+	if (predicates.empty()) {
+		return nullptr;
+	}
+	return BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(predicates));
 }
 
 optional_ptr<PhysicalOperator>

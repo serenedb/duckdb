@@ -38,18 +38,15 @@ unique_ptr<Expression> JoinCondition::CreateExpression(JoinCondition cond) {
 }
 
 unique_ptr<Expression> JoinCondition::CreateExpression(vector<JoinCondition> conditions) {
-	unique_ptr<Expression> result;
-	for (auto &cond : conditions) {
-		auto expr = CreateExpression(std::move(cond));
-		if (!result) {
-			result = std::move(expr);
-		} else {
-			auto conj = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(expr),
-			                                                  std::move(result));
-			result = std::move(conj);
-		}
+	if (conditions.empty()) {
+		return nullptr;
 	}
-	return result;
+	vector<unique_ptr<Expression>> expressions;
+	expressions.reserve(conditions.size());
+	for (auto &cond : conditions) {
+		expressions.push_back(CreateExpression(std::move(cond)));
+	}
+	return BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(expressions));
 }
 
 JoinSide JoinSide::CombineJoinSide(JoinSide left, JoinSide right) {

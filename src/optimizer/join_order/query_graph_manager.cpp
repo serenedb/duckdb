@@ -729,11 +729,8 @@ GenerateJoinRelation QueryGraphManager::GenerateJoins(vector<unique_ptr<LogicalO
 		}
 	}
 	if (!unused_residual_predicates.empty()) {
-		unique_ptr<Expression> combined = std::move(unused_residual_predicates[0]);
-		for (idx_t i = 1; i < unused_residual_predicates.size(); i++) {
-			combined = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(combined),
-			                                                 std::move(unused_residual_predicates[i]));
-		}
+		auto combined =
+		    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(unused_residual_predicates));
 		if (result_operator->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 		    result_operator->Cast<LogicalComparisonJoin>().join_type == JoinType::INNER) {
 			result_operator->Cast<LogicalComparisonJoin>().conditions.emplace_back(std::move(combined));

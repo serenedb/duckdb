@@ -26,6 +26,7 @@
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/planner/subquery/flatten_dependent_join.hpp"
 #include "duckdb/common/enums/logical_operator_type.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/planner/operator/logical_dependent_join.hpp"
 #include "duckdb/planner/subquery/recursive_dependent_join_planner.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
@@ -751,6 +752,7 @@ void RecursiveDependentJoinPlanner::PlanJoinChildFilters(LogicalOperator &op) {
 }
 
 BindingReplacementGraph RecursiveDependentJoinPlanner::PlanOperator(unique_ptr<LogicalOperator> &op_ptr) {
+	StackDepth::Check();
 	PlanJoinChildFilters(*op_ptr);
 	if (op_ptr->type == LogicalOperatorType::LOGICAL_ANY_JOIN &&
 	    op_ptr->Cast<LogicalAnyJoin>().condition->HasSubquery()) {
@@ -808,6 +810,7 @@ static bool OwnExpressionsHaveSubqueries(LogicalOperator &op) {
 
 #ifdef D_ASSERT_IS_ENABLED
 static bool SubtreeHasSubqueries(LogicalOperator &op) {
+	StackDepth::Check();
 	return OwnExpressionsHaveSubqueries(op) ||
 	       absl::c_any_of(op.children,
 	                      [](const unique_ptr<LogicalOperator> &child) { return SubtreeHasSubqueries(*child); });
@@ -815,6 +818,7 @@ static bool SubtreeHasSubqueries(LogicalOperator &op) {
 #endif
 
 bool RecursiveDependentJoinPlanner::HasUnplannedSubqueries(LogicalOperator &op) {
+	StackDepth::Check();
 	auto entry = unplanned_subqueries.find(op);
 	if (entry != unplanned_subqueries.end()) {
 		D_ASSERT_V(entry->second || !SubtreeHasSubqueries(op));
@@ -829,6 +833,7 @@ bool RecursiveDependentJoinPlanner::HasUnplannedSubqueries(LogicalOperator &op) 
 }
 
 void RecursiveDependentJoinPlanner::RegisterCTEs(LogicalOperator &op) {
+	StackDepth::Check();
 	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE ||
 	    op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 		binder.recursive_ctes[op.Cast<LogicalCTE>().table_index] = &op;

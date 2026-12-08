@@ -1,7 +1,7 @@
 
 #pragma once
 
-#include "duckdb/common/parse_tree_delete.hpp"
+#include "duckdb/common/tree_delete.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/likely.hpp"

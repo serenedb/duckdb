@@ -1,9 +1,10 @@
-#include "duckdb/common/parse_tree_delete.hpp"
+#include "duckdb/common/tree_delete.hpp"
 
 #include "duckdb/common/stack_depth.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/parser/query_node.hpp"
 #include "duckdb/parser/tableref.hpp"
+#include "duckdb/planner/logical_operator.hpp"
 
 namespace duckdb {
 
@@ -47,15 +48,23 @@ void DeleteNode(NODE *node) noexcept {
 
 } // namespace
 
-void DeleteParseTree(ParsedExpression *node) noexcept {
+void DeleteTree(Expression *node) noexcept {
 	DeleteNode(node);
 }
 
-void DeleteParseTree(QueryNode *node) noexcept {
+void DeleteTree(LogicalOperator *node) noexcept {
 	DeleteNode(node);
 }
 
-void DeleteParseTree(TableRef *node) noexcept {
+void DeleteTree(ParsedExpression *node) noexcept {
+	DeleteNode(node);
+}
+
+void DeleteTree(QueryNode *node) noexcept {
+	DeleteNode(node);
+}
+
+void DeleteTree(TableRef *node) noexcept {
 	DeleteNode(node);
 }
 

@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/filter_pullup.hpp"
 
 #include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -11,6 +12,7 @@
 namespace duckdb {
 
 unique_ptr<LogicalOperator> FilterPullup::Rewrite(unique_ptr<LogicalOperator> op) {
+	StackDepth::Check();
 	switch (op->type) {
 	case LogicalOperatorType::LOGICAL_FILTER:
 		return PullupFilter(std::move(op));

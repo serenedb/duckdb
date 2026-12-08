@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/projection_pullup.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -289,6 +290,7 @@ void ProjectionPullup::VisitOperator(unique_ptr<LogicalOperator> &op) {
 }
 
 void ProjectionPullup::VisitPathOperator(unique_ptr<LogicalOperator> &op) {
+	StackDepth::Check();
 	switch (op->type) {
 	// These operators depend on column order.
 	// If their immediate child is a projection, keep it and recurse into the projection’s child.

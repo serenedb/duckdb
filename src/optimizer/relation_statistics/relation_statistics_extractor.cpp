@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 
@@ -13,6 +14,7 @@ RelationStatsExtractor::RelationStatsExtractor(ClientContext &context, relation_
 }
 
 optional_ptr<const RelationStats> RelationStatsExtractor::Extract(LogicalOperator &op) {
+	StackDepth::Check();
 	auto cache_entry = cache.find(op);
 	if (cache_entry != cache.end()) {
 		return cache_entry->second;

@@ -82,6 +82,7 @@ add_library_unity(
   render_tree.cpp
   thread_util.cpp
   time_point.cpp
+  tree_delete.cpp
   tree_renderer.cpp
   types.cpp
   bignum.cpp

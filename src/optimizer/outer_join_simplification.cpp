@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/outer_join_simplification.hpp"
 
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/planner/operator/list.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -419,6 +420,7 @@ void OuterJoinSimplification::VisitUnsupportedOperator(LogicalOperator &op) {
 }
 
 void OuterJoinSimplification::VisitOperator(LogicalOperator &op) {
+	StackDepth::Check();
 	InitializeRequiredColumns(op);
 
 	switch (op.type) {
