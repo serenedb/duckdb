@@ -16,22 +16,17 @@
 namespace duckdb {
 class TokenizerBehavior;
 
-//! Iterates over an already-tokenized query. A root iterator can own its tokens; child iterators
-//! reference the same tokens and carry an independent position for speculative parsing.
+//! Iterates over an already-tokenized query, whose tokens outlive the iterator. Child iterators reference the same
+//! tokens and carry an independent position for speculative parsing.
 class TokenIterator {
 public:
-	DUCKDB_API explicit TokenIterator(unique_ptr<vector<MatcherToken>> owned_tokens);
-	//! Takes ownership of the tokens the behavior produced (leaving its vector empty) and keeps `behavior.sql`, so
-	//! Source() is always the text their offsets index into. That text has to outlive the iterator and its children,
-	//! the behavior itself does not.
+	//! The tokens the behavior produced, which keep the literal info the tokenizer cached on them
 	DUCKDB_API explicit TokenIterator(TokenizerBehavior &behavior);
 	DUCKDB_API explicit TokenIterator(vector<MatcherToken> &tokens);
-	DUCKDB_API TokenIterator(const TokenIterator &other)
-	    : tokens(other.tokens), source(other.source), position(other.position) {
-	}
-	DUCKDB_API TokenIterator(TokenIterator &&other) noexcept;
+	//! Tokens moved out of a tokenizer behavior, which keep the literal info the tokenizer cached on them
+	DUCKDB_API static TokenIterator FromTokenizer(vector<MatcherToken> &tokens);
+	TokenIterator(const TokenIterator &other) = default;
 	TokenIterator &operator=(const TokenIterator &) = delete;
-	TokenIterator &operator=(TokenIterator &&) = delete;
 
 	DUCKDB_API bool AtEnd() const {
 		auto current = Current();
@@ -42,18 +37,14 @@ public:
 		return position;
 	}
 	DUCKDB_API idx_t Size() const {
-		return tokens.size();
+		return token_count;
 	}
 	DUCKDB_API idx_t EndOffset() const;
 	//! Byte offset just past the last consumed token, or 0 if no token has been consumed yet
 	DUCKDB_API idx_t ConsumedEndOffset() const;
-	//! The text the tokens were cut from (token offsets index into it), when built from a TokenizerBehavior
-	DUCKDB_API std::string_view Source() const {
-		return source;
-	}
 
 	DUCKDB_API optional_ptr<const MatcherToken> Current() const {
-		if (position >= tokens.size()) {
+		if (position >= token_count) {
 			return nullptr;
 		}
 		return tokens[position];
@@ -64,43 +55,43 @@ public:
 	//! The token "ahead" positions after the current one, or nullptr past the end
 	optional_ptr<const MatcherToken> Peek(idx_t ahead) const {
 		auto index = position + ahead;
-		if (index >= tokens.size()) {
+		if (index >= token_count) {
 			return nullptr;
 		}
 		return tokens[index];
 	}
 	LiteralInfo PeekLiteralInfo(const GrammarLiteralTable &table, idx_t ahead) {
 		auto index = position + ahead;
-		if (index >= tokens.size()) {
+		if (index >= token_count) {
 			return LiteralInfo();
 		}
 		return tokens[index].GetLiteralInfo(table);
 	}
 	DUCKDB_API const MatcherToken &Previous() const;
 	const MatcherToken &GetToken(idx_t index) const {
-		if (index >= tokens.size()) {
+		if (index >= token_count) {
 			ThrowIndexError(index);
 		}
 		return tokens[index];
 	}
 
 	void Advance(idx_t count = 1) {
-		if (count > tokens.size() - position) {
+		if (count > token_count - position) {
 			ThrowAdvanceError(count);
 		}
 		position += count;
 	}
 	void SetPosition(idx_t position_p) {
-		if (position_p > tokens.size()) {
+		if (position_p > token_count) {
 			ThrowPositionError(position_p);
 		}
 		position = position_p;
 	}
 	void SetPosition(const TokenIterator &other) {
-		if (&tokens != &other.tokens) {
+		if (tokens != other.tokens) {
 			ThrowCollectionError();
 		}
-		SetPosition(other.position);
+		position = other.position;
 	}
 	void SetPreviousTokenType(TokenType type) {
 		if (position == 0) {
@@ -117,9 +108,11 @@ public:
 	DUCKDB_API string ToString() const;
 
 private:
-	unique_ptr<vector<MatcherToken>> owned_tokens;
-	vector<MatcherToken> &tokens;
-	std::string_view source;
+	TokenIterator(MatcherToken *tokens, idx_t token_count);
+
+private:
+	MatcherToken *tokens;
+	idx_t token_count;
 	idx_t position = 0;
 };
 

@@ -111,7 +111,8 @@ void ParseIterator::EnsureTokenized() {
 		// we never re-tokenize. Tokenization is grammar-free.
 		ParserTokenizerBehavior behavior(sql);
 		CompiledGrammar::Get(context).GetTokenizer().TokenizeInput(behavior);
-		token_iterator = make_uniq<TokenIterator>(behavior);
+		tokens = std::move(behavior.tokens);
+		token_iterator = make_uniq<TokenIterator>(TokenIterator::FromTokenizer(tokens));
 	}
 }
 
