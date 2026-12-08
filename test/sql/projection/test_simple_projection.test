@@ -40,7 +40,7 @@ SELECT x, j FROM a i1(x);
 
 # an alias that clashes with a remaining column renames that column
 query II
-SELECT j, j_1 FROM a i1(j);
+SELECT j, "j:1" FROM a i1(j);
 ----
 42	84
 
@@ -48,7 +48,7 @@ query I
 SELECT column_name FROM (DESCRIBE SELECT * FROM a i1(J));
 ----
 J
-j_1
+j:1
 
 statement error
 SELECT * FROM a i1(x, y, z);

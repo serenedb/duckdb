@@ -47,21 +47,22 @@ SELECT * FROM r ORDER BY k;
 ----
 Subqueries are not yet supported for aggregates in USING KEY
 
-# nor one that a macro expands to
+# nor one that a macro expands to; a macro whose body selects one value inlines that value, without a subquery
 statement ok
 CREATE MACRO sq() AS (SELECT 1);
 
 statement ok
 CREATE MACRO plus_sq(x) AS x + (SELECT 1);
 
-statement error
+query II
 WITH RECURSIVE r(k, v) USING KEY (k, max(sq()) AS v) AS (
 	VALUES (1, 10)
 	UNION ALL
 	SELECT k + 1, v + 1 FROM r WHERE k < 2)
 SELECT * FROM r ORDER BY k;
 ----
-Subqueries are not yet supported for aggregates in USING KEY
+1	1
+2	1
 
 statement error
 WITH RECURSIVE r(k, v) USING KEY (k, max(plus_sq(v)) AS v) AS (

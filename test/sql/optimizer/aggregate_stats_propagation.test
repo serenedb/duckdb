@@ -27,7 +27,7 @@ physical_plan	<REGEX>:.*EMPTY_RESULT.*
 query II
 EXPLAIN SELECT g, min(x) AS m FROM t GROUP BY g HAVING m >= 0;
 ----
-physical_plan	<REGEX>:.*constant_or_null\(true, m, 0\).*
+physical_plan	<REGEX>:.*constant_or_null\(true, min\(x\), 0\).*
 
 query I
 SELECT count(*) FROM (SELECT g, min(x) AS m FROM t GROUP BY g HAVING m > 20000) sub;
