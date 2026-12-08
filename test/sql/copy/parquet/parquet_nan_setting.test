@@ -17,10 +17,10 @@ FROM parquet_metadata('{DATA_DIR}/parquet-testing/nan_no_nan_count.parquet')
 WHERE path_in_schema <> 'k'
 ORDER BY ALL
 ----
-0	d	1.0	1.0	NULL
-0	f	1.0	1.0	NULL
-1	d	2.0	2.0	NULL
-1	f	2.0	2.0	NULL
+0	d	1	1	NULL
+0	f	1	1	NULL
+1	d	2	2	NULL
+1	f	2	2	NULL
 
 query IIIII
 SELECT row_group_id, path_in_schema, stats_min_value, stats_max_value, stats_nan_count
@@ -28,10 +28,10 @@ FROM parquet_metadata('{DATA_DIR}/parquet-testing/nan_no_nan_count_nan_last.parq
 WHERE path_in_schema <> 'k'
 ORDER BY ALL
 ----
-0	d	2.0	2.0	NULL
-0	f	2.0	2.0	NULL
-1	d	1.0	1.0	NULL
-1	f	1.0	1.0	NULL
+0	d	2	2	NULL
+0	f	2	2	NULL
+1	d	1	1	NULL
+1	f	1	1	NULL
 
 # views are bound when they are queried, so they are read with the setting in effect at that point
 statement ok

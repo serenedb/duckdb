@@ -16,8 +16,8 @@ query IIIII
 SELECT row_group_id, row_group_num_rows, stats_max_value, stats_null_count, stats_nan_count
 FROM parquet_metadata('{TEST_DIR}/all_nan_row_group.parquet') ORDER BY row_group_id
 ----
-0	2048	2047.0	0	0
-1	2048	4095.0	0	0
+0	2048	2047	0	0
+1	2048	4095	0	0
 2	2048	NULL	205	1843
 
 # NaN cannot satisfy d < 5: only the first row group is read
