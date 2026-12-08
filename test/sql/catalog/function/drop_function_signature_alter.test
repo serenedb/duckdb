@@ -314,4 +314,9 @@ SELECT last_one(1);
 statement error
 DROP MACRO blk, last_one(INTEGER);
 ----
-<REGEX>:.*Can only drop one object at a time.*
+<REGEX>:.*function last_one\(INTEGER\) does not exist.*
+
+query I
+SELECT blk('b');
+----
+b
