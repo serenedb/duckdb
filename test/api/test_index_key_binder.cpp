@@ -38,11 +38,12 @@ TEST_CASE("An index key that its caller computes is bound as CREATE INDEX binds 
 
 	const string side_effects = "Index keys cannot contain expressions with side effects. ";
 	REQUIRE(refuse("i + random()") == side_effects + "Function \"random\" is not immutable.");
-	REQUIRE(refuse("i + epoch_ms(now())") == side_effects + "Function \"now\" is not immutable.");
+	REQUIRE(refuse("i > epoch_ms(now())") == side_effects + "Function \"now\" is not immutable.");
 	REQUIRE(refuse("list_transform(l, lambda x: x + random())") ==
 	        side_effects + "Function \"random\" is not immutable.");
 
 	const string folded = "Index keys cannot contain expressions with side effects.";
+	REQUIRE(refuse("i + epoch_ms(now())") == folded);
 	REQUIRE(refuse("i + getvariable('x')") == folded);
 	REQUIRE(refuse("i > cutoff()") == folded);
 	REQUIRE(refuse("i > cutoff()") == folded);
