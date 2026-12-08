@@ -13,7 +13,7 @@ SELECT [s.section_id FOR s IN md_blocks_to_sections([
     {kind: 'block', element_type: 'heading', content: 'Kept', level: 2, encoding: 'text', attributes: MAP{'id': 'given'}, element_order: 4}
 ])];
 ----
-[hello-world, spaced-out, caf-cr-me, given]
+[hello-world, spaced-out, café-crème, given]
 
 query I
 SELECT md_blocks_to_sections([{kind: 'block', element_type: 'heading', content: 'Hello, World!', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0}])[1].section_id

@@ -1131,6 +1131,69 @@ static bool OpensHtmlBlockType6(std::string_view tag) {
 	return ends && std::ranges::binary_search(HTML_BLOCK_TAGS, std::string_view(name, i - start));
 }
 
+static size_t SkipHtmlSpace(std::string_view text, size_t i) {
+	while (i < text.size() && IsHtmlSpace(text[i])) {
+		i++;
+	}
+	return i;
+}
+
+static size_t SkipHtmlAttributeValue(std::string_view tag, size_t i) {
+	if (i < tag.size() && (tag[i] == '"' || tag[i] == '\'')) {
+		const auto close = tag.find(tag[i], i + 1);
+		return close == std::string_view::npos ? close : close + 1;
+	}
+	const size_t start = i;
+	while (i < tag.size() && !IsHtmlSpace(tag[i]) &&
+	       std::string_view("\"'=<>`").find(tag[i]) == std::string_view::npos) {
+		i++;
+	}
+	return i == start ? std::string_view::npos : i;
+}
+
+static size_t SkipHtmlAttributes(std::string_view tag, size_t i) {
+	for (size_t at = SkipHtmlSpace(tag, i); at != i && at < tag.size(); at = SkipHtmlSpace(tag, i)) {
+		if (!StringUtil::CharacterIsAlpha(tag[at]) && tag[at] != '_' && tag[at] != ':') {
+			break;
+		}
+		while (at < tag.size() && (StringUtil::CharacterIsAlphaNumeric(tag[at]) ||
+		                           std::string_view(":._-").find(tag[at]) != std::string_view::npos)) {
+			at++;
+		}
+		i = at;
+		at = SkipHtmlSpace(tag, at);
+		if (at < tag.size() && tag[at] == '=') {
+			i = SkipHtmlAttributeValue(tag, SkipHtmlSpace(tag, at + 1));
+			if (i == std::string_view::npos) {
+				break;
+			}
+		}
+	}
+	return i;
+}
+
+static bool OpensHtmlBlockType7(std::string_view tag) {
+	size_t i = 1;
+	const bool closing = i < tag.size() && tag[i] == '/';
+	if (closing) {
+		i++;
+	}
+	if (i == tag.size() || !StringUtil::CharacterIsAlpha(tag[i])) {
+		return false;
+	}
+	while (i < tag.size() && (StringUtil::CharacterIsAlphaNumeric(tag[i]) || tag[i] == '-')) {
+		i++;
+	}
+	if (!closing) {
+		i = SkipHtmlAttributes(tag, i);
+	}
+	i = SkipHtmlSpace(tag, i);
+	if (!closing && i < tag.size() && tag[i] == '/') {
+		i++;
+	}
+	return i < tag.size() && tag[i] == '>' && tag.find_first_not_of(" \t\f", i + 1) == std::string_view::npos;
+}
+
 static bool HtmlBlockEnds(std::string_view text, std::string_view marker) {
 	if (marker != "</") {
 		return text.find(marker) != std::string_view::npos;
@@ -1297,7 +1360,7 @@ private:
 		if (indent < 4 && indent < line.size() && line[indent] == '<') {
 			const auto tag = line.substr(indent);
 			const auto end = HtmlBlockEndMarker(tag);
-			if (!end.empty() || !prev_para || OpensHtmlBlockType6(tag)) {
+			if (!end.empty() || OpensHtmlBlockType6(tag) || (!prev_para && OpensHtmlBlockType7(tag))) {
 				html_end = end;
 				in_html = html_end.empty() || !HtmlBlockEnds(tag, html_end);
 				return;

@@ -61,6 +61,26 @@ FROM (SELECT unnest(parse_markdown_to_md_blocks(E'<!DOCTYPE html\n# H {.x}\n')) 
 ----
 html	<!DOCTYPE html|# H {.x}
 
+query IIII
+SELECT i, b.element_type, translate(b.content, E'\n\t', '|~'), b.attributes['class']
+FROM (VALUES
+    (1, E'<https://x.org>\n# H {.x}\n'),
+    (2, E'<span>text\n# H {.x}\n'),
+    (3, E'<a b=>\n# H {.x}\n'),
+    (4, E'<a href="x" title=''y'' data-z=1 hidden/>\n# H {.x}\n'),
+    (5, E'<a\tb = "c" >\t\n# H {.x}\n'),
+    (6, E'</span>\n# H {.x}\n')
+) t(i, d), LATERAL (SELECT unnest(parse_markdown_to_md_blocks(t.d)) AS b)
+WHERE b.element_type IN ('heading', 'html')
+ORDER BY i;
+----
+1	heading	H	x
+2	heading	H	x
+3	heading	H	x
+4	html	<a href="x" title='y' data-z=1 hidden/>|# H {.x}	NULL
+5	html	<a~b = "c" >~|# H {.x}	NULL
+6	html	</span>|# H {.x}	NULL
+
 query I
 SELECT md_blocks_to_md(parse_markdown_to_md_blocks(E'::: {k="v"}\nText\n:::\n\n# T {.c}\n\n```py {n="1"}\nx\n```\n')) = E'::: {k="v"}\nText\n:::\n\n# T {.c}\n\n```py {n="1"}\nx\n```\n\n';
 ----

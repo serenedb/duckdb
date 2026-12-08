@@ -182,37 +182,34 @@ vector<string> MdBlockFunctions::ParseJsonListItems(const JSONNode *root) {
 	return items;
 }
 
-void MdBlockFunctions::ParseJsonTable(const JSONNode *root, vector<string> &headers, vector<vector<string>> &rows) {
-	if (!root) {
-		return;
+bool MdBlockFunctions::ParseJsonTable(const JSONNode *root, vector<string> &headers, vector<vector<string>> &rows) {
+	const auto headers_val = root && root->type == JSONValueType::OBJECT ? root->Get("headers") : nullptr;
+	if (!headers_val || headers_val->type != JSONValueType::ARRAY) {
+		return false;
 	}
-	if (root->type == JSONValueType::OBJECT) {
-		auto headers_val = root->Get("headers");
-		if (headers_val && headers_val->type == JSONValueType::ARRAY) {
-			for (auto &val : headers_val->Elements()) {
-				if (val.type == JSONValueType::STRING) {
-					headers.emplace_back(val.GetString());
-				}
-			}
+	for (auto &val : headers_val->Elements()) {
+		if (val.type == JSONValueType::STRING) {
+			headers.emplace_back(val.GetString());
 		}
+	}
 
-		auto rows_val = root->Get("rows");
-		if (rows_val && rows_val->type == JSONValueType::ARRAY) {
-			for (auto &row_val : rows_val->Elements()) {
-				if (row_val.type == JSONValueType::ARRAY) {
-					vector<string> row;
-					for (auto &cell_val : row_val.Elements()) {
-						if (cell_val.type == JSONValueType::STRING) {
-							row.emplace_back(cell_val.GetString());
-						}
+	auto rows_val = root->Get("rows");
+	if (rows_val && rows_val->type == JSONValueType::ARRAY) {
+		for (auto &row_val : rows_val->Elements()) {
+			if (row_val.type == JSONValueType::ARRAY) {
+				vector<string> row;
+				for (auto &cell_val : row_val.Elements()) {
+					if (cell_val.type == JSONValueType::STRING) {
+						row.emplace_back(cell_val.GetString());
 					}
-					if (!row.empty()) {
-						rows.push_back(std::move(row));
-					}
+				}
+				if (!row.empty()) {
+					rows.push_back(std::move(row));
 				}
 			}
 		}
 	}
+	return !headers.empty() || !rows.empty();
 }
 
 static string ExtractPandocTextFromVal(const JSONNode *val, int depth) {
@@ -947,10 +944,7 @@ string MdBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, st
 		if (encoding == "json") {
 			const auto root = ReadJson(parser, content);
 			// Try standard {"headers": [...], "rows": [...]} format first
-			if (content.find("\"headers\"") != std::string_view::npos) {
-				ParseJsonTable(root, headers, rows);
-				parsed = !headers.empty() || !rows.empty();
-			}
+			parsed = ParseJsonTable(root, headers, rows);
 			// Try Pandoc table format if standard format didn't work
 			if (!parsed && IsPandocTableFormat(root)) {
 				ParsePandocTable(root, headers, rows);

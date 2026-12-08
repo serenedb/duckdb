@@ -37,7 +37,7 @@ require markdown
 
 # A pipe in a body cell is escaped, so the row keeps both cells.
 query I
-SELECT md_block_to_md({
+SELECT contains(md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '{"headers": ["A", "B"], "rows": [["a | b", "c"]]}',
@@ -45,13 +45,13 @@ SELECT md_block_to_md({
     encoding: 'json',
     attributes: MAP{},
     element_order: 0
-}) LIKE '%| a \| b | c |%';
+}), '| a \| b | c |');
 ----
 true
 
 # INTENT: the cell comes back as the one value it started as.
 query I
-SELECT b.content LIKE '%"a | b", "c"%'
+SELECT b.content LIKE '%"a | b","c"%'
 FROM (SELECT unnest(parse_markdown_to_md_blocks(md_block_to_md({
     kind: 'block',
     element_type: 'table',
@@ -67,7 +67,7 @@ true
 
 # A pipe in a HEADER cell has the same defect and the same fix.
 query I
-SELECT b.content LIKE '%"a | b", "B"%'
+SELECT b.content LIKE '%"a | b","B"%'
 FROM (SELECT unnest(parse_markdown_to_md_blocks(md_block_to_md({
     kind: 'block',
     element_type: 'table',

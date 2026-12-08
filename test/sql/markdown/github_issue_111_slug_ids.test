@@ -82,12 +82,12 @@ SELECT (parse_markdown_to_md_blocks('# 33'))[1].attributes['id'],
 ----
 section	section
 
-# Blocks do not de-duplicate (unchanged).
+# Blocks de-duplicate as sections do and as pandoc does, so the ids of one document are unique.
 query II
 SELECT b[1].attributes['id'], b[2].attributes['id']
 FROM (SELECT parse_markdown_to_md_blocks(E'# Dup\n\n# Dup') AS b);
 ----
-dup	dup
+dup	dup-1
 
 # --- md_extract_sections / read_markdown_sections -----------------------------------
 

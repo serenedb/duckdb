@@ -71,7 +71,7 @@ WHERE b.kind = 'block';
 table
 
 query I
-SELECT b.content LIKE '%"1", "2"%' AND b.content LIKE '%"3", "4"%'
+SELECT b.content LIKE '%"1","2"%' AND b.content LIKE '%"3","4"%'
 FROM (SELECT unnest(parse_markdown_to_md_blocks(md_block_to_md({
     kind: 'block',
     element_type: 'table',

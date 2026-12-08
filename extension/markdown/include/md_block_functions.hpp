@@ -150,7 +150,7 @@ private:
 	static vector<string> ParseJsonListItems(const JSONNode *root);
 
 	// Helper to parse JSON table
-	static void ParseJsonTable(const JSONNode *root, vector<string> &headers, vector<vector<string>> &rows);
+	static bool ParseJsonTable(const JSONNode *root, vector<string> &headers, vector<vector<string>> &rows);
 
 	// Check if content looks like Pandoc table format
 	static bool IsPandocTableFormat(const JSONNode *root);
