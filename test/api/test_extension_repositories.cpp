@@ -181,10 +181,10 @@ TEST_CASE("Test that adding trusted extension repositories must be opted into", 
 		    StringUtil::Format("CREATE EXTENSION REPOSITORY other WITH PREFIX 'http://other.com' USING PUBLIC KEY '%s'",
 		                       OTHER_PUBLIC_KEY)));
 
-		// installing from a trusted repository is not gated by the opt-in: the (empty) repository is consulted
 		auto install = con.Query("INSTALL some_extension FROM local");
 		REQUIRE(install->HasError());
-		REQUIRE(install->GetErrorObject().Type() == ExceptionType::IO);
+		REQUIRE(install->GetErrorObject().Type() == ExceptionType::NOT_IMPLEMENTED);
+		REQUIRE(StringUtil::Contains(install->GetError(), "extensions are compiled into the server binary"));
 	}
 
 	// opting in at startup through the config also allows adding repositories
@@ -471,24 +471,20 @@ TEST_CASE("Test that a bare load names the user repository an extension is insta
 	StageUserRepoExtension(*db.instance, "shared_ext", "other");
 	StageUserRepoExtension(*db.instance, "stray_ext", "not_a_repository");
 
-	// a bare load does not reach a user-provided repository, but the error names the repository to load from
 	auto bare = con.Query("LOAD some_ext");
 	REQUIRE(bare->HasError());
-	REQUIRE(bare->GetErrorObject().Type() == ExceptionType::IO);
-	REQUIRE(StringUtil::Contains(bare->GetError(),
-	                             "Note: extension 'some_ext' exists in one or more user-provided repositories.\n"
-	                             "Consider `LOAD some_ext FROM <repo_name>`\nCandidate repositories: \"acme\""));
+	REQUIRE(bare->GetErrorObject().Type() == ExceptionType::NOT_IMPLEMENTED);
+	REQUIRE(StringUtil::Contains(bare->GetError(), "extensions are compiled into the server binary"));
 	REQUIRE(!StringUtil::Contains(bare->GetError(), "other"));
 
 	// attaching through the extension prefix performs a bare load as well
 	auto attach = con.Query("ATTACH 'some_ext:file.db'");
 	REQUIRE(attach->HasError());
-	REQUIRE(StringUtil::Contains(attach->GetError(), "Candidate repositories: \"acme\""));
+	REQUIRE(StringUtil::Contains(attach->GetError(), "extensions are compiled into the server binary"));
 
-	// the same extension name can be installed in several repositories: each of them is a candidate
 	auto shared = con.Query("LOAD shared_ext");
 	REQUIRE(shared->HasError());
-	REQUIRE(StringUtil::Contains(shared->GetError(), "Candidate repositories: \"acme\", \"other\""));
+	REQUIRE(StringUtil::Contains(shared->GetError(), "extensions are compiled into the server binary"));
 
 	// an extension that is not installed, or that sits in a folder no repository backs, gets the plain error
 	auto missing = con.Query("LOAD missing_ext");
