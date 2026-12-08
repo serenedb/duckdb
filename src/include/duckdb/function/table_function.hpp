@@ -652,6 +652,7 @@ public:
 	//! kept, and evaluates none on values of rows it does not produce - so filters behind a barrier (secure views)
 	//! can be pushed into it
 	bool ordered_filter_pushdown = false;
+	bool projection_cast_pushdown = true;
 	bool projection_pushdown_keeps_filters = false;
 	TableFunctionReturnType return_type;
 	//! The return type used when this function is invoked through a CALL statement

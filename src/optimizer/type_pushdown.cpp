@@ -140,7 +140,7 @@ void CastCollect::VisitOperator(LogicalOperator &op) {
 	// See test/sql/copy/csv/test_csv_error_message_type.test (top-level cast
 	// to VARCHAR must still push) and test_large_integer_detection.test (a
 	// nested cast to VARCHAR must not).
-	bool clean = projection.ReachesExpressionPushdown();
+	bool clean = projection.ReachesCastPushdown();
 	for (const auto &e : projection.expressions) {
 		if (e->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF || BoundCastExpression::IsCast(*e)) {
 			continue;
