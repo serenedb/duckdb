@@ -12,6 +12,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/progress_bar/progress_bar.hpp"
 #include "duckdb/common/serializer/buffered_file_writer.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/common/time_point.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/types/uuid.hpp"
@@ -329,6 +330,7 @@ connection_t ClientContext::GetConnectionId() const {
 }
 
 static bool IsExplainAnalyze(ClientContext &context, SQLStatement *statement) {
+	StackDepth::Check();
 	if (!statement) {
 		return false;
 	}
