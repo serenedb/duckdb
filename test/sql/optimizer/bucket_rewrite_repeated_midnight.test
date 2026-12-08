@@ -1,0 +1,62 @@
+# name: test/sql/optimizer/bucket_rewrite_repeated_midnight.test
+# description: Grouping by a time zone day or month bucket is rewritten also when the rows span a repeated local midnight, and every group is one bucket of the function
+# group: [optimizer]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+CREATE TABLE havana AS SELECT d + INTERVAL (i * 15) MINUTE AS ts FROM (VALUES (TIMESTAMPTZ '1998-10-24 00:00:00+00'), (TIMESTAMPTZ '2020-10-31 00:00:00+00')) d(d), range(0, 288) t(i);
+
+query II
+EXPLAIN (FORMAT JSON) SELECT time_bucket(INTERVAL '1 day', ts, 'America/Havana') AS b, count(*) FROM havana GROUP BY b;
+----
+physical_plan	<REGEX>:(?s).*__internal_icu_date_trunc_bucket\('time_bucket_day'.*
+
+query II
+SELECT time_bucket(INTERVAL '1 day', ts, 'America/Havana') AS b, count(*) FROM havana GROUP BY b ORDER BY b;
+----
+1998-10-23 04:00:00+00	16
+1998-10-24 04:00:00+00	100
+1998-10-25 05:00:00+00	96
+1998-10-26 05:00:00+00	76
+2020-10-30 04:00:00+00	16
+2020-10-31 04:00:00+00	100
+2020-11-01 05:00:00+00	96
+2020-11-02 05:00:00+00	76
+
+query II
+EXPLAIN (FORMAT JSON) SELECT time_bucket(INTERVAL '1 day', ts, 'America/Havana', TIMESTAMPTZ '2020-01-01 05:00:00+00') AS b, count(*) FROM havana GROUP BY b;
+----
+physical_plan	<REGEX>:(?s).*__internal_icu_date_trunc_bucket\('time_bucket_day'.*
+
+query II
+SELECT time_bucket(INTERVAL '1 day', ts, 'America/Havana', TIMESTAMPTZ '2020-01-01 05:00:00+00') AS b, count(*) FROM havana GROUP BY b ORDER BY b;
+----
+1998-10-23 04:00:00+00	16
+1998-10-24 04:00:00+00	100
+1998-10-25 05:00:00+00	96
+1998-10-26 05:00:00+00	76
+2020-10-30 04:00:00+00	16
+2020-10-31 04:00:00+00	100
+2020-11-01 05:00:00+00	96
+2020-11-02 05:00:00+00	76
+
+query II
+EXPLAIN (FORMAT JSON) SELECT time_bucket(INTERVAL '1 month', ts, 'America/Havana') AS b, count(*) FROM havana GROUP BY b;
+----
+physical_plan	<REGEX>:(?s).*__internal_icu_date_trunc_bucket\('time_bucket_month'.*
+
+query II
+SELECT time_bucket(INTERVAL '1 month', ts, 'America/Havana') AS b, count(*) FROM havana GROUP BY b ORDER BY b;
+----
+1998-10-01 04:00:00+00	288
+2020-10-01 04:00:00+00	116
+2020-11-01 05:00:00+00	172
+
+query I
+SELECT count(*) FROM havana WHERE time_bucket(INTERVAL '1 day', ts, 'America/Havana') > ts OR time_bucket(INTERVAL '1 month', ts, 'America/Havana') > ts;
+----
+0

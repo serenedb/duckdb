@@ -217,17 +217,14 @@ struct ICUTimeBucketFast {
 		const int64_t origin_day = DateTrunc::MonthIndexStartDays(month_origin);
 		int64_t lo_day = 0;
 		int64_t hi_day = 0;
-		if (!ICUOriginDay::TryLocalDay(lut, min, lo_day) || !ICUOriginDay::TryLocalDay(lut, max, hi_day) ||
+		if (!ICUOriginDay::TryOriginDay(lut, min, lo_day) || !ICUOriginDay::TryLocalDay(lut, max, hi_day) ||
 		    !lut.OriginDaysSupported(origin_day, DateTrunc::MonthIndexStartDays(first_month(lo_day)), hi_day)) {
 			return false;
 		}
 		return Execute<TB>(ts_arg, result, count, [&](int64_t ts, int64_t &bucket) {
 			int64_t day = 0;
-			if (!ICUOriginDay::TryLocalDay(lut, ts, day)) {
-				return false;
-			}
-			if (!ICUOriginDay::TryBucketStart(lut, DateTrunc::MonthIndexStartDays(first_month(day)), bucket) ||
-			    (ts < bucket && !TryFormerOccurrence(lut, ts, bucket))) {
+			if (!ICUOriginDay::TryOriginDay(lut, ts, day) ||
+			    !ICUOriginDay::TryBucketStart(lut, DateTrunc::MonthIndexStartDays(first_month(day)), bucket)) {
 				return false;
 			}
 			return ts >= bucket;
@@ -375,26 +372,6 @@ struct ICUTimeBucketFast {
 		return false;
 	}
 
-	static inline bool TryFormerOccurrence(const ZoneLUT &lut, int64_t ts, int64_t &bucket) {
-		int64_t ts_offset = 0;
-		int64_t bucket_offset = 0;
-		if (!lut.TryOffset(ts, ts_offset) || !lut.TryOffset(bucket, bucket_offset)) {
-			return false;
-		}
-		if (ts_offset <= bucket_offset) {
-			return true;
-		}
-		const int64_t former = bucket - (ts_offset - bucket_offset);
-		int64_t former_offset = 0;
-		if (!lut.TryOffset(former, former_offset)) {
-			return false;
-		}
-		if (ts >= former && former_offset == ts_offset) {
-			bucket = former;
-		}
-		return true;
-	}
-
 	static inline bool TryDayBucket(const ZoneLUT &lut, const DayOrigin &origin, DayCache &cache, int64_t width,
 	                                int64_t ts, int64_t &bucket) {
 		const int64_t target = ts / Interval::MICROS_PER_MSEC;
@@ -419,9 +396,6 @@ struct ICUTimeBucketFast {
 		}
 		const int64_t result_days = (count / width) * width;
 		if (!added_micros(result_days, bucket)) {
-			return false;
-		}
-		if (ts < bucket && !TryFormerOccurrence(lut, ts, bucket)) {
 			return false;
 		}
 		while (ts < bucket) {

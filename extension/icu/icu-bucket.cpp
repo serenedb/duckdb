@@ -124,6 +124,14 @@ struct ICUBucket : public ICUDateFunc {
 		return DateTrunc::FloorDiv(micros + offset, Interval::MICROS_PER_DAY);
 	}
 
+	[[gnu::always_inline]] static inline int64_t OriginDay(const ZoneLUT &lut, int64_t micros) {
+		int64_t day = 0;
+		if (!ICUOriginDay::TryOriginDay(lut, micros, day)) {
+			ThrowBucketRange();
+		}
+		return day;
+	}
+
 	[[gnu::always_inline]] static inline int64_t HourWithTransitions(const ZoneLUT &lut, int64_t micros) {
 		const auto hour = DateTrunc::FloorDiv(micros, Interval::MICROS_PER_HOUR) * Interval::MICROS_PER_HOUR;
 		const auto day = DateTrunc::FloorDiv(micros, Interval::MICROS_PER_DAY) - DateTruncTable::FIRST_DAY;
@@ -153,12 +161,22 @@ struct ICUBucket : public ICUDateFunc {
 			}
 			break;
 		case BucketSpec::Kind::LOCAL_DAY:
-			func([&](int64_t micros) { return DateTrunc::FloorDiv(LocalDay(lut, micros) - anchor, width); });
+			if (spec.origin_days) {
+				func([&](int64_t micros) { return DateTrunc::FloorDiv(OriginDay(lut, micros) - anchor, width); });
+			} else {
+				func([&](int64_t micros) { return DateTrunc::FloorDiv(LocalDay(lut, micros) - anchor, width); });
+			}
 			break;
 		default:
-			func([&](int64_t micros) {
-				return DateTrunc::FloorDiv(DateTrunc::MonthIndex(LocalDay(lut, micros)) - anchor, width);
-			});
+			if (spec.origin_days) {
+				func([&](int64_t micros) {
+					return DateTrunc::FloorDiv(DateTrunc::MonthIndex(OriginDay(lut, micros)) - anchor, width);
+				});
+			} else {
+				func([&](int64_t micros) {
+					return DateTrunc::FloorDiv(DateTrunc::MonthIndex(LocalDay(lut, micros)) - anchor, width);
+				});
+			}
 			break;
 		}
 	}
@@ -421,8 +439,7 @@ struct ICUBucket : public ICUDateFunc {
 			const auto start = min_bucket * spec.width + spec.anchor;
 			const auto start_day =
 			    spec.kind == BucketSpec::Kind::LOCAL_MONTH ? DateTrunc::MonthIndexStartDays(start) : start;
-			return lut.OriginDaysSupported(spec.OriginDay(), MinValue(start_day, lo_day), hi_day) &&
-			       !lut.RepeatsMidnight(lo_day, hi_day);
+			return lut.OriginDaysSupported(spec.OriginDay(), MinValue(start_day, lo_day), hi_day);
 		}
 		unique_ptr<Expression> Bucket(unique_ptr<Expression> input) const override {
 			const auto input_type = input->GetReturnType().id();
