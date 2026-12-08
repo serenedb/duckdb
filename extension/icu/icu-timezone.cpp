@@ -12,6 +12,7 @@
 #include "include/icu-zone-lut-casts.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/common/operator/date_trunc_operators.hpp"
 #include "duckdb/main/settings.hpp"
 
 namespace duckdb {
@@ -394,11 +395,11 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 	template <class DST>
 	static DST FromLocalNanos(timestamp_t micros, int32_t nanos) {
 		if constexpr (std::is_same<DST, dtime_ns_t>::value) {
-			const auto time = ICUZoneCasts::TimeOfDay(micros.value, Interval::MICROS_PER_DAY);
-			return DST(ICUZoneCasts::TimeOfDay(time * Interval::NANOS_PER_MICRO + nanos, Interval::NANOS_PER_DAY));
+			const auto time = DateTrunc::FloorMod(micros.value, Interval::MICROS_PER_DAY);
+			return DST(DateTrunc::FloorMod(time * Interval::NANOS_PER_MICRO + nanos, Interval::NANOS_PER_DAY));
 		} else if constexpr (std::is_same<DST, dtime_t>::value) {
 			const auto rounded = FromLocalNanos<timestamp_t>(micros, nanos);
-			return DST(ICUZoneCasts::TimeOfDay(rounded.value, Interval::MICROS_PER_DAY));
+			return DST(DateTrunc::FloorMod(rounded.value, Interval::MICROS_PER_DAY));
 		} else {
 			constexpr int64_t unit = Interval::MICROS_PER_SEC / DST::PRECISION;
 			constexpr int64_t half = unit * Interval::NANOS_PER_MICRO / 2;

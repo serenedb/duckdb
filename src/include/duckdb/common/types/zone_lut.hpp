@@ -76,8 +76,7 @@ public:
 
 	[[gnu::always_inline]] inline bool TryResolve(int64_t wall, int64_t &instant) const {
 		if (fixed) {
-			instant = wall - fixed_offset;
-			return wall >= resolve_min_wall && wall <= resolve_max_wall;
+			return TryShiftBack(wall, fixed_offset, instant);
 		}
 		const auto day = WallDay(wall);
 		if (!day) {
@@ -88,8 +87,11 @@ public:
 	}
 
 	[[gnu::always_inline]] inline bool TryShiftBack(int64_t wall, int64_t offset, int64_t &instant) const {
+		if (fixed && (wall < resolve_min_wall || wall > resolve_max_wall)) {
+			return false;
+		}
 		instant = wall - offset;
-		return !fixed || (wall >= resolve_min_wall && wall <= resolve_max_wall);
+		return true;
 	}
 
 	[[gnu::always_inline]] inline bool TryInstantDay(int64_t micros, int64_t &day, int64_t &offset) const {
@@ -108,8 +110,7 @@ public:
 
 	[[gnu::always_inline]] inline bool TryResolveDay(int64_t day, int64_t wall, int64_t &instant) const {
 		if (fixed) {
-			instant = wall - fixed_offset;
-			return wall >= resolve_min_wall && wall <= resolve_max_wall;
+			return TryShiftBack(wall, fixed_offset, instant);
 		}
 		const auto entry = Entry(walls, day);
 		if (!entry) {
@@ -117,6 +118,12 @@ public:
 		}
 		instant = Resolve(*entry, wall);
 		return true;
+	}
+
+	[[gnu::always_inline]] inline bool TryResolveMidnight(int64_t local_day, int64_t &instant) const {
+		int64_t wall = 0;
+		return DateTrunc::TryFromDays(local_day, wall) &&
+		       TryResolveDay(local_day - DateTruncTable::FIRST_DAY, wall, instant);
 	}
 
 	static inline int64_t DayStart(int64_t day) {

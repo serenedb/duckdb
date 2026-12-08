@@ -80,15 +80,13 @@ struct ICUDateTruncLUT {
 	struct TruncatesDays<OP, std::void_t<decltype(OP::Days(int32_t()))>> : std::true_type {};
 
 	[[gnu::always_inline]] static inline bool InGap(const ZoneLUT &lut, int64_t days) {
-		const int64_t wall = days * Interval::MICROS_PER_DAY;
 		int64_t instant = 0;
 		int64_t instant_day = 0;
 		int64_t offset = 0;
-		if (!lut.TryResolveDay(days - DateTruncTable::FIRST_DAY, wall, instant) ||
-		    !lut.TryInstantDay(instant, instant_day, offset)) {
+		if (!lut.TryResolveMidnight(days, instant) || !lut.TryInstantDay(instant, instant_day, offset)) {
 			return true;
 		}
-		return instant + offset != wall;
+		return instant + offset != days * Interval::MICROS_PER_DAY;
 	}
 
 	template <class OP>
@@ -113,9 +111,7 @@ struct ICUDateTruncLUT {
 					return false;
 				}
 			}
-			const auto truncated_days = OP::Days(days);
-			return lut.TryResolveDay(truncated_days - DateTruncTable::FIRST_DAY,
-			                         truncated_days * Interval::MICROS_PER_DAY, result.value);
+			return lut.TryResolveMidnight(OP::Days(days), result.value);
 		} else {
 			const auto truncated = OP::template Operation<timestamp_t, timestamp_t>(wall);
 			if constexpr (PreservesOffset<OP>()) {
