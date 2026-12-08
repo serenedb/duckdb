@@ -196,6 +196,48 @@ static unique_ptr<Expression> CreateNullCheckExpression(ExpressionType expressio
 	return std::move(result);
 }
 
+static unique_ptr<Expression> SimplifyCastComparison(ClientContext &context, BoundFunctionExpression &expr,
+                                                     BoundFunctionExpression &cast_expression,
+                                                     const Value &constant_value, bool column_ref_left,
+                                                     bool &changes_made) {
+	//! Here we check if we can apply the expression on the constant side
+	//! We can do this if the cast itself is invertible and casting the constant is
+	//! invertible in practice.
+	auto target_type = BoundCastExpression::SourceType(cast_expression);
+	if (!constant_value.IsNull() && IsEqualityComparisonType(expr.GetExpressionType()) &&
+	    BoundCastExpression::CastIsInvertibleForEquality(target_type, cast_expression.GetReturnType())) {
+		return SimplifyEqualityCastComparison(context, expr, cast_expression, constant_value, column_ref_left,
+		                                      changes_made);
+	}
+	if (!BoundCastExpression::CastIsInvertible(target_type, cast_expression.GetReturnType()) &&
+	    !BoundCastExpression::CastIsOrderPreserving(target_type, cast_expression.GetReturnType())) {
+		return nullptr;
+	}
+
+	// Can we cast the constant at all?
+	string error_message;
+	auto new_constant = constant_value.TryCastAs(context, target_type, &error_message, true);
+	if (!new_constant) {
+		return nullptr;
+	}
+	auto &cast_constant = *new_constant;
+
+	// Is the constant cast invertible?
+	unique_ptr<Expression> replacement;
+	if (!ConstantCastIsInvertible(context, expr, cast_expression, constant_value, cast_constant, target_type,
+	                              column_ref_left, replacement)) {
+		return nullptr;
+	}
+	if (replacement) {
+		return replacement;
+	}
+
+	//! We can cast, now we change our column_ref_expression from an operator cast to a column reference
+	ReplaceCastWithChild(expr, cast_expression, std::move(cast_constant), column_ref_left);
+	changes_made = true;
+	return nullptr;
+}
+
 ComparisonSimplificationRule::ComparisonSimplificationRule(ExpressionRewriter &rewriter) : Rule(rewriter) {
 	// match on a ComparisonExpression that has a ConstantExpression as a check
 	auto op = make_uniq<ComparisonExpressionMatcher>();
@@ -228,6 +270,51 @@ unique_ptr<Expression> BetweenNullSimplificationRule::Apply(LogicalOperator &op,
 	}
 	// both bound comparisons are NULL whatever the bounds are, so they need not be evaluated
 	return make_uniq<BoundConstantExpression>(Value(LogicalType::BOOLEAN));
+}
+
+BetweenCastSimplificationRule::BetweenCastSimplificationRule(ExpressionRewriter &rewriter) : Rule(rewriter) {
+	auto between = make_uniq<FunctionExpressionMatcher>();
+	between->expr_type = make_uniq<SpecificExpressionTypeMatcher>(ExpressionType::COMPARE_BETWEEN);
+	between->matchers.push_back(make_uniq<ExpressionMatcher>());
+	between->matchers.push_back(make_uniq<FoldableConstantMatcher>());
+	between->matchers.push_back(make_uniq<FoldableConstantMatcher>());
+	between->policy = SetMatcher::Policy::ORDERED;
+	root = std::move(between);
+}
+
+unique_ptr<Expression> BetweenCastSimplificationRule::Apply(LogicalOperator &op,
+                                                            vector<reference<Expression>> &bindings, bool &changes_made,
+                                                            bool is_root) {
+	auto &between = bindings[0].get().Cast<BoundFunctionExpression>();
+	auto &input = bindings[1].get();
+	if (!BoundBetweenExpression::HasValidBindData(between) || !BoundCastExpression::IsCast(input)) {
+		return nullptr;
+	}
+	const ExpressionType comparison_types[] = {BoundBetweenExpression::LowerComparisonType(between),
+	                                           BoundBetweenExpression::UpperComparisonType(between)};
+	unique_ptr<Expression> comparisons[2];
+	for (idx_t i = 0; i < 2; i++) {
+		Value bound;
+		if (!ExpressionExecutor::TryEvaluateFoldable(GetContext(), bindings[i + 2].get(), bound) || bound.IsNull() ||
+		    bound.type() != input.GetReturnType()) {
+			return nullptr;
+		}
+		comparisons[i] = BoundComparisonExpression::Create(comparison_types[i], input.Copy(),
+		                                                   make_uniq<BoundConstantExpression>(bound));
+		auto &comparison = comparisons[i]->Cast<BoundFunctionExpression>();
+		auto &cast_expression = BoundComparisonExpression::LeftMutable(comparison)->Cast<BoundFunctionExpression>();
+		bool dropped = false;
+		if (SimplifyCastComparison(GetContext(), comparison, cast_expression, bound, true, dropped) || !dropped) {
+			return nullptr;
+		}
+	}
+	auto &lower = comparisons[0]->Cast<BoundFunctionExpression>();
+	auto &upper = comparisons[1]->Cast<BoundFunctionExpression>();
+	return BoundBetweenExpression::Create(GetContext(), std::move(BoundComparisonExpression::LeftMutable(lower)),
+	                                      std::move(BoundComparisonExpression::RightMutable(lower)),
+	                                      std::move(BoundComparisonExpression::RightMutable(upper)),
+	                                      lower.GetExpressionType() == ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+	                                      upper.GetExpressionType() == ExpressionType::COMPARE_LESSTHANOREQUALTO);
 }
 
 RowComparisonSimplificationRule::RowComparisonSimplificationRule(ExpressionRewriter &rewriter) : Rule(rewriter) {
@@ -317,42 +404,8 @@ unique_ptr<Expression> ComparisonSimplificationRule::Apply(LogicalOperator &op, 
 		}
 	}
 	if (BoundCastExpression::IsCast(column_ref_expr)) {
-		//! Here we check if we can apply the expression on the constant side
-		//! We can do this if the cast itself is invertible and casting the constant is
-		//! invertible in practice.
-		auto &cast_expression = column_ref_expr.Cast<BoundFunctionExpression>();
-		auto target_type = BoundCastExpression::SourceType(cast_expression);
-		if (!constant_value.IsNull() && IsEqualityComparisonType(expr.GetExpressionType()) &&
-		    BoundCastExpression::CastIsInvertibleForEquality(target_type, cast_expression.GetReturnType())) {
-			return SimplifyEqualityCastComparison(GetContext(), expr, cast_expression, constant_value, column_ref_left,
-			                                      changes_made);
-		}
-		if (!BoundCastExpression::CastIsInvertible(target_type, cast_expression.GetReturnType()) &&
-		    !BoundCastExpression::CastIsOrderPreserving(target_type, cast_expression.GetReturnType())) {
-			return nullptr;
-		}
-
-		// Can we cast the constant at all?
-		string error_message;
-		auto new_constant = constant_value.TryCastAs(rewriter.context, target_type, &error_message, true);
-		if (!new_constant) {
-			return nullptr;
-		}
-		auto &cast_constant = *new_constant;
-
-		// Is the constant cast invertible?
-		unique_ptr<Expression> replacement;
-		if (!ConstantCastIsInvertible(GetContext(), expr, cast_expression, constant_value, cast_constant, target_type,
-		                              column_ref_left, replacement)) {
-			return nullptr;
-		}
-		if (replacement) {
-			return replacement;
-		}
-
-		//! We can cast, now we change our column_ref_expression from an operator cast to a column reference
-		ReplaceCastWithChild(expr, cast_expression, std::move(cast_constant), column_ref_left);
-		changes_made = true;
+		return SimplifyCastComparison(GetContext(), expr, column_ref_expr.Cast<BoundFunctionExpression>(),
+		                              constant_value, column_ref_left, changes_made);
 	}
 	return nullptr;
 }

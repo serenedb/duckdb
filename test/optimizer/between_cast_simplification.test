@@ -1,0 +1,65 @@
+# name: test/optimizer/between_cast_simplification.test
+# description: BETWEEN over a cast of a column drops the cast as the two range comparisons it stands for do
+# group: [optimizer]
+
+statement ok
+CREATE TABLE ints AS SELECT * FROM (VALUES (2), (3), (4), (NULL)) v(i);
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ints WHERE i BETWEEN 2.5 AND 3.5;
+----
+analyzed_plan	<!REGEX>:.*CAST.*
+
+query II
+EXPLAIN ANALYZE SELECT * FROM ints WHERE i BETWEEN 2.5::DOUBLE AND 3.5::DOUBLE;
+----
+analyzed_plan	<!REGEX>:.*CAST.*
+
+query IIIIII
+SELECT
+	list(i ORDER BY i) FILTER (WHERE i BETWEEN 2.5 AND 3.5),
+	list(i ORDER BY i) FILTER (WHERE i BETWEEN 2.4 AND 3.4),
+	list(i ORDER BY i) FILTER (WHERE i BETWEEN 2.5::DOUBLE AND 3.5::DOUBLE),
+	list(i ORDER BY i) FILTER (WHERE i NOT BETWEEN 2.5 AND 3.5),
+	list(i ORDER BY i) FILTER (WHERE i BETWEEN 1.5 AND 4.5),
+	list(i ORDER BY i) FILTER (WHERE i BETWEEN 3.5 AND 2.5)
+FROM ints;
+----
+[3]	[3]	[3]	[2, 4]	[2, 3, 4]	NULL
+
+query I
+SELECT list(i BETWEEN 2.5 AND 3.5 ORDER BY i NULLS LAST) FROM ints;
+----
+[false, true, false, NULL]
+
+statement ok
+CREATE TABLE tiny (t TINYINT);
+
+statement ok
+INSERT INTO tiny VALUES (-128), (0), (127);
+
+query II
+SELECT count(*) FILTER (WHERE t BETWEEN -200.5 AND 127.5), count(*) FILTER (WHERE t BETWEEN -127.5 AND 126.5) FROM tiny;
+----
+3	1
+
+statement ok
+CREATE TABLE dates (d DATE);
+
+statement ok
+INSERT INTO dates VALUES ('2024-06-15'), ('2024-06-16'), ('2024-06-17'), ('2024-06-18'), (NULL);
+
+query II
+EXPLAIN ANALYZE SELECT * FROM dates WHERE d BETWEEN TIMESTAMP '2024-06-15 12:00:00' AND TIMESTAMP '2024-06-17 00:00:00';
+----
+analyzed_plan	<!REGEX>:.*CAST.*
+
+query I
+SELECT list(d ORDER BY d) FROM dates WHERE d BETWEEN TIMESTAMP '2024-06-15 12:00:00' AND TIMESTAMP '2024-06-17 00:00:00';
+----
+[2024-06-16, 2024-06-17]
+
+query I
+SELECT list(d ORDER BY d) FROM dates WHERE d BETWEEN TIMESTAMP '2024-06-15 00:00:00' AND TIMESTAMP '2024-06-17 12:00:00';
+----
+[2024-06-15, 2024-06-16, 2024-06-17]
