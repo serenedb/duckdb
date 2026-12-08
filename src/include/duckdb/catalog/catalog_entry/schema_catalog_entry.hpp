@@ -13,6 +13,8 @@
 #include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/catalog/schema_info.hpp"
 
+#include <span>
+
 namespace duckdb {
 class ClientContext;
 
@@ -75,6 +77,7 @@ public:
 	DUCKDB_API string GetSchemaName() const;
 	//! The fully qualified name of an entry in this schema: [catalog, schema path..., entry_name]
 	QualifiedName GetQualifiedName(const Identifier &entry_name) const;
+	DUCKDB_API bool IsNamedBy(CatalogTransaction transaction, std::span<const Identifier> qualification) const;
 
 	const shared_ptr<SchemaInfo> &GetSchemaInfo() const {
 		return schema_info;

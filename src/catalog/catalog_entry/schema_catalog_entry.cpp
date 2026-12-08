@@ -11,6 +11,8 @@
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/original/std/sstream.hpp"
 
+#include <absl/algorithm/container.h>
+
 namespace duckdb {
 
 SchemaCatalogEntry::SchemaCatalogEntry(Catalog &catalog, CreateSchemaInfo &info,
@@ -125,6 +127,15 @@ vector<Identifier> SchemaCatalogEntry::GetParentSchemaPath(CatalogTransaction tr
 
 QualifiedName SchemaCatalogEntry::GetQualifiedName(const Identifier &entry_name) const {
 	return Qualify(GetSchemaPath(), entry_name);
+}
+
+bool SchemaCatalogEntry::IsNamedBy(CatalogTransaction transaction, std::span<const Identifier> qualification) const {
+	const auto path = schema_info->Path(transaction.view);
+	const IdentifierEquality equals {catalog.IsCaseSensitive()};
+	if (qualification.size() > path.size() && equals(qualification.front(), catalog.GetName())) {
+		qualification = qualification.subspan(1);
+	}
+	return absl::c_equal(qualification, path, equals);
 }
 
 string SchemaCatalogEntry::GetSchemaName() const {

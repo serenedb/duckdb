@@ -273,18 +273,16 @@ bool CatalogSet::AlterOwnership(CatalogTransaction transaction, ChangeOwnershipI
 		}
 		return nullptr;
 	};
+	auto owner_schema = info.owner_schema.empty()
+	                        ? optional_ptr<SchemaCatalogEntry>(entry->ParentSchema(transaction))
+	                        : catalog.GetSchema(NoCheck, transaction, info.owner_schema, OnEntryNotFound::RETURN_NULL);
 	optional_ptr<CatalogEntry> owner_entry;
-	auto &own_schema = entry->ParentSchema(transaction);
-	if (own_schema.name == info.owner_schema) {
-		owner_entry = find_owner(own_schema);
+	if (owner_schema) {
+		owner_entry = find_owner(*owner_schema);
 	}
 	if (!owner_entry) {
-		if (auto schema = catalog.GetSchema(NoCheck, transaction, info.owner_schema, OnEntryNotFound::RETURN_NULL)) {
-			owner_entry = find_owner(*schema);
-		}
-	}
-	if (!owner_entry) {
-		throw CatalogException("CatalogElement \"%s.%s\" does not exist!", info.owner_schema.GetIdentifierName(),
+		throw CatalogException("CatalogElement \"%s.%s\" does not exist!",
+		                       (owner_schema ? owner_schema->name : info.owner_schema).GetIdentifierName(),
 		                       info.owner_name.GetIdentifierName());
 	}
 	write_lock.unlock();

@@ -366,14 +366,11 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateSequence(CatalogTransaction tr
 	auto sequence = make_uniq<SequenceCatalogEntry>(catalog, *this, info);
 	auto result = AddEntry(transaction, std::move(sequence), info.on_conflict);
 	if (result && !info.owned_by.empty()) {
+		const auto owner_end = info.serial ? info.owned_by.end() - 1 : info.owned_by.end();
 		ChangeOwnershipInfo ownership(CatalogType::SEQUENCE_ENTRY,
 		                              AlterEntryData(GetQualifiedName(result->name), OnEntryNotFound::THROW_EXCEPTION),
-		                              Identifier(), Identifier());
-		ownership.owner_path = info.owned_by;
-		auto owner_end = info.serial ? info.owned_by.end() - 1 : info.owned_by.end();
-		auto owner = QualifiedName(vector<Identifier>(info.owned_by.begin(), owner_end - 1), *(owner_end - 1));
-		ownership.owner_schema = owner.Schema().empty() ? name : owner.Schema();
-		ownership.owner_name = owner.Name();
+		                              Identifier(), *(owner_end - 1));
+		ownership.owner_path.assign(info.owned_by.begin(), owner_end);
 		Alter(transaction, ownership);
 	}
 	return result;
@@ -452,6 +449,21 @@ static void MoveAlong(DuckSchemaEntry &schema, CatalogTransaction transaction, c
 	}
 }
 
+static void QualifyOwner(const DuckSchemaEntry &schema, CatalogTransaction transaction,
+                         ChangeOwnershipInfo &ownership) {
+	if (ownership.owner_name.empty()) {
+		return;
+	}
+	if (ownership.owner_path.size() > 1) {
+		const auto qualification =
+		    std::span<const Identifier>(ownership.owner_path).first(ownership.owner_path.size() - 1);
+		ownership.owner_schema = schema.IsNamedBy(transaction, qualification) ? Identifier() : qualification.back();
+	}
+	if (ownership.owner_schema.empty() && !schema.GetSchemaInfo()->parent) {
+		ownership.owner_schema = schema.name;
+	}
+}
+
 void DuckSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) {
 	CatalogType type = info.GetCatalogType();
 
@@ -482,6 +494,7 @@ void DuckSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) {
 
 	auto &set = GetCatalogSet(type);
 	if (info.type == AlterType::CHANGE_OWNERSHIP) {
+		QualifyOwner(*this, transaction, info.Cast<ChangeOwnershipInfo>());
 		if (!set.AlterEntry(transaction, info.GetQualifiedName().Name(), info) ||
 		    !set.AlterOwnership(transaction, info.Cast<ChangeOwnershipInfo>())) {
 			throw CatalogException("Couldn't change ownership!");
