@@ -223,7 +223,7 @@ TEST_CASE("ParseIterator: comments before a statement are part of its query text
 	auto stmts = DrainParse(it);
 	REQUIRE(stmts.size() == 2);
 	REQUIRE(stmts[0]->query == "/* lead */ SELECT 1;");
-	REQUIRE(stmts[1]->query == " -- between\nSELECT 2 /* tail */;;  ");
+	REQUIRE(stmts[1]->query == "-- between\nSELECT 2 /* tail */;;  ");
 
 	// Parser::ParseQuery slices the same way
 	Parser parser(ctx);
@@ -231,6 +231,28 @@ TEST_CASE("ParseIterator: comments before a statement are part of its query text
 	REQUIRE(parser.statements.size() == 2);
 	REQUIRE(parser.statements[0]->query == stmts[0]->query);
 	REQUIRE(parser.statements[1]->query == stmts[1]->query);
+}
+
+TEST_CASE("ParseIterator: the input's leading whitespace stays, the whitespace after a statement goes",
+          "[api][parse_iterator]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+
+	const string sql = "\n  SELECT 1;\n  SELECT 2;\t/* c */ SELECT 3";
+	ParseIterator it(ctx, sql);
+	auto stmts = DrainParse(it);
+	REQUIRE(stmts.size() == 3);
+	REQUIRE(stmts[0]->query == "\n  SELECT 1;");
+	REQUIRE(stmts[1]->query == "SELECT 2;");
+	REQUIRE(stmts[2]->query == "/* c */ SELECT 3");
+
+	Parser parser(ctx);
+	parser.ParseQuery(sql);
+	REQUIRE(parser.statements.size() == 3);
+	for (idx_t i = 0; i < stmts.size(); i++) {
+		REQUIRE(parser.statements[i]->query == stmts[i]->query);
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -393,7 +415,7 @@ TEST_CASE("StatementIterator: a statement the engine expands is yielded as writt
 	REQUIRE(stmts[3]->type == StatementType::TRANSACTION_STATEMENT);
 	REQUIRE(stmts[4]->type == StatementType::MULTI_STATEMENT);
 	REQUIRE(stmts[5]->type == StatementType::TRANSACTION_STATEMENT);
-	REQUIRE(stmts[1]->query == " ALTER TABLE t ADD COLUMN r DOUBLE DEFAULT random();");
+	REQUIRE(stmts[1]->query == "ALTER TABLE t ADD COLUMN r DOUBLE DEFAULT random();");
 }
 
 TEST_CASE("Parser: a moved parser keeps its statements and parses on", "[api][parser]") {

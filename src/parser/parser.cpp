@@ -243,6 +243,16 @@ std::string_view Parser::NormalizeSQLString(std::string_view query, vector<char>
 	return StripUnicodeSpaces(query, stripped);
 }
 
+idx_t Parser::StatementStart(std::string_view query, idx_t previous_end) {
+	if (previous_end == 0) {
+		return 0;
+	}
+	while (previous_end < query.size() && StringUtil::CharacterIsSpace(query[previous_end])) {
+		previous_end++;
+	}
+	return previous_end;
+}
+
 void Parser::ParseQuery(std::string_view query_p) {
 	vector<char> stripped;
 	const auto query = NormalizeSQLString(query_p, stripped);
@@ -250,13 +260,12 @@ void Parser::ParseQuery(std::string_view query_p) {
 	auto &tokenizer = GetGrammar().GetTokenizer();
 	tokenizer.TokenizeInput(behavior);
 	TokenIterator token_iterator(behavior);
-	// A statement's text starts where the previous one ended, so comments and whitespace before its
-	// first token belong to it; the last statement runs to the end of the input.
 	idx_t stmt_start = 0;
 	while (token_iterator.Current()) {
 		auto stmt = ParseTopLevelStatement(token_iterator);
 		auto stmt_end = token_iterator.ConsumedEndOffset();
 		if (stmt) {
+			stmt_start = StatementStart(query, stmt_start);
 			stmt->stmt_location = QueryLocation(stmt_start, stmt_end - stmt_start);
 			statements.push_back(std::move(stmt));
 		}

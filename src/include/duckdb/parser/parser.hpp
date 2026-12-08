@@ -104,6 +104,7 @@ public:
 	//! Normalize a query string before parsing: validate UTF-8 (throws on invalid), then strip
 	//! non-ASCII Unicode spaces
 	static std::string_view NormalizeSQLString(std::string_view query, vector<char> &stripped);
+	static idx_t StatementStart(std::string_view query, idx_t previous_end);
 
 private:
 	static constexpr idx_t SHALLOW_STATEMENT_HEIGHT = 64;
