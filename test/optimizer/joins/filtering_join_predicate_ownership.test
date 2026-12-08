@@ -36,19 +36,19 @@ SET approximate_join_order_threshold = {threshold};
 # MARK conversion must retain independently usable equality edges.
 query I
 SELECT count(*) FROM f_{source} f, d_{source} d, c_{source} c
-WHERE f.cid=c.cid AND d.did=c.did AND c.mon IN (1,3,5,7,9,11);
+WHERE f.cid=c.cid AND d.did=c.did AND c.mon IN (1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31,33,35,37,39,41,43,45,47,49,51,53,55,57,59,61,63,65);
 ----
 5000
 
 query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM f_{source} f, d_{source} d, c_{source} c
-WHERE f.cid=c.cid AND d.did=c.did AND c.mon IN (1,3,5,7,9,11);
+WHERE f.cid=c.cid AND d.did=c.did AND c.mon IN (1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31,33,35,37,39,41,43,45,47,49,51,53,55,57,59,61,63,65);
 ----
 physical_plan	<!REGEX>:.*CROSS_PRODUCT.*
 
 query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM f_{source} f, d_{source} d, c_{source} c
-WHERE f.cid=c.cid AND d.did=c.did AND c.mon IN (1,3,5,7,9,11);
+WHERE f.cid=c.cid AND d.did=c.did AND c.mon IN (1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31,33,35,37,39,41,43,45,47,49,51,53,55,57,59,61,63,65);
 ----
 physical_plan	<REGEX>:.*"Join Type": "(RIGHT_)?SEMI".*
 

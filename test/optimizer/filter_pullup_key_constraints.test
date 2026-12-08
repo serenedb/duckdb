@@ -162,9 +162,9 @@ SELECT q.* FROM (SELECT k FROM (SELECT k FROM (VALUES (1), (2)) t(k) WHERE k = 1
 
 # Equality keys must not make representation-sensitive predicates interchangeable.
 query T
-SELECT q.* FROM (SELECT CAST(k AS VARCHAR) FROM (SELECT k FROM (VALUES (-0.0::DOUBLE), (0.0::DOUBLE)) t(k) WHERE CAST(k AS VARCHAR) = '-0.0' GROUP BY k)) q CROSS JOIN (SELECT k FROM key_source WHERE k = 7 AND v = 0) witness;
+SELECT q.* FROM (SELECT CAST(k AS VARCHAR) FROM (SELECT k FROM (VALUES (-0.0::DOUBLE), (0.0::DOUBLE)) t(k) WHERE CAST(k AS VARCHAR) = '-0' GROUP BY k)) q CROSS JOIN (SELECT k FROM key_source WHERE k = 7 AND v = 0) witness;
 ----
--0.0
+-0
 
 query T
 SELECT q.* FROM (SELECT s COLLATE nocase FROM (VALUES ('a'), ('A')) t(s) WHERE s = 'A' COLLATE "binary" GROUP BY s COLLATE nocase) q CROSS JOIN (SELECT k FROM key_source WHERE k = 7 AND v = 0) witness;
@@ -209,7 +209,7 @@ CREATE TABLE floating_targets AS SELECT k FROM floating_keys;
 query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM (SELECT floor(k) AS k FROM floating_keys WHERE floor(k) > 7.0::DOUBLE) p JOIN floating_targets t USING (k);
 ----
-physical_plan	<REGEX>:.*"Table": "[^"]*floating_targets"[^}]*"Column Filter": [^}]*k (> 7\.0|>= 8\.0).*
+physical_plan	<REGEX>:.*"Table": "[^"]*floating_targets"[^}]*"Column Filter": [^}]*k (> 7|>= 8)\).*
 
 statement ok
 CREATE TABLE null_target AS SELECT * FROM nullable_keys;
@@ -230,7 +230,7 @@ SELECT count(*) FROM null_target t SEMI JOIN (SELECT k FROM nullable_keys WHERE 
 3
 
 query I
-SELECT count(*) FROM (VALUES (0.0::DOUBLE)) t(k) SEMI JOIN (SELECT k FROM (VALUES (-0.0::DOUBLE)) s(k) WHERE CAST(k AS VARCHAR) = '-0.0' GROUP BY k) p ON p.k = t.k;
+SELECT count(*) FROM (VALUES (0.0::DOUBLE)) t(k) SEMI JOIN (SELECT k FROM (VALUES (-0.0::DOUBLE)) s(k) WHERE CAST(k AS VARCHAR) = '-0' GROUP BY k) p ON p.k = t.k;
 ----
 1
 

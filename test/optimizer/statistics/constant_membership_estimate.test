@@ -37,4 +37,16 @@ query II
 EXPLAIN SELECT * FROM membership_skew
 WHERE value IN ('common', '9001', '9003', '9005', '9007', '9009', '9011', '9013', 'common', NULL);
 ----
+physical_plan	<REGEX>:(?s).*FILTER.*value IN.*~2,000 rows.*SEQ_SCAN.*
+
+query I
+SELECT count(*) FROM membership_skew
+WHERE value IN ('common', '9001', '9003', '9005', '9007', '9009', '9011', '9013', '9015', '9017', '9019', '9021', '9023', '9025', '9027', '9029', '9031', '9033', '9035', '9037', '9039', '9041', '9043', '9045', '9047', '9049', '9051', '9053', '9055', '9057', '9059', '9061', '9063', 'common', NULL);
+----
+9032
+
+query II
+EXPLAIN SELECT * FROM membership_skew
+WHERE value IN ('common', '9001', '9003', '9005', '9007', '9009', '9011', '9013', '9015', '9017', '9019', '9021', '9023', '9025', '9027', '9029', '9031', '9033', '9035', '9037', '9039', '9041', '9043', '9045', '9047', '9049', '9051', '9053', '9055', '9057', '9059', '9061', '9063', 'common', NULL);
+----
 physical_plan	<REGEX>:(?s).*HASH_JOIN.*Join Type: SEMI.*~2,000 rows.*

@@ -8,7 +8,7 @@ CREATE TABLE t AS SELECT range AS i, (range % 3)::VARCHAR || CASE WHEN range % 2
 query II
 EXPLAIN SELECT * FROM (SELECT s, row_number() OVER (PARTITION BY lower(s) ORDER BY i) AS rn FROM t) WHERE lower(s) = '1a';
 ----
-physical_plan	<REGEX>:.*WINDOW.*Column Filter: lower\(s\) = '1a'.*
+physical_plan	<REGEX>:.*WINDOW.*Column Filter: s ~~\* '1a'.*
 
 query II
 EXPLAIN SELECT * FROM (SELECT s, row_number() OVER (PARTITION BY lower(s) ORDER BY i) AS rn FROM t) WHERE s = '1a';

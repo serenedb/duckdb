@@ -135,22 +135,22 @@ CREATE TABLE dbl_b AS SELECT range::DOUBLE AS d FROM range(50);
 query II
 EXPLAIN SELECT * FROM (SELECT d FROM dbl_a EXCEPT ALL SELECT d FROM dbl_b) WHERE d = 7
 ----
-physical_plan	<REGEX>:.*JOIN.*Column Filter: d = 7.0.*Column Filter: d = 7.0.*
+physical_plan	<REGEX>:.*JOIN.*Column Filter: d = 7 .*Column Filter: d = 7 .*
 
 query II
 EXPLAIN SELECT d FROM dbl_a WHERE d = 7 INTERSECT ALL SELECT d FROM dbl_b
 ----
-physical_plan	<REGEX>:.*JOIN.*Column Filter: d = 7.0.*Column Filter: d = 7.0.*
+physical_plan	<REGEX>:.*JOIN.*Column Filter: d = 7 .*Column Filter: d = 7 .*
 
 query II
 EXPLAIN SELECT d FROM dbl_a INTERSECT ALL SELECT d FROM dbl_b WHERE d = 7
 ----
-physical_plan	<REGEX>:.*JOIN.*Column Filter: d = 7.0.*Column Filter: d = 7.0.*
+physical_plan	<REGEX>:.*JOIN.*Column Filter: d = 7 .*Column Filter: d = 7 .*
 
 query II
 EXPLAIN SELECT d FROM dbl_a EXCEPT ALL SELECT d FROM dbl_b WHERE d = 7
 ----
-physical_plan	<!REGEX>:.*Column Filter: d = 7.0.*Column Filter: d = 7.0.*
+physical_plan	<!REGEX>:.*Column Filter: d = 7 .*Column Filter: d = 7 .*
 
 # ---- Few distinct rows with many copies keep the join ---------------------------------------------------------------
 

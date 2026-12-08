@@ -76,17 +76,17 @@ statement ok
 INSERT INTO z VALUES (0.0);
 
 query I
-SELECT count(*) FROM d SEMI JOIN z ON d.x = z.x WHERE d.x::VARCHAR = '-0.0';
+SELECT count(*) FROM d SEMI JOIN z ON d.x = z.x WHERE d.x::VARCHAR = '-0';
 ----
 1
 
 query I
-SELECT count(*) FROM d ANTI JOIN z ON d.x = z.x WHERE d.x::VARCHAR = '-0.0';
+SELECT count(*) FROM d ANTI JOIN z ON d.x = z.x WHERE d.x::VARCHAR = '-0';
 ----
 0
 
 query I
-SELECT count(*) FROM d SEMI JOIN (SELECT * FROM z WHERE x::VARCHAR = '0.0') z ON d.x = z.x;
+SELECT count(*) FROM d SEMI JOIN (SELECT * FROM z WHERE x::VARCHAR = '0') z ON d.x = z.x;
 ----
 1
 
@@ -154,15 +154,15 @@ statement ok
 CREATE TABLE dl (x DOUBLE, s VARCHAR);
 
 statement ok
-INSERT INTO dl VALUES (-0.0::DOUBLE, '0.0');
+INSERT INTO dl VALUES (-0.0::DOUBLE, '0');
 
 query I
-SELECT count(*) FROM dl SEMI JOIN z ON dl.x = z.x AND dl.s = z.x::VARCHAR WHERE dl.x::VARCHAR = '-0.0';
+SELECT count(*) FROM dl SEMI JOIN z ON dl.x = z.x AND dl.s = z.x::VARCHAR WHERE dl.x::VARCHAR = '-0';
 ----
 1
 
 query I
-SELECT count(*) FROM dl ANTI JOIN z ON dl.x = z.x AND dl.s = z.x::VARCHAR WHERE dl.x::VARCHAR = '-0.0';
+SELECT count(*) FROM dl ANTI JOIN z ON dl.x = z.x AND dl.s = z.x::VARCHAR WHERE dl.x::VARCHAR = '-0';
 ----
 0
 
@@ -183,7 +183,7 @@ statement ok
 SET disabled_optimizers = 'filter_pushdown';
 
 query I
-SELECT a.rn FROM (SELECT x, row_number() OVER (PARTITION BY x ORDER BY x::VARCHAR) AS rn FROM w WHERE x::VARCHAR = '0.0') a SEMI JOIN (VALUES (0.0::DOUBLE)) b(x) ON a.x IS NOT DISTINCT FROM b.x;
+SELECT a.rn FROM (SELECT x, row_number() OVER (PARTITION BY x ORDER BY x::VARCHAR) AS rn FROM w WHERE x::VARCHAR = '0') a SEMI JOIN (VALUES (0.0::DOUBLE)) b(x) ON a.x IS NOT DISTINCT FROM b.x;
 ----
 1
 

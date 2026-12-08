@@ -63,7 +63,7 @@ statement ok
 SET filter_reorder = '{level}'
 
 query II
-EXPLAIN SELECT a FROM t WHERE s || b::VARCHAR <> reverse(s) AND s LIKE b::VARCHAR AND a <> b
+EXPLAIN SELECT a FROM t WHERE s || b::VARCHAR <> reverse(s) AND (b::VARCHAR || s) LIKE '_1%' AND a <> b
 ----
 logical_opt	<REGEX>:.*a != b.*~~.*reverse.*
 
@@ -97,7 +97,7 @@ EXPLAIN SELECT a FROM t WHERE (a::TINYINT <> d OR (s || b::VARCHAR <> reverse(s)
 logical_opt	<REGEX>:.*TINYINT.*c != d.*
 
 query II
-EXPLAIN SELECT a FROM t WHERE a::TINYINT + b <> length(s) AND s LIKE b::VARCHAR
+EXPLAIN SELECT a FROM t WHERE a::TINYINT + b <> length(s) AND (b::VARCHAR || s) LIKE '_1%'
 ----
 logical_opt	<REGEX>:.*length.*~~.*
 
@@ -114,7 +114,7 @@ EXPLAIN SELECT a FROM t WHERE (a::TINYINT <> d OR (s || b::VARCHAR <> reverse(s)
 logical_opt	<REGEX>:.*c != d.*TINYINT.*
 
 query II
-EXPLAIN SELECT a FROM t WHERE a::TINYINT + b <> length(s) AND s LIKE b::VARCHAR
+EXPLAIN SELECT a FROM t WHERE a::TINYINT + b <> length(s) AND (b::VARCHAR || s) LIKE '_1%'
 ----
 logical_opt	<REGEX>:.*~~.*length.*
 
@@ -139,7 +139,7 @@ statement ok
 SET filter_reorder = 'never'
 
 query II
-EXPLAIN SELECT a FROM t WHERE s || b::VARCHAR <> reverse(s) AND s LIKE b::VARCHAR AND a <> b
+EXPLAIN SELECT a FROM t WHERE s || b::VARCHAR <> reverse(s) AND (b::VARCHAR || s) LIKE '_1%' AND a <> b
 ----
 logical_opt	<REGEX>:.*reverse.*~~.*a != b.*
 
@@ -159,7 +159,7 @@ EXPLAIN SELECT a FROM t WHERE s || b::VARCHAR <> reverse(s) AND a <> b AND a::TI
 logical_opt	<REGEX>:.*reverse.*a != b.*TINYINT.*
 
 query II
-EXPLAIN SELECT a FROM t WHERE s LIKE b::VARCHAR AND a + b <> length(s) AND a::TINYINT <> d AND s || b::VARCHAR <> reverse(s) AND a <> b
+EXPLAIN SELECT a FROM t WHERE (b::VARCHAR || s) LIKE '_1%' AND a + b <> length(s) AND a::TINYINT <> d AND s || b::VARCHAR <> reverse(s) AND a <> b
 ----
 logical_opt	<REGEX>:.*~~.*length.*TINYINT.*reverse.*a != b.*
 
@@ -187,7 +187,7 @@ EXPLAIN SELECT a FROM t WHERE s || b::VARCHAR <> reverse(s) AND a <> b AND a::TI
 logical_opt	<REGEX>:.*a != b.*reverse.*TINYINT.*
 
 query II
-EXPLAIN SELECT a FROM t WHERE s LIKE b::VARCHAR AND a + b <> length(s) AND a::TINYINT <> d AND s || b::VARCHAR <> reverse(s) AND a <> b
+EXPLAIN SELECT a FROM t WHERE (b::VARCHAR || s) LIKE '_1%' AND a + b <> length(s) AND a::TINYINT <> d AND s || b::VARCHAR <> reverse(s) AND a <> b
 ----
 logical_opt	<REGEX>:.*~~.*length.*TINYINT.*a != b.*reverse.*
 
@@ -210,12 +210,12 @@ EXPLAIN SELECT a FROM t WHERE s || b::VARCHAR <> reverse(s) AND a <> b AND a::TI
 logical_opt	<REGEX>:.*a != b.*reverse.*TINYINT.*
 
 query II
-EXPLAIN SELECT a FROM t WHERE s LIKE b::VARCHAR AND a + b <> length(s) AND a::TINYINT <> d AND s || b::VARCHAR <> reverse(s) AND a <> b
+EXPLAIN SELECT a FROM t WHERE (b::VARCHAR || s) LIKE '_1%' AND a + b <> length(s) AND a::TINYINT <> d AND s || b::VARCHAR <> reverse(s) AND a <> b
 ----
 logical_opt	<REGEX>:.*a != b.*~~.*length.*TINYINT.*reverse.*
 
 query II
-EXPLAIN SELECT a FROM t WHERE a <> b AND s || b::VARCHAR <> reverse(s) AND a::TINYINT <> d AND s LIKE b::VARCHAR
+EXPLAIN SELECT a FROM t WHERE a <> b AND s || b::VARCHAR <> reverse(s) AND a::TINYINT <> d AND (b::VARCHAR || s) LIKE '_1%'
 ----
 logical_opt	<REGEX>:.*a != b.*~~.*reverse.*TINYINT.*
 
@@ -241,7 +241,7 @@ EXPLAIN SELECT a FROM t WHERE s || b::VARCHAR <> reverse(s) AND a <> b AND a::TI
 logical_opt	<REGEX>:.*a != b.*TINYINT.*reverse.*
 
 query II
-EXPLAIN SELECT a FROM t WHERE s LIKE b::VARCHAR AND a + b <> length(s) AND a::TINYINT <> d AND s || b::VARCHAR <> reverse(s) AND a <> b
+EXPLAIN SELECT a FROM t WHERE (b::VARCHAR || s) LIKE '_1%' AND a + b <> length(s) AND a::TINYINT <> d AND s || b::VARCHAR <> reverse(s) AND a <> b
 ----
 logical_opt	<REGEX>:.*a != b.*TINYINT.*~~.*length.*reverse.*
 
