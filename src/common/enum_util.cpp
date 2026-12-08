@@ -13,12 +13,15 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/dependency/dependency_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_column_type.hpp"
+#include "duckdb/catalog/permissions.hpp"
+#include "duckdb/catalog/privileges.hpp"
+#include "duckdb/catalog/role_graph.hpp"
+#include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/box_renderer.hpp"
 #include "duckdb/common/column_index.hpp"
 #include "duckdb/common/encryption_state.hpp"
 #include "duckdb/common/enums/access_mode.hpp"
 #include "duckdb/common/enums/aggregate_handling.hpp"
-#include "duckdb/common/enums/allow_parser_override.hpp"
 #include "duckdb/common/enums/arrow_format_version.hpp"
 #include "duckdb/common/enums/cache_validation_mode.hpp"
 #include "duckdb/common/enums/catalog_lookup_behavior.hpp"
@@ -44,11 +47,14 @@
 #include "duckdb/common/enums/file_sync_mode.hpp"
 #include "duckdb/common/enums/file_write_mode.hpp"
 #include "duckdb/common/enums/filter_propagate_result.hpp"
+#include "duckdb/common/enums/filter_reorder.hpp"
 #include "duckdb/common/enums/function_errors.hpp"
 #include "duckdb/common/enums/http_status_code.hpp"
 #include "duckdb/common/enums/identifier_case_mode.hpp"
 #include "duckdb/common/enums/implicit_lateral_subqueries.hpp"
 #include "duckdb/common/enums/index_constraint_type.hpp"
+#include "duckdb/common/enums/integer_overflow_mode.hpp"
+#include "duckdb/common/enums/job_schedule_kind.hpp"
 #include "duckdb/common/enums/join_type.hpp"
 #include "duckdb/common/enums/joinref_type.hpp"
 #include "duckdb/common/enums/lambda_syntax.hpp"
@@ -74,11 +80,14 @@
 #include "duckdb/common/enums/regex_match_operator_semantics.hpp"
 #include "duckdb/common/enums/result_lifetime.hpp"
 #include "duckdb/common/enums/result_ordering.hpp"
+#include "duckdb/common/enums/role_capability.hpp"
 #include "duckdb/common/enums/row_group_append_mode.hpp"
+#include "duckdb/common/enums/row_id_handling.hpp"
 #include "duckdb/common/enums/set_operation_type.hpp"
 #include "duckdb/common/enums/set_scope.hpp"
 #include "duckdb/common/enums/set_type.hpp"
 #include "duckdb/common/enums/show_behavior.hpp"
+#include "duckdb/common/enums/sql_compatibility.hpp"
 #include "duckdb/common/enums/statement_type.hpp"
 #include "duckdb/common/enums/storage_block_prefetch.hpp"
 #include "duckdb/common/enums/subquery_lateral_type.hpp"
@@ -99,15 +108,17 @@
 #include "duckdb/common/file_buffer.hpp"
 #include "duckdb/common/file_open_flags.hpp"
 #include "duckdb/common/filename_pattern.hpp"
-#include "duckdb/common/gzip/deflate.hpp"
+#include "duckdb/common/json_document.hpp"
+#include "duckdb/common/json_raw_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/multi_file_options.hpp"
 #include "duckdb/common/multi_file/multi_file_states.hpp"
-#include "duckdb/common/operator/decimal_cast_operators.hpp"
 #include "duckdb/common/printer.hpp"
 #include "duckdb/common/sorting/sort_key.hpp"
 #include "duckdb/common/sorting/topn_heap.hpp"
+#include "duckdb/common/string_format.hpp"
+#include "duckdb/common/text_form.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/types/column/column_data_collection_segment.hpp"
 #include "duckdb/common/types/column/column_data_scan_states.hpp"
@@ -143,6 +154,18 @@
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/execution/physical_table_scan_enum.hpp"
 #include "duckdb/execution/reservoir_sample.hpp"
+#include "duckdb/formats/arrow_ipc.hpp"
+#include "duckdb/formats/copy_fields.hpp"
+#include "duckdb/formats/copy_options.hpp"
+#include "duckdb/formats/csv_scan.hpp"
+#include "duckdb/formats/json_ranges.hpp"
+#include "duckdb/formats/nested_text.hpp"
+#include "duckdb/formats/protobuf.hpp"
+#include "duckdb/formats/row_lexer.hpp"
+#include "duckdb/formats/row_ranges.hpp"
+#include "duckdb/formats/utf8_validation.hpp"
+#include "duckdb/formats/value_codecs.hpp"
+#include "duckdb/formats/value_text.hpp"
 #include "duckdb/function/aggregate_function.hpp"
 #include "duckdb/function/aggregate_state.hpp"
 #include "duckdb/function/aggregate_state_serialization.hpp"
@@ -184,6 +207,7 @@
 #include "duckdb/optimizer/compressed_materialization.hpp"
 #include "duckdb/optimizer/join_order/join_order_operator.hpp"
 #include "duckdb/optimizer/join_simplification.hpp"
+#include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
@@ -203,13 +227,14 @@
 #include "duckdb/parser/expression/parameter_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
-#include "duckdb/parser/grammar_change.hpp"
 #include "duckdb/parser/literal.hpp"
 #include "duckdb/parser/parsed_data/alter_database_info.hpp"
 #include "duckdb/parser/parsed_data/alter_info.hpp"
 #include "duckdb/parser/parsed_data/alter_macro_info.hpp"
 #include "duckdb/parser/parsed_data/alter_scalar_function_info.hpp"
 #include "duckdb/parser/parsed_data/alter_schema_info.hpp"
+#include "duckdb/parser/parsed_data/alter_sequence_info.hpp"
+#include "duckdb/parser/parsed_data/alter_subscription_info.hpp"
 #include "duckdb/parser/parsed_data/alter_table_function_info.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_sequence_info.hpp"
@@ -219,18 +244,18 @@
 #include "duckdb/parser/parsed_data/pragma_info.hpp"
 #include "duckdb/parser/parsed_data/sample_options.hpp"
 #include "duckdb/parser/parsed_data/transaction_info.hpp"
-#include "duckdb/parser/parser_extension.hpp"
 #include "duckdb/parser/peg/ast/expression_chain.hpp"
 #include "duckdb/parser/peg/matcher.hpp"
 #include "duckdb/parser/peg/matcher/operator_matcher.hpp"
-#include "duckdb/parser/peg/parsed_grammar.hpp"
 #include "duckdb/parser/peg/sql_formatter.hpp"
+#include "duckdb/parser/peg/token_type.hpp"
 #include "duckdb/parser/peg/tokenizer/tokenizer.hpp"
 #include "duckdb/parser/peg/transformer/parse_result.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/parser/query_node.hpp"
 #include "duckdb/parser/result_modifier.hpp"
+#include "duckdb/parser/role_spec.hpp"
 #include "duckdb/parser/simplified_token.hpp"
 #include "duckdb/parser/statement/copy_statement.hpp"
 #include "duckdb/parser/statement/explain_statement.hpp"
@@ -240,22 +265,21 @@
 #include "duckdb/parser/tableref/showref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
+#include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
 #include "duckdb/planner/logical_plan_verification_result.hpp"
+#include "duckdb/planner/operator/logical_top_key_filter.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/table_filter.hpp"
-#include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer/buffer_pool_reservation.hpp"
 #include "duckdb/storage/caching_mode.hpp"
 #include "duckdb/storage/compression/bitpacking.hpp"
-#include "duckdb/storage/external_file_cache/external_file_cache_block_state.hpp"
 #include "duckdb/storage/index.hpp"
 #include "duckdb/storage/magic_bytes.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/variant_stats.hpp"
 #include "duckdb/storage/storage_index.hpp"
-#include "duckdb/storage/storage_info.hpp"
 #include "duckdb/storage/storage_options.hpp"
 #include "duckdb/storage/table/chunk_info.hpp"
 #include "duckdb/storage/table/column_data.hpp"
@@ -283,7 +307,7 @@ const char* EnumUtil::ToChars<ARTConflictType>(ARTConflictType value) {
 }
 
 template<>
-ARTConflictType EnumUtil::FromString<ARTConflictType>(const char *value) {
+ARTConflictType EnumUtil::FromString<ARTConflictType>(std::string_view value) {
 	return static_cast<ARTConflictType>(StringUtil::StringToEnum(GetARTConflictTypeValues(), 2, "ARTConflictType", value));
 }
 
@@ -301,7 +325,7 @@ const char* EnumUtil::ToChars<ARTScanNodeResult>(ARTScanNodeResult value) {
 }
 
 template<>
-ARTScanNodeResult EnumUtil::FromString<ARTScanNodeResult>(const char *value) {
+ARTScanNodeResult EnumUtil::FromString<ARTScanNodeResult>(std::string_view value) {
 	return static_cast<ARTScanNodeResult>(StringUtil::StringToEnum(GetARTScanNodeResultValues(), 2, "ARTScanNodeResult", value));
 }
 
@@ -319,7 +343,7 @@ const char* EnumUtil::ToChars<ARTScanProgress>(ARTScanProgress value) {
 }
 
 template<>
-ARTScanProgress EnumUtil::FromString<ARTScanProgress>(const char *value) {
+ARTScanProgress EnumUtil::FromString<ARTScanProgress>(std::string_view value) {
 	return static_cast<ARTScanProgress>(StringUtil::StringToEnum(GetARTScanProgressValues(), 2, "ARTScanProgress", value));
 }
 
@@ -337,7 +361,7 @@ const char* EnumUtil::ToChars<ARTSearchResult>(ARTSearchResult value) {
 }
 
 template<>
-ARTSearchResult EnumUtil::FromString<ARTSearchResult>(const char *value) {
+ARTSearchResult EnumUtil::FromString<ARTSearchResult>(std::string_view value) {
 	return static_cast<ARTSearchResult>(StringUtil::StringToEnum(GetARTSearchResultValues(), 2, "ARTSearchResult", value));
 }
 
@@ -355,7 +379,7 @@ const char* EnumUtil::ToChars<ARTSerializationFormat>(ARTSerializationFormat val
 }
 
 template<>
-ARTSerializationFormat EnumUtil::FromString<ARTSerializationFormat>(const char *value) {
+ARTSerializationFormat EnumUtil::FromString<ARTSerializationFormat>(std::string_view value) {
 	return static_cast<ARTSerializationFormat>(StringUtil::StringToEnum(GetARTSerializationFormatValues(), 2, "ARTSerializationFormat", value));
 }
 
@@ -375,8 +399,49 @@ const char* EnumUtil::ToChars<AccessMode>(AccessMode value) {
 }
 
 template<>
-AccessMode EnumUtil::FromString<AccessMode>(const char *value) {
+AccessMode EnumUtil::FromString<AccessMode>(std::string_view value) {
 	return static_cast<AccessMode>(StringUtil::StringToEnum(GetAccessModeValues(), 4, "AccessMode", value));
+}
+
+const StringUtil::EnumStringLiteral *GetAclModeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(AclMode::NoRights), "NoRights" },
+		{ static_cast<uint32_t>(AclMode::Insert), "Insert" },
+		{ static_cast<uint32_t>(AclMode::Select), "Select" },
+		{ static_cast<uint32_t>(AclMode::Update), "Update" },
+		{ static_cast<uint32_t>(AclMode::Delete), "Delete" },
+		{ static_cast<uint32_t>(AclMode::Truncate), "Truncate" },
+		{ static_cast<uint32_t>(AclMode::References), "References" },
+		{ static_cast<uint32_t>(AclMode::Trigger), "Trigger" },
+		{ static_cast<uint32_t>(AclMode::Execute), "Execute" },
+		{ static_cast<uint32_t>(AclMode::Usage), "Usage" },
+		{ static_cast<uint32_t>(AclMode::Create), "Create" },
+		{ static_cast<uint32_t>(AclMode::CreateTemp), "CreateTemp" },
+		{ static_cast<uint32_t>(AclMode::Connect), "Connect" },
+		{ static_cast<uint32_t>(AclMode::Set), "Set" },
+		{ static_cast<uint32_t>(AclMode::AlterSystem), "AlterSystem" },
+		{ static_cast<uint32_t>(AclMode::Maintain), "Maintain" },
+		{ static_cast<uint32_t>(AclMode::See), "See" },
+		{ static_cast<uint32_t>(AclMode::Own), "Own" },
+		{ static_cast<uint32_t>(AclMode::Drop), "Drop" },
+		{ static_cast<uint32_t>(AclMode::Rename), "Rename" },
+		{ static_cast<uint32_t>(AclMode::SetRole), "SetRole" },
+		{ static_cast<uint32_t>(AclMode::Any), "Any" },
+		{ static_cast<uint32_t>(AclMode::GrantOption), "GrantOption" },
+		{ static_cast<uint32_t>(AclMode::Admin), "Admin" },
+		{ static_cast<uint32_t>(AclMode::Member), "Member" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<AclMode>(AclMode value) {
+	return StringUtil::EnumToString(GetAclModeValues(), 25, "AclMode", static_cast<uint32_t>(value));
+}
+
+template<>
+AclMode EnumUtil::FromString<AclMode>(std::string_view value) {
+	return static_cast<AclMode>(StringUtil::StringToEnum(GetAclModeValues(), 25, "AclMode", value));
 }
 
 const StringUtil::EnumStringLiteral *GetAdaptiveFilterSourceValues() {
@@ -393,7 +458,7 @@ const char* EnumUtil::ToChars<AdaptiveFilterSource>(AdaptiveFilterSource value) 
 }
 
 template<>
-AdaptiveFilterSource EnumUtil::FromString<AdaptiveFilterSource>(const char *value) {
+AdaptiveFilterSource EnumUtil::FromString<AdaptiveFilterSource>(std::string_view value) {
 	return static_cast<AdaptiveFilterSource>(StringUtil::StringToEnum(GetAdaptiveFilterSourceValues(), 2, "AdaptiveFilterSource", value));
 }
 
@@ -411,7 +476,7 @@ const char* EnumUtil::ToChars<AggregateCombineSourceRetention>(AggregateCombineS
 }
 
 template<>
-AggregateCombineSourceRetention EnumUtil::FromString<AggregateCombineSourceRetention>(const char *value) {
+AggregateCombineSourceRetention EnumUtil::FromString<AggregateCombineSourceRetention>(std::string_view value) {
 	return static_cast<AggregateCombineSourceRetention>(StringUtil::StringToEnum(GetAggregateCombineSourceRetentionValues(), 2, "AggregateCombineSourceRetention", value));
 }
 
@@ -429,7 +494,7 @@ const char* EnumUtil::ToChars<AggregateCombineType>(AggregateCombineType value) 
 }
 
 template<>
-AggregateCombineType EnumUtil::FromString<AggregateCombineType>(const char *value) {
+AggregateCombineType EnumUtil::FromString<AggregateCombineType>(std::string_view value) {
 	return static_cast<AggregateCombineType>(StringUtil::StringToEnum(GetAggregateCombineTypeValues(), 2, "AggregateCombineType", value));
 }
 
@@ -447,7 +512,7 @@ const char* EnumUtil::ToChars<AggregateDistinctDependent>(AggregateDistinctDepen
 }
 
 template<>
-AggregateDistinctDependent EnumUtil::FromString<AggregateDistinctDependent>(const char *value) {
+AggregateDistinctDependent EnumUtil::FromString<AggregateDistinctDependent>(std::string_view value) {
 	return static_cast<AggregateDistinctDependent>(StringUtil::StringToEnum(GetAggregateDistinctDependentValues(), 2, "AggregateDistinctDependent", value));
 }
 
@@ -466,7 +531,7 @@ const char* EnumUtil::ToChars<AggregateHandling>(AggregateHandling value) {
 }
 
 template<>
-AggregateHandling EnumUtil::FromString<AggregateHandling>(const char *value) {
+AggregateHandling EnumUtil::FromString<AggregateHandling>(std::string_view value) {
 	return static_cast<AggregateHandling>(StringUtil::StringToEnum(GetAggregateHandlingValues(), 3, "AggregateHandling", value));
 }
 
@@ -484,7 +549,7 @@ const char* EnumUtil::ToChars<AggregateOrderDependent>(AggregateOrderDependent v
 }
 
 template<>
-AggregateOrderDependent EnumUtil::FromString<AggregateOrderDependent>(const char *value) {
+AggregateOrderDependent EnumUtil::FromString<AggregateOrderDependent>(std::string_view value) {
 	return static_cast<AggregateOrderDependent>(StringUtil::StringToEnum(GetAggregateOrderDependentValues(), 2, "AggregateOrderDependent", value));
 }
 
@@ -503,7 +568,7 @@ const char* EnumUtil::ToChars<AggregateRewritePolicy>(AggregateRewritePolicy val
 }
 
 template<>
-AggregateRewritePolicy EnumUtil::FromString<AggregateRewritePolicy>(const char *value) {
+AggregateRewritePolicy EnumUtil::FromString<AggregateRewritePolicy>(std::string_view value) {
 	return static_cast<AggregateRewritePolicy>(StringUtil::StringToEnum(GetAggregateRewritePolicyValues(), 3, "AggregateRewritePolicy", value));
 }
 
@@ -521,7 +586,7 @@ const char* EnumUtil::ToChars<AggregateRewriteSourceType>(AggregateRewriteSource
 }
 
 template<>
-AggregateRewriteSourceType EnumUtil::FromString<AggregateRewriteSourceType>(const char *value) {
+AggregateRewriteSourceType EnumUtil::FromString<AggregateRewriteSourceType>(std::string_view value) {
 	return static_cast<AggregateRewriteSourceType>(StringUtil::StringToEnum(GetAggregateRewriteSourceTypeValues(), 2, "AggregateRewriteSourceType", value));
 }
 
@@ -539,7 +604,7 @@ const char* EnumUtil::ToChars<AggregateStateExportMode>(AggregateStateExportMode
 }
 
 template<>
-AggregateStateExportMode EnumUtil::FromString<AggregateStateExportMode>(const char *value) {
+AggregateStateExportMode EnumUtil::FromString<AggregateStateExportMode>(std::string_view value) {
 	return static_cast<AggregateStateExportMode>(StringUtil::StringToEnum(GetAggregateStateExportModeValues(), 2, "AggregateStateExportMode", value));
 }
 
@@ -557,27 +622,8 @@ const char* EnumUtil::ToChars<AggregateType>(AggregateType value) {
 }
 
 template<>
-AggregateType EnumUtil::FromString<AggregateType>(const char *value) {
+AggregateType EnumUtil::FromString<AggregateType>(std::string_view value) {
 	return static_cast<AggregateType>(StringUtil::StringToEnum(GetAggregateTypeValues(), 2, "AggregateType", value));
-}
-
-const StringUtil::EnumStringLiteral *GetAllowParserOverrideValues() {
-	static constexpr StringUtil::EnumStringLiteral values[] {
-		{ static_cast<uint32_t>(AllowParserOverride::DEFAULT_OVERRIDE), "DEFAULT" },
-		{ static_cast<uint32_t>(AllowParserOverride::FALLBACK_OVERRIDE), "FALLBACK" },
-		{ static_cast<uint32_t>(AllowParserOverride::STRICT_OVERRIDE), "STRICT" }
-	};
-	return values;
-}
-
-template<>
-const char* EnumUtil::ToChars<AllowParserOverride>(AllowParserOverride value) {
-	return StringUtil::EnumToString(GetAllowParserOverrideValues(), 3, "AllowParserOverride", static_cast<uint32_t>(value));
-}
-
-template<>
-AllowParserOverride EnumUtil::FromString<AllowParserOverride>(const char *value) {
-	return static_cast<AllowParserOverride>(StringUtil::StringToEnum(GetAllowParserOverrideValues(), 3, "AllowParserOverride", value));
 }
 
 const StringUtil::EnumStringLiteral *GetAlterDatabaseTypeValues() {
@@ -593,7 +639,7 @@ const char* EnumUtil::ToChars<AlterDatabaseType>(AlterDatabaseType value) {
 }
 
 template<>
-AlterDatabaseType EnumUtil::FromString<AlterDatabaseType>(const char *value) {
+AlterDatabaseType EnumUtil::FromString<AlterDatabaseType>(std::string_view value) {
 	return static_cast<AlterDatabaseType>(StringUtil::StringToEnum(GetAlterDatabaseTypeValues(), 1, "AlterDatabaseType", value));
 }
 
@@ -611,8 +657,48 @@ const char* EnumUtil::ToChars<AlterForeignKeyType>(AlterForeignKeyType value) {
 }
 
 template<>
-AlterForeignKeyType EnumUtil::FromString<AlterForeignKeyType>(const char *value) {
+AlterForeignKeyType EnumUtil::FromString<AlterForeignKeyType>(std::string_view value) {
 	return static_cast<AlterForeignKeyType>(StringUtil::StringToEnum(GetAlterForeignKeyTypeValues(), 2, "AlterForeignKeyType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetAlterIndexTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(AlterIndexType::INVALID), "INVALID" },
+		{ static_cast<uint32_t>(AlterIndexType::SET_INDEX_OPTIONS), "SET_INDEX_OPTIONS" },
+		{ static_cast<uint32_t>(AlterIndexType::RESET_INDEX_OPTIONS), "RESET_INDEX_OPTIONS" },
+		{ static_cast<uint32_t>(AlterIndexType::RENAME_INDEX), "RENAME_INDEX" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<AlterIndexType>(AlterIndexType value) {
+	return StringUtil::EnumToString(GetAlterIndexTypeValues(), 4, "AlterIndexType", static_cast<uint32_t>(value));
+}
+
+template<>
+AlterIndexType EnumUtil::FromString<AlterIndexType>(std::string_view value) {
+	return static_cast<AlterIndexType>(StringUtil::StringToEnum(GetAlterIndexTypeValues(), 4, "AlterIndexType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetAlterJobTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(AlterJobType::SUSPEND), "SUSPEND" },
+		{ static_cast<uint32_t>(AlterJobType::RESUME), "RESUME" },
+		{ static_cast<uint32_t>(AlterJobType::SET_SCHEDULE), "SET_SCHEDULE" },
+		{ static_cast<uint32_t>(AlterJobType::RENAME), "RENAME" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<AlterJobType>(AlterJobType value) {
+	return StringUtil::EnumToString(GetAlterJobTypeValues(), 4, "AlterJobType", static_cast<uint32_t>(value));
+}
+
+template<>
+AlterJobType EnumUtil::FromString<AlterJobType>(std::string_view value) {
+	return static_cast<AlterJobType>(StringUtil::StringToEnum(GetAlterJobTypeValues(), 4, "AlterJobType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetAlterMacroTypeValues() {
@@ -629,45 +715,93 @@ const char* EnumUtil::ToChars<AlterMacroType>(AlterMacroType value) {
 }
 
 template<>
-AlterMacroType EnumUtil::FromString<AlterMacroType>(const char *value) {
+AlterMacroType EnumUtil::FromString<AlterMacroType>(std::string_view value) {
 	return static_cast<AlterMacroType>(StringUtil::StringToEnum(GetAlterMacroTypeValues(), 2, "AlterMacroType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetAlterScalarFunctionTypeValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(AlterScalarFunctionType::INVALID), "INVALID" },
-		{ static_cast<uint32_t>(AlterScalarFunctionType::ADD_FUNCTION_OVERLOADS), "ADD_FUNCTION_OVERLOADS" }
+		{ static_cast<uint32_t>(AlterScalarFunctionType::ADD_FUNCTION_OVERLOADS), "ADD_FUNCTION_OVERLOADS" },
+		{ static_cast<uint32_t>(AlterScalarFunctionType::RENAME_SCALAR_FUNCTION), "RENAME_SCALAR_FUNCTION" },
+		{ static_cast<uint32_t>(AlterScalarFunctionType::SET_FUNCTION_ATTRIBUTES), "SET_FUNCTION_ATTRIBUTES" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<AlterScalarFunctionType>(AlterScalarFunctionType value) {
-	return StringUtil::EnumToString(GetAlterScalarFunctionTypeValues(), 2, "AlterScalarFunctionType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetAlterScalarFunctionTypeValues(), 4, "AlterScalarFunctionType", static_cast<uint32_t>(value));
 }
 
 template<>
-AlterScalarFunctionType EnumUtil::FromString<AlterScalarFunctionType>(const char *value) {
-	return static_cast<AlterScalarFunctionType>(StringUtil::StringToEnum(GetAlterScalarFunctionTypeValues(), 2, "AlterScalarFunctionType", value));
+AlterScalarFunctionType EnumUtil::FromString<AlterScalarFunctionType>(std::string_view value) {
+	return static_cast<AlterScalarFunctionType>(StringUtil::StringToEnum(GetAlterScalarFunctionTypeValues(), 4, "AlterScalarFunctionType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetAlterSchemaTypeValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(AlterSchemaType::INVALID), "INVALID" },
 		{ static_cast<uint32_t>(AlterSchemaType::SET_SCHEMA_OPTIONS), "SET_SCHEMA_OPTIONS" },
-		{ static_cast<uint32_t>(AlterSchemaType::RESET_SCHEMA_OPTIONS), "RESET_SCHEMA_OPTIONS" }
+		{ static_cast<uint32_t>(AlterSchemaType::RESET_SCHEMA_OPTIONS), "RESET_SCHEMA_OPTIONS" },
+		{ static_cast<uint32_t>(AlterSchemaType::RENAME_SCHEMA), "RENAME_SCHEMA" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<AlterSchemaType>(AlterSchemaType value) {
-	return StringUtil::EnumToString(GetAlterSchemaTypeValues(), 3, "AlterSchemaType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetAlterSchemaTypeValues(), 4, "AlterSchemaType", static_cast<uint32_t>(value));
 }
 
 template<>
-AlterSchemaType EnumUtil::FromString<AlterSchemaType>(const char *value) {
-	return static_cast<AlterSchemaType>(StringUtil::StringToEnum(GetAlterSchemaTypeValues(), 3, "AlterSchemaType", value));
+AlterSchemaType EnumUtil::FromString<AlterSchemaType>(std::string_view value) {
+	return static_cast<AlterSchemaType>(StringUtil::StringToEnum(GetAlterSchemaTypeValues(), 4, "AlterSchemaType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetAlterSequenceTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(AlterSequenceType::INVALID), "INVALID" },
+		{ static_cast<uint32_t>(AlterSequenceType::RENAME_SEQUENCE), "RENAME_SEQUENCE" },
+		{ static_cast<uint32_t>(AlterSequenceType::RESTART_SEQUENCE), "RESTART_SEQUENCE" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<AlterSequenceType>(AlterSequenceType value) {
+	return StringUtil::EnumToString(GetAlterSequenceTypeValues(), 3, "AlterSequenceType", static_cast<uint32_t>(value));
+}
+
+template<>
+AlterSequenceType EnumUtil::FromString<AlterSequenceType>(std::string_view value) {
+	return static_cast<AlterSequenceType>(StringUtil::StringToEnum(GetAlterSequenceTypeValues(), 3, "AlterSequenceType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetAlterSubscriptionTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(AlterSubscriptionType::ENABLE), "ENABLE" },
+		{ static_cast<uint32_t>(AlterSubscriptionType::DISABLE), "DISABLE" },
+		{ static_cast<uint32_t>(AlterSubscriptionType::SET_CONNECTION), "SET_CONNECTION" },
+		{ static_cast<uint32_t>(AlterSubscriptionType::SET_PUBLICATION), "SET_PUBLICATION" },
+		{ static_cast<uint32_t>(AlterSubscriptionType::ADD_PUBLICATION), "ADD_PUBLICATION" },
+		{ static_cast<uint32_t>(AlterSubscriptionType::DROP_PUBLICATION), "DROP_PUBLICATION" },
+		{ static_cast<uint32_t>(AlterSubscriptionType::REFRESH_PUBLICATION), "REFRESH_PUBLICATION" },
+		{ static_cast<uint32_t>(AlterSubscriptionType::SKIP), "SKIP" },
+		{ static_cast<uint32_t>(AlterSubscriptionType::RENAME), "RENAME" },
+		{ static_cast<uint32_t>(AlterSubscriptionType::SET_OPTIONS), "SET_OPTIONS" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<AlterSubscriptionType>(AlterSubscriptionType value) {
+	return StringUtil::EnumToString(GetAlterSubscriptionTypeValues(), 10, "AlterSubscriptionType", static_cast<uint32_t>(value));
+}
+
+template<>
+AlterSubscriptionType EnumUtil::FromString<AlterSubscriptionType>(std::string_view value) {
+	return static_cast<AlterSubscriptionType>(StringUtil::StringToEnum(GetAlterSubscriptionTypeValues(), 10, "AlterSubscriptionType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetAlterTableFunctionTypeValues() {
@@ -684,7 +818,7 @@ const char* EnumUtil::ToChars<AlterTableFunctionType>(AlterTableFunctionType val
 }
 
 template<>
-AlterTableFunctionType EnumUtil::FromString<AlterTableFunctionType>(const char *value) {
+AlterTableFunctionType EnumUtil::FromString<AlterTableFunctionType>(std::string_view value) {
 	return static_cast<AlterTableFunctionType>(StringUtil::StringToEnum(GetAlterTableFunctionTypeValues(), 2, "AlterTableFunctionType", value));
 }
 
@@ -708,19 +842,23 @@ const StringUtil::EnumStringLiteral *GetAlterTableTypeValues() {
 		{ static_cast<uint32_t>(AlterTableType::REMOVE_FIELD), "REMOVE_FIELD" },
 		{ static_cast<uint32_t>(AlterTableType::RENAME_FIELD), "RENAME_FIELD" },
 		{ static_cast<uint32_t>(AlterTableType::SET_TABLE_OPTIONS), "SET_TABLE_OPTIONS" },
-		{ static_cast<uint32_t>(AlterTableType::RESET_TABLE_OPTIONS), "RESET_TABLE_OPTIONS" }
+		{ static_cast<uint32_t>(AlterTableType::RESET_TABLE_OPTIONS), "RESET_TABLE_OPTIONS" },
+		{ static_cast<uint32_t>(AlterTableType::DROP_CONSTRAINT), "DROP_CONSTRAINT" },
+		{ static_cast<uint32_t>(AlterTableType::RENAME_CONSTRAINT), "RENAME_CONSTRAINT" },
+		{ static_cast<uint32_t>(AlterTableType::SET_TRIGGER_FIRING), "SET_TRIGGER_FIRING" },
+		{ static_cast<uint32_t>(AlterTableType::SET_COLUMN_COMPRESSION), "SET_COLUMN_COMPRESSION" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<AlterTableType>(AlterTableType value) {
-	return StringUtil::EnumToString(GetAlterTableTypeValues(), 19, "AlterTableType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetAlterTableTypeValues(), 23, "AlterTableType", static_cast<uint32_t>(value));
 }
 
 template<>
-AlterTableType EnumUtil::FromString<AlterTableType>(const char *value) {
-	return static_cast<AlterTableType>(StringUtil::StringToEnum(GetAlterTableTypeValues(), 19, "AlterTableType", value));
+AlterTableType EnumUtil::FromString<AlterTableType>(std::string_view value) {
+	return static_cast<AlterTableType>(StringUtil::StringToEnum(GetAlterTableTypeValues(), 23, "AlterTableType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetAlterTypeValues() {
@@ -736,19 +874,29 @@ const StringUtil::EnumStringLiteral *GetAlterTypeValues() {
 		{ static_cast<uint32_t>(AlterType::SET_COLUMN_COMMENT), "SET_COLUMN_COMMENT" },
 		{ static_cast<uint32_t>(AlterType::ALTER_DATABASE), "ALTER_DATABASE" },
 		{ static_cast<uint32_t>(AlterType::ALTER_SCHEMA), "ALTER_SCHEMA" },
-		{ static_cast<uint32_t>(AlterType::ALTER_MACRO), "ALTER_MACRO" }
+		{ static_cast<uint32_t>(AlterType::ALTER_MACRO), "ALTER_MACRO" },
+		{ static_cast<uint32_t>(AlterType::ALTER_PERMISSIONS), "ALTER_PERMISSIONS" },
+		{ static_cast<uint32_t>(AlterType::ALTER_ROLE), "ALTER_ROLE" },
+		{ static_cast<uint32_t>(AlterType::ALTER_INDEX), "ALTER_INDEX" },
+		{ static_cast<uint32_t>(AlterType::REPLACE_DEFINITION), "REPLACE_DEFINITION" },
+		{ static_cast<uint32_t>(AlterType::ALTER_JOB), "ALTER_JOB" },
+		{ static_cast<uint32_t>(AlterType::SET_SCHEMA), "SET_SCHEMA" },
+		{ static_cast<uint32_t>(AlterType::ALTER_TABLESPACE), "ALTER_TABLESPACE" },
+		{ static_cast<uint32_t>(AlterType::ALTER_OWNED), "ALTER_OWNED" },
+		{ static_cast<uint32_t>(AlterType::ALTER_SUBSCRIPTION), "ALTER_SUBSCRIPTION" },
+		{ static_cast<uint32_t>(AlterType::ALTER_DATABASE_SETTINGS), "ALTER_DATABASE_SETTINGS" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<AlterType>(AlterType value) {
-	return StringUtil::EnumToString(GetAlterTypeValues(), 12, "AlterType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetAlterTypeValues(), 22, "AlterType", static_cast<uint32_t>(value));
 }
 
 template<>
-AlterType EnumUtil::FromString<AlterType>(const char *value) {
-	return static_cast<AlterType>(StringUtil::StringToEnum(GetAlterTypeValues(), 12, "AlterType", value));
+AlterType EnumUtil::FromString<AlterType>(std::string_view value) {
+	return static_cast<AlterType>(StringUtil::StringToEnum(GetAlterTypeValues(), 22, "AlterType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetAlterViewTypeValues() {
@@ -765,7 +913,7 @@ const char* EnumUtil::ToChars<AlterViewType>(AlterViewType value) {
 }
 
 template<>
-AlterViewType EnumUtil::FromString<AlterViewType>(const char *value) {
+AlterViewType EnumUtil::FromString<AlterViewType>(std::string_view value) {
 	return static_cast<AlterViewType>(StringUtil::StringToEnum(GetAlterViewTypeValues(), 2, "AlterViewType", value));
 }
 
@@ -783,7 +931,7 @@ const char* EnumUtil::ToChars<AppenderType>(AppenderType value) {
 }
 
 template<>
-AppenderType EnumUtil::FromString<AppenderType>(const char *value) {
+AppenderType EnumUtil::FromString<AppenderType>(std::string_view value) {
 	return static_cast<AppenderType>(StringUtil::StringToEnum(GetAppenderTypeValues(), 2, "AppenderType", value));
 }
 
@@ -802,7 +950,7 @@ const char* EnumUtil::ToChars<ArrowArrayPhysicalType>(ArrowArrayPhysicalType val
 }
 
 template<>
-ArrowArrayPhysicalType EnumUtil::FromString<ArrowArrayPhysicalType>(const char *value) {
+ArrowArrayPhysicalType EnumUtil::FromString<ArrowArrayPhysicalType>(std::string_view value) {
 	return static_cast<ArrowArrayPhysicalType>(StringUtil::StringToEnum(GetArrowArrayPhysicalTypeValues(), 3, "ArrowArrayPhysicalType", value));
 }
 
@@ -825,7 +973,7 @@ const char* EnumUtil::ToChars<ArrowDateTimeType>(ArrowDateTimeType value) {
 }
 
 template<>
-ArrowDateTimeType EnumUtil::FromString<ArrowDateTimeType>(const char *value) {
+ArrowDateTimeType EnumUtil::FromString<ArrowDateTimeType>(std::string_view value) {
 	return static_cast<ArrowDateTimeType>(StringUtil::StringToEnum(GetArrowDateTimeTypeValues(), 7, "ArrowDateTimeType", value));
 }
 
@@ -847,8 +995,98 @@ const char* EnumUtil::ToChars<ArrowFormatVersion>(ArrowFormatVersion value) {
 }
 
 template<>
-ArrowFormatVersion EnumUtil::FromString<ArrowFormatVersion>(const char *value) {
+ArrowFormatVersion EnumUtil::FromString<ArrowFormatVersion>(std::string_view value) {
 	return static_cast<ArrowFormatVersion>(StringUtil::StringToEnum(GetArrowFormatVersionValues(), 6, "ArrowFormatVersion", value));
+}
+
+const StringUtil::EnumStringLiteral *GetArrowIpcCodecValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(ArrowIpcCodec::NONE), "NONE" },
+		{ static_cast<uint32_t>(ArrowIpcCodec::LZ4_FRAME), "LZ4_FRAME" },
+		{ static_cast<uint32_t>(ArrowIpcCodec::ZSTD), "ZSTD" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<ArrowIpcCodec>(ArrowIpcCodec value) {
+	return StringUtil::EnumToString(GetArrowIpcCodecValues(), 3, "ArrowIpcCodec", static_cast<uint32_t>(value));
+}
+
+template<>
+ArrowIpcCodec EnumUtil::FromString<ArrowIpcCodec>(std::string_view value) {
+	return static_cast<ArrowIpcCodec>(StringUtil::StringToEnum(GetArrowIpcCodecValues(), 3, "ArrowIpcCodec", value));
+}
+
+const StringUtil::EnumStringLiteral *GetArrowIpcLayoutValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(ArrowIpcLayout::NULL_TYPE), "NULL_TYPE" },
+		{ static_cast<uint32_t>(ArrowIpcLayout::BOOLEAN), "BOOLEAN" },
+		{ static_cast<uint32_t>(ArrowIpcLayout::FIXED), "FIXED" },
+		{ static_cast<uint32_t>(ArrowIpcLayout::BINARY), "BINARY" },
+		{ static_cast<uint32_t>(ArrowIpcLayout::LARGE_BINARY), "LARGE_BINARY" },
+		{ static_cast<uint32_t>(ArrowIpcLayout::VIEW), "VIEW" },
+		{ static_cast<uint32_t>(ArrowIpcLayout::LIST), "LIST" },
+		{ static_cast<uint32_t>(ArrowIpcLayout::LARGE_LIST), "LARGE_LIST" },
+		{ static_cast<uint32_t>(ArrowIpcLayout::LIST_VIEW), "LIST_VIEW" },
+		{ static_cast<uint32_t>(ArrowIpcLayout::LARGE_LIST_VIEW), "LARGE_LIST_VIEW" },
+		{ static_cast<uint32_t>(ArrowIpcLayout::FIXED_LIST), "FIXED_LIST" },
+		{ static_cast<uint32_t>(ArrowIpcLayout::STRUCT), "STRUCT" },
+		{ static_cast<uint32_t>(ArrowIpcLayout::SPARSE_UNION), "SPARSE_UNION" },
+		{ static_cast<uint32_t>(ArrowIpcLayout::DENSE_UNION), "DENSE_UNION" },
+		{ static_cast<uint32_t>(ArrowIpcLayout::RUN_END), "RUN_END" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<ArrowIpcLayout>(ArrowIpcLayout value) {
+	return StringUtil::EnumToString(GetArrowIpcLayoutValues(), 15, "ArrowIpcLayout", static_cast<uint32_t>(value));
+}
+
+template<>
+ArrowIpcLayout EnumUtil::FromString<ArrowIpcLayout>(std::string_view value) {
+	return static_cast<ArrowIpcLayout>(StringUtil::StringToEnum(GetArrowIpcLayoutValues(), 15, "ArrowIpcLayout", value));
+}
+
+const StringUtil::EnumStringLiteral *GetArrowIpcMessageTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(ArrowIpcMessageType::NONE), "NONE" },
+		{ static_cast<uint32_t>(ArrowIpcMessageType::SCHEMA), "SCHEMA" },
+		{ static_cast<uint32_t>(ArrowIpcMessageType::DICTIONARY_BATCH), "DICTIONARY_BATCH" },
+		{ static_cast<uint32_t>(ArrowIpcMessageType::RECORD_BATCH), "RECORD_BATCH" },
+		{ static_cast<uint32_t>(ArrowIpcMessageType::TENSOR), "TENSOR" },
+		{ static_cast<uint32_t>(ArrowIpcMessageType::SPARSE_TENSOR), "SPARSE_TENSOR" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<ArrowIpcMessageType>(ArrowIpcMessageType value) {
+	return StringUtil::EnumToString(GetArrowIpcMessageTypeValues(), 6, "ArrowIpcMessageType", static_cast<uint32_t>(value));
+}
+
+template<>
+ArrowIpcMessageType EnumUtil::FromString<ArrowIpcMessageType>(std::string_view value) {
+	return static_cast<ArrowIpcMessageType>(StringUtil::StringToEnum(GetArrowIpcMessageTypeValues(), 6, "ArrowIpcMessageType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetArrowIpcValidationValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(ArrowIpcValidation::MINIMAL), "MINIMAL" },
+		{ static_cast<uint32_t>(ArrowIpcValidation::FULL), "FULL" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<ArrowIpcValidation>(ArrowIpcValidation value) {
+	return StringUtil::EnumToString(GetArrowIpcValidationValues(), 2, "ArrowIpcValidation", static_cast<uint32_t>(value));
+}
+
+template<>
+ArrowIpcValidation EnumUtil::FromString<ArrowIpcValidation>(std::string_view value) {
+	return static_cast<ArrowIpcValidation>(StringUtil::StringToEnum(GetArrowIpcValidationValues(), 2, "ArrowIpcValidation", value));
 }
 
 const StringUtil::EnumStringLiteral *GetArrowOffsetSizeValues() {
@@ -865,7 +1103,7 @@ const char* EnumUtil::ToChars<ArrowOffsetSize>(ArrowOffsetSize value) {
 }
 
 template<>
-ArrowOffsetSize EnumUtil::FromString<ArrowOffsetSize>(const char *value) {
+ArrowOffsetSize EnumUtil::FromString<ArrowOffsetSize>(std::string_view value) {
 	return static_cast<ArrowOffsetSize>(StringUtil::StringToEnum(GetArrowOffsetSizeValues(), 2, "ArrowOffsetSize", value));
 }
 
@@ -887,7 +1125,7 @@ const char* EnumUtil::ToChars<ArrowTypeInfoType>(ArrowTypeInfoType value) {
 }
 
 template<>
-ArrowTypeInfoType EnumUtil::FromString<ArrowTypeInfoType>(const char *value) {
+ArrowTypeInfoType EnumUtil::FromString<ArrowTypeInfoType>(std::string_view value) {
 	return static_cast<ArrowTypeInfoType>(StringUtil::StringToEnum(GetArrowTypeInfoTypeValues(), 6, "ArrowTypeInfoType", value));
 }
 
@@ -907,7 +1145,7 @@ const char* EnumUtil::ToChars<ArrowVariableSizeType>(ArrowVariableSizeType value
 }
 
 template<>
-ArrowVariableSizeType EnumUtil::FromString<ArrowVariableSizeType>(const char *value) {
+ArrowVariableSizeType EnumUtil::FromString<ArrowVariableSizeType>(std::string_view value) {
 	return static_cast<ArrowVariableSizeType>(StringUtil::StringToEnum(GetArrowVariableSizeTypeValues(), 4, "ArrowVariableSizeType", value));
 }
 
@@ -928,7 +1166,7 @@ const char* EnumUtil::ToChars<AsyncResultType>(AsyncResultType value) {
 }
 
 template<>
-AsyncResultType EnumUtil::FromString<AsyncResultType>(const char *value) {
+AsyncResultType EnumUtil::FromString<AsyncResultType>(std::string_view value) {
 	return static_cast<AsyncResultType>(StringUtil::StringToEnum(GetAsyncResultTypeValues(), 5, "AsyncResultType", value));
 }
 
@@ -946,7 +1184,7 @@ const char* EnumUtil::ToChars<AsyncResultsExecutionMode>(AsyncResultsExecutionMo
 }
 
 template<>
-AsyncResultsExecutionMode EnumUtil::FromString<AsyncResultsExecutionMode>(const char *value) {
+AsyncResultsExecutionMode EnumUtil::FromString<AsyncResultsExecutionMode>(std::string_view value) {
 	return static_cast<AsyncResultsExecutionMode>(StringUtil::StringToEnum(GetAsyncResultsExecutionModeValues(), 2, "AsyncResultsExecutionMode", value));
 }
 
@@ -964,7 +1202,7 @@ const char* EnumUtil::ToChars<AuxiliaryDataType>(AuxiliaryDataType value) {
 }
 
 template<>
-AuxiliaryDataType EnumUtil::FromString<AuxiliaryDataType>(const char *value) {
+AuxiliaryDataType EnumUtil::FromString<AuxiliaryDataType>(std::string_view value) {
 	return static_cast<AuxiliaryDataType>(StringUtil::StringToEnum(GetAuxiliaryDataTypeValues(), 2, "AuxiliaryDataType", value));
 }
 
@@ -982,7 +1220,7 @@ const char* EnumUtil::ToChars<BaseColumnPrunerMode>(BaseColumnPrunerMode value) 
 }
 
 template<>
-BaseColumnPrunerMode EnumUtil::FromString<BaseColumnPrunerMode>(const char *value) {
+BaseColumnPrunerMode EnumUtil::FromString<BaseColumnPrunerMode>(std::string_view value) {
 	return static_cast<BaseColumnPrunerMode>(StringUtil::StringToEnum(GetBaseColumnPrunerModeValues(), 2, "BaseColumnPrunerMode", value));
 }
 
@@ -1000,7 +1238,7 @@ const char* EnumUtil::ToChars<BinderType>(BinderType value) {
 }
 
 template<>
-BinderType EnumUtil::FromString<BinderType>(const char *value) {
+BinderType EnumUtil::FromString<BinderType>(std::string_view value) {
 	return static_cast<BinderType>(StringUtil::StringToEnum(GetBinderTypeValues(), 2, "BinderType", value));
 }
 
@@ -1021,7 +1259,7 @@ const char* EnumUtil::ToChars<BindingMode>(BindingMode value) {
 }
 
 template<>
-BindingMode EnumUtil::FromString<BindingMode>(const char *value) {
+BindingMode EnumUtil::FromString<BindingMode>(std::string_view value) {
 	return static_cast<BindingMode>(StringUtil::StringToEnum(GetBindingModeValues(), 5, "BindingMode", value));
 }
 
@@ -1043,7 +1281,7 @@ const char* EnumUtil::ToChars<BitpackingMode>(BitpackingMode value) {
 }
 
 template<>
-BitpackingMode EnumUtil::FromString<BitpackingMode>(const char *value) {
+BitpackingMode EnumUtil::FromString<BitpackingMode>(std::string_view value) {
 	return static_cast<BitpackingMode>(StringUtil::StringToEnum(GetBitpackingModeValues(), 6, "BitpackingMode", value));
 }
 
@@ -1061,7 +1299,7 @@ const char* EnumUtil::ToChars<BlockIteratorStateType>(BlockIteratorStateType val
 }
 
 template<>
-BlockIteratorStateType EnumUtil::FromString<BlockIteratorStateType>(const char *value) {
+BlockIteratorStateType EnumUtil::FromString<BlockIteratorStateType>(std::string_view value) {
 	return static_cast<BlockIteratorStateType>(StringUtil::StringToEnum(GetBlockIteratorStateTypeValues(), 2, "BlockIteratorStateType", value));
 }
 
@@ -1079,7 +1317,7 @@ const char* EnumUtil::ToChars<BlockState>(BlockState value) {
 }
 
 template<>
-BlockState EnumUtil::FromString<BlockState>(const char *value) {
+BlockState EnumUtil::FromString<BlockState>(std::string_view value) {
 	return static_cast<BlockState>(StringUtil::StringToEnum(GetBlockStateValues(), 2, "BlockState", value));
 }
 
@@ -1097,7 +1335,7 @@ const char* EnumUtil::ToChars<BufferedIndexReplay>(BufferedIndexReplay value) {
 }
 
 template<>
-BufferedIndexReplay EnumUtil::FromString<BufferedIndexReplay>(const char *value) {
+BufferedIndexReplay EnumUtil::FromString<BufferedIndexReplay>(std::string_view value) {
 	return static_cast<BufferedIndexReplay>(StringUtil::StringToEnum(GetBufferedIndexReplayValues(), 2, "BufferedIndexReplay", value));
 }
 
@@ -1117,7 +1355,7 @@ const char* EnumUtil::ToChars<CAPIResultSetType>(CAPIResultSetType value) {
 }
 
 template<>
-CAPIResultSetType EnumUtil::FromString<CAPIResultSetType>(const char *value) {
+CAPIResultSetType EnumUtil::FromString<CAPIResultSetType>(std::string_view value) {
 	return static_cast<CAPIResultSetType>(StringUtil::StringToEnum(GetCAPIResultSetTypeValues(), 4, "CAPIResultSetType", value));
 }
 
@@ -1152,7 +1390,7 @@ const char* EnumUtil::ToChars<CSVState>(CSVState value) {
 }
 
 template<>
-CSVState EnumUtil::FromString<CSVState>(const char *value) {
+CSVState EnumUtil::FromString<CSVState>(std::string_view value) {
 	return static_cast<CSVState>(StringUtil::StringToEnum(GetCSVStateValues(), 19, "CSVState", value));
 }
 
@@ -1171,7 +1409,7 @@ const char* EnumUtil::ToChars<CTEExecutionMode>(CTEExecutionMode value) {
 }
 
 template<>
-CTEExecutionMode EnumUtil::FromString<CTEExecutionMode>(const char *value) {
+CTEExecutionMode EnumUtil::FromString<CTEExecutionMode>(std::string_view value) {
 	return static_cast<CTEExecutionMode>(StringUtil::StringToEnum(GetCTEExecutionModeValues(), 3, "CTEExecutionMode", value));
 }
 
@@ -1190,28 +1428,8 @@ const char* EnumUtil::ToChars<CTEMaterialize>(CTEMaterialize value) {
 }
 
 template<>
-CTEMaterialize EnumUtil::FromString<CTEMaterialize>(const char *value) {
+CTEMaterialize EnumUtil::FromString<CTEMaterialize>(std::string_view value) {
 	return static_cast<CTEMaterialize>(StringUtil::StringToEnum(GetCTEMaterializeValues(), 3, "CTEMaterialize", value));
-}
-
-const StringUtil::EnumStringLiteral *GetCacheBlockStateValues() {
-	static constexpr StringUtil::EnumStringLiteral values[] {
-		{ static_cast<uint32_t>(CacheBlockState::EMPTY), "EMPTY" },
-		{ static_cast<uint32_t>(CacheBlockState::LOADING), "LOADING" },
-		{ static_cast<uint32_t>(CacheBlockState::LOADED), "LOADED" },
-		{ static_cast<uint32_t>(CacheBlockState::IO_ERROR), "IO_ERROR" }
-	};
-	return values;
-}
-
-template<>
-const char* EnumUtil::ToChars<CacheBlockState>(CacheBlockState value) {
-	return StringUtil::EnumToString(GetCacheBlockStateValues(), 4, "CacheBlockState", static_cast<uint32_t>(value));
-}
-
-template<>
-CacheBlockState EnumUtil::FromString<CacheBlockState>(const char *value) {
-	return static_cast<CacheBlockState>(StringUtil::StringToEnum(GetCacheBlockStateValues(), 4, "CacheBlockState", value));
 }
 
 const StringUtil::EnumStringLiteral *GetCacheValidationModeValues() {
@@ -1229,7 +1447,7 @@ const char* EnumUtil::ToChars<CacheValidationMode>(CacheValidationMode value) {
 }
 
 template<>
-CacheValidationMode EnumUtil::FromString<CacheValidationMode>(const char *value) {
+CacheValidationMode EnumUtil::FromString<CacheValidationMode>(std::string_view value) {
 	return static_cast<CacheValidationMode>(StringUtil::StringToEnum(GetCacheValidationModeValues(), 3, "CacheValidationMode", value));
 }
 
@@ -1248,28 +1466,8 @@ const char* EnumUtil::ToChars<CachingMode>(CachingMode value) {
 }
 
 template<>
-CachingMode EnumUtil::FromString<CachingMode>(const char *value) {
+CachingMode EnumUtil::FromString<CachingMode>(std::string_view value) {
 	return static_cast<CachingMode>(StringUtil::StringToEnum(GetCachingModeValues(), 3, "CachingMode", value));
-}
-
-const StringUtil::EnumStringLiteral *GetCanUnloadResultValues() {
-	static constexpr StringUtil::EnumStringLiteral values[] {
-		{ static_cast<uint32_t>(CanUnloadResult::CAN_UNLOAD), "CAN_UNLOAD" },
-		{ static_cast<uint32_t>(CanUnloadResult::ALREADY_UNLOADED), "ALREADY_UNLOADED" },
-		{ static_cast<uint32_t>(CanUnloadResult::PINNED), "PINNED" },
-		{ static_cast<uint32_t>(CanUnloadResult::NO_TEMP_DIRECTORY), "NO_TEMP_DIRECTORY" }
-	};
-	return values;
-}
-
-template<>
-const char* EnumUtil::ToChars<CanUnloadResult>(CanUnloadResult value) {
-	return StringUtil::EnumToString(GetCanUnloadResultValues(), 4, "CanUnloadResult", static_cast<uint32_t>(value));
-}
-
-template<>
-CanUnloadResult EnumUtil::FromString<CanUnloadResult>(const char *value) {
-	return static_cast<CanUnloadResult>(StringUtil::StringToEnum(GetCanUnloadResultValues(), 4, "CanUnloadResult", value));
 }
 
 const StringUtil::EnumStringLiteral *GetCatalogLookupBehaviorValues() {
@@ -1287,7 +1485,7 @@ const char* EnumUtil::ToChars<CatalogLookupBehavior>(CatalogLookupBehavior value
 }
 
 template<>
-CatalogLookupBehavior EnumUtil::FromString<CatalogLookupBehavior>(const char *value) {
+CatalogLookupBehavior EnumUtil::FromString<CatalogLookupBehavior>(std::string_view value) {
 	return static_cast<CatalogLookupBehavior>(StringUtil::StringToEnum(GetCatalogLookupBehaviorValues(), 3, "CatalogLookupBehavior", value));
 }
 
@@ -1305,6 +1503,14 @@ const StringUtil::EnumStringLiteral *GetCatalogTypeValues() {
 		{ static_cast<uint32_t>(CatalogType::DATABASE_ENTRY), "DATABASE_ENTRY" },
 		{ static_cast<uint32_t>(CatalogType::COORDINATE_SYSTEM_ENTRY), "COORDINATE_SYSTEM_ENTRY" },
 		{ static_cast<uint32_t>(CatalogType::TRIGGER_ENTRY), "TRIGGER_ENTRY" },
+		{ static_cast<uint32_t>(CatalogType::TOKENIZER_ENTRY), "TOKENIZER_ENTRY" },
+		{ static_cast<uint32_t>(CatalogType::ROLE_ENTRY), "ROLE_ENTRY" },
+		{ static_cast<uint32_t>(CatalogType::FOREIGN_SERVER_ENTRY), "FOREIGN_SERVER_ENTRY" },
+		{ static_cast<uint32_t>(CatalogType::SUBSCRIPTION_ENTRY), "SUBSCRIPTION_ENTRY" },
+		{ static_cast<uint32_t>(CatalogType::REPLICATION_ORIGIN_ENTRY), "REPLICATION_ORIGIN_ENTRY" },
+		{ static_cast<uint32_t>(CatalogType::JOB_ENTRY), "JOB_ENTRY" },
+		{ static_cast<uint32_t>(CatalogType::TABLESPACE_ENTRY), "TABLESPACE_ENTRY" },
+		{ static_cast<uint32_t>(CatalogType::FOREIGN_DATA_WRAPPER_ENTRY), "FOREIGN_DATA_WRAPPER_ENTRY" },
 		{ static_cast<uint32_t>(CatalogType::TABLE_FUNCTION_ENTRY), "TABLE_FUNCTION_ENTRY" },
 		{ static_cast<uint32_t>(CatalogType::SCALAR_FUNCTION_ENTRY), "SCALAR_FUNCTION_ENTRY" },
 		{ static_cast<uint32_t>(CatalogType::AGGREGATE_FUNCTION_ENTRY), "AGGREGATE_FUNCTION_ENTRY" },
@@ -1325,12 +1531,12 @@ const StringUtil::EnumStringLiteral *GetCatalogTypeValues() {
 
 template<>
 const char* EnumUtil::ToChars<CatalogType>(CatalogType value) {
-	return StringUtil::EnumToString(GetCatalogTypeValues(), 26, "CatalogType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetCatalogTypeValues(), 34, "CatalogType", static_cast<uint32_t>(value));
 }
 
 template<>
-CatalogType EnumUtil::FromString<CatalogType>(const char *value) {
-	return static_cast<CatalogType>(StringUtil::StringToEnum(GetCatalogTypeValues(), 26, "CatalogType", value));
+CatalogType EnumUtil::FromString<CatalogType>(std::string_view value) {
+	return static_cast<CatalogType>(StringUtil::StringToEnum(GetCatalogTypeValues(), 34, "CatalogType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetCheckpointAbortValues() {
@@ -1355,7 +1561,7 @@ const char* EnumUtil::ToChars<CheckpointAbort>(CheckpointAbort value) {
 }
 
 template<>
-CheckpointAbort EnumUtil::FromString<CheckpointAbort>(const char *value) {
+CheckpointAbort EnumUtil::FromString<CheckpointAbort>(std::string_view value) {
 	return static_cast<CheckpointAbort>(StringUtil::StringToEnum(GetCheckpointAbortValues(), 10, "CheckpointAbort", value));
 }
 
@@ -1374,7 +1580,7 @@ const char* EnumUtil::ToChars<CheckpointOnDetach>(CheckpointOnDetach value) {
 }
 
 template<>
-CheckpointOnDetach EnumUtil::FromString<CheckpointOnDetach>(const char *value) {
+CheckpointOnDetach EnumUtil::FromString<CheckpointOnDetach>(std::string_view value) {
 	return static_cast<CheckpointOnDetach>(StringUtil::StringToEnum(GetCheckpointOnDetachValues(), 3, "CheckpointOnDetach", value));
 }
 
@@ -1393,7 +1599,7 @@ const char* EnumUtil::ToChars<ChunkInfoType>(ChunkInfoType value) {
 }
 
 template<>
-ChunkInfoType EnumUtil::FromString<ChunkInfoType>(const char *value) {
+ChunkInfoType EnumUtil::FromString<ChunkInfoType>(std::string_view value) {
 	return static_cast<ChunkInfoType>(StringUtil::StringToEnum(GetChunkInfoTypeValues(), 3, "ChunkInfoType", value));
 }
 
@@ -1412,7 +1618,7 @@ const char* EnumUtil::ToChars<ClientInterruptState>(ClientInterruptState value) 
 }
 
 template<>
-ClientInterruptState EnumUtil::FromString<ClientInterruptState>(const char *value) {
+ClientInterruptState EnumUtil::FromString<ClientInterruptState>(std::string_view value) {
 	return static_cast<ClientInterruptState>(StringUtil::StringToEnum(GetClientInterruptStateValues(), 3, "ClientInterruptState", value));
 }
 
@@ -1431,7 +1637,7 @@ const char* EnumUtil::ToChars<ColumnDataAllocatorType>(ColumnDataAllocatorType v
 }
 
 template<>
-ColumnDataAllocatorType EnumUtil::FromString<ColumnDataAllocatorType>(const char *value) {
+ColumnDataAllocatorType EnumUtil::FromString<ColumnDataAllocatorType>(std::string_view value) {
 	return static_cast<ColumnDataAllocatorType>(StringUtil::StringToEnum(GetColumnDataAllocatorTypeValues(), 3, "ColumnDataAllocatorType", value));
 }
 
@@ -1451,7 +1657,7 @@ const char* EnumUtil::ToChars<ColumnDataRepresentation>(ColumnDataRepresentation
 }
 
 template<>
-ColumnDataRepresentation EnumUtil::FromString<ColumnDataRepresentation>(const char *value) {
+ColumnDataRepresentation EnumUtil::FromString<ColumnDataRepresentation>(std::string_view value) {
 	return static_cast<ColumnDataRepresentation>(StringUtil::StringToEnum(GetColumnDataRepresentationValues(), 4, "ColumnDataRepresentation", value));
 }
 
@@ -1470,7 +1676,7 @@ const char* EnumUtil::ToChars<ColumnDataScanProperties>(ColumnDataScanProperties
 }
 
 template<>
-ColumnDataScanProperties EnumUtil::FromString<ColumnDataScanProperties>(const char *value) {
+ColumnDataScanProperties EnumUtil::FromString<ColumnDataScanProperties>(std::string_view value) {
 	return static_cast<ColumnDataScanProperties>(StringUtil::StringToEnum(GetColumnDataScanPropertiesValues(), 3, "ColumnDataScanProperties", value));
 }
 
@@ -1489,7 +1695,7 @@ const char* EnumUtil::ToChars<ColumnIndexType>(ColumnIndexType value) {
 }
 
 template<>
-ColumnIndexType EnumUtil::FromString<ColumnIndexType>(const char *value) {
+ColumnIndexType EnumUtil::FromString<ColumnIndexType>(std::string_view value) {
 	return static_cast<ColumnIndexType>(StringUtil::StringToEnum(GetColumnIndexTypeValues(), 3, "ColumnIndexType", value));
 }
 
@@ -1507,7 +1713,7 @@ const char* EnumUtil::ToChars<ColumnSegmentType>(ColumnSegmentType value) {
 }
 
 template<>
-ColumnSegmentType EnumUtil::FromString<ColumnSegmentType>(const char *value) {
+ColumnSegmentType EnumUtil::FromString<ColumnSegmentType>(std::string_view value) {
 	return static_cast<ColumnSegmentType>(StringUtil::StringToEnum(GetColumnSegmentTypeValues(), 2, "ColumnSegmentType", value));
 }
 
@@ -1526,7 +1732,7 @@ const char* EnumUtil::ToChars<CompressedMaterializationDirection>(CompressedMate
 }
 
 template<>
-CompressedMaterializationDirection EnumUtil::FromString<CompressedMaterializationDirection>(const char *value) {
+CompressedMaterializationDirection EnumUtil::FromString<CompressedMaterializationDirection>(std::string_view value) {
 	return static_cast<CompressedMaterializationDirection>(StringUtil::StringToEnum(GetCompressedMaterializationDirectionValues(), 3, "CompressedMaterializationDirection", value));
 }
 
@@ -1545,7 +1751,7 @@ const char* EnumUtil::ToChars<CompressedMaterializationType>(CompressedMateriali
 }
 
 template<>
-CompressedMaterializationType EnumUtil::FromString<CompressedMaterializationType>(const char *value) {
+CompressedMaterializationType EnumUtil::FromString<CompressedMaterializationType>(std::string_view value) {
 	return static_cast<CompressedMaterializationType>(StringUtil::StringToEnum(GetCompressedMaterializationTypeValues(), 3, "CompressedMaterializationType", value));
 }
 
@@ -1567,19 +1773,33 @@ const StringUtil::EnumStringLiteral *GetCompressionTypeValues() {
 		{ static_cast<uint32_t>(CompressionType::COMPRESSION_ROARING), "ROARING" },
 		{ static_cast<uint32_t>(CompressionType::COMPRESSION_EMPTY), "EMPTY" },
 		{ static_cast<uint32_t>(CompressionType::COMPRESSION_DICT_FSST), "DICT_FSST" },
-		{ static_cast<uint32_t>(CompressionType::ENUM_SIZE), "ENUM_SIZE" }
+		{ static_cast<uint32_t>(CompressionType::COMPRESSION_DICT_LZ4), "DICT_LZ4" },
+		{ static_cast<uint32_t>(CompressionType::COMPRESSION_DICT_ZSTD), "DICT_ZSTD" },
+		{ static_cast<uint32_t>(CompressionType::COMPRESSION_LZ4), "LZ4" },
+		{ static_cast<uint32_t>(CompressionType::COMPRESSION_COL_DICT_FSST_PLUS), "DICT_FSST_PLUS" },
+		{ static_cast<uint32_t>(CompressionType::COMPRESSION_COL_FSST_PLUS), "FSST_PLUS" },
+		{ static_cast<uint32_t>(CompressionType::COMPRESSION_COL_DICT_ONPAIR), "DICT_ONPAIR" },
+		{ static_cast<uint32_t>(CompressionType::COMPRESSION_COL_ONPAIR), "ONPAIR" },
+		{ static_cast<uint32_t>(CompressionType::COMPRESSION_COL_DICT_FSST12), "DICT_FSST12" },
+		{ static_cast<uint32_t>(CompressionType::COMPRESSION_COL_FSST12), "FSST12" },
+		{ static_cast<uint32_t>(CompressionType::COMPRESSION_COL_DELTA), "DELTA" },
+		{ static_cast<uint32_t>(CompressionType::COMPRESSION_COL_DICT), "DICT" },
+		{ static_cast<uint32_t>(CompressionType::COMPRESSION_COL_DELTA_LZ4), "DELTA_LZ4" },
+		{ static_cast<uint32_t>(CompressionType::COMPRESSION_COL_RLE_LZ4), "RLE_LZ4" },
+		{ static_cast<uint32_t>(CompressionType::COMPRESSION_COL_DELTA_ZSTD), "DELTA_ZSTD" },
+		{ static_cast<uint32_t>(CompressionType::COMPRESSION_COL_RLE_ZSTD), "RLE_ZSTD" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<CompressionType>(CompressionType value) {
-	return StringUtil::EnumToString(GetCompressionTypeValues(), static_cast<uint32_t>(CompressionType::ENUM_SIZE), "CompressionType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetCompressionTypeValues(), 31, "CompressionType", static_cast<uint32_t>(value));
 }
 
 template<>
-CompressionType EnumUtil::FromString<CompressionType>(const char *value) {
-	return static_cast<CompressionType>(StringUtil::StringToEnum(GetCompressionTypeValues(), static_cast<uint32_t>(CompressionType::ENUM_SIZE), "CompressionType", value));
+CompressionType EnumUtil::FromString<CompressionType>(std::string_view value) {
+	return static_cast<CompressionType>(StringUtil::StringToEnum(GetCompressionTypeValues(), 31, "CompressionType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetCompressionValidityValues() {
@@ -1596,7 +1816,7 @@ const char* EnumUtil::ToChars<CompressionValidity>(CompressionValidity value) {
 }
 
 template<>
-CompressionValidity EnumUtil::FromString<CompressionValidity>(const char *value) {
+CompressionValidity EnumUtil::FromString<CompressionValidity>(std::string_view value) {
 	return static_cast<CompressionValidity>(StringUtil::StringToEnum(GetCompressionValidityValues(), 2, "CompressionValidity", value));
 }
 
@@ -1614,7 +1834,7 @@ const char* EnumUtil::ToChars<ConflictManagerMode>(ConflictManagerMode value) {
 }
 
 template<>
-ConflictManagerMode EnumUtil::FromString<ConflictManagerMode>(const char *value) {
+ConflictManagerMode EnumUtil::FromString<ConflictManagerMode>(std::string_view value) {
 	return static_cast<ConflictManagerMode>(StringUtil::StringToEnum(GetConflictManagerModeValues(), 2, "ConflictManagerMode", value));
 }
 
@@ -1632,7 +1852,7 @@ const char* EnumUtil::ToChars<ConnectionType>(ConnectionType value) {
 }
 
 template<>
-ConnectionType EnumUtil::FromString<ConnectionType>(const char *value) {
+ConnectionType EnumUtil::FromString<ConnectionType>(std::string_view value) {
 	return static_cast<ConnectionType>(StringUtil::StringToEnum(GetConnectionTypeValues(), 2, "ConnectionType", value));
 }
 
@@ -1651,7 +1871,7 @@ const char* EnumUtil::ToChars<ConstraintCheckMode>(ConstraintCheckMode value) {
 }
 
 template<>
-ConstraintCheckMode EnumUtil::FromString<ConstraintCheckMode>(const char *value) {
+ConstraintCheckMode EnumUtil::FromString<ConstraintCheckMode>(std::string_view value) {
 	return static_cast<ConstraintCheckMode>(StringUtil::StringToEnum(GetConstraintCheckModeValues(), 3, "ConstraintCheckMode", value));
 }
 
@@ -1672,7 +1892,7 @@ const char* EnumUtil::ToChars<ConstraintType>(ConstraintType value) {
 }
 
 template<>
-ConstraintType EnumUtil::FromString<ConstraintType>(const char *value) {
+ConstraintType EnumUtil::FromString<ConstraintType>(std::string_view value) {
 	return static_cast<ConstraintType>(StringUtil::StringToEnum(GetConstraintTypeValues(), 5, "ConstraintType", value));
 }
 
@@ -1693,8 +1913,64 @@ const char* EnumUtil::ToChars<CoordinateReferenceSystemType>(CoordinateReference
 }
 
 template<>
-CoordinateReferenceSystemType EnumUtil::FromString<CoordinateReferenceSystemType>(const char *value) {
+CoordinateReferenceSystemType EnumUtil::FromString<CoordinateReferenceSystemType>(std::string_view value) {
 	return static_cast<CoordinateReferenceSystemType>(StringUtil::StringToEnum(GetCoordinateReferenceSystemTypeValues(), 5, "CoordinateReferenceSystemType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetCopyDialectKindValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(CopyDialectKind::PG_COPY), "PG_COPY" },
+		{ static_cast<uint32_t>(CopyDialectKind::DUCKDB_CSV), "DUCKDB_CSV" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<CopyDialectKind>(CopyDialectKind value) {
+	return StringUtil::EnumToString(GetCopyDialectKindValues(), 2, "CopyDialectKind", static_cast<uint32_t>(value));
+}
+
+template<>
+CopyDialectKind EnumUtil::FromString<CopyDialectKind>(std::string_view value) {
+	return static_cast<CopyDialectKind>(StringUtil::StringToEnum(GetCopyDialectKindValues(), 2, "CopyDialectKind", value));
+}
+
+const StringUtil::EnumStringLiteral *GetCopyFieldKindValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(CopyFieldKind::VALUE), "VALUE" },
+		{ static_cast<uint32_t>(CopyFieldKind::NULL_VALUE), "NULL_VALUE" },
+		{ static_cast<uint32_t>(CopyFieldKind::DEFAULT_VALUE), "DEFAULT_VALUE" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<CopyFieldKind>(CopyFieldKind value) {
+	return StringUtil::EnumToString(GetCopyFieldKindValues(), 3, "CopyFieldKind", static_cast<uint32_t>(value));
+}
+
+template<>
+CopyFieldKind EnumUtil::FromString<CopyFieldKind>(std::string_view value) {
+	return static_cast<CopyFieldKind>(StringUtil::StringToEnum(GetCopyFieldKindValues(), 3, "CopyFieldKind", value));
+}
+
+const StringUtil::EnumStringLiteral *GetCopyFormatValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(CopyFormat::TEXT), "TEXT" },
+		{ static_cast<uint32_t>(CopyFormat::CSV), "CSV" },
+		{ static_cast<uint32_t>(CopyFormat::BINARY), "BINARY" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<CopyFormat>(CopyFormat value) {
+	return StringUtil::EnumToString(GetCopyFormatValues(), 3, "CopyFormat", static_cast<uint32_t>(value));
+}
+
+template<>
+CopyFormat EnumUtil::FromString<CopyFormat>(std::string_view value) {
+	return static_cast<CopyFormat>(StringUtil::StringToEnum(GetCopyFormatValues(), 3, "CopyFormat", value));
 }
 
 const StringUtil::EnumStringLiteral *GetCopyFunctionFlushBatchReasonValues() {
@@ -1712,7 +1988,7 @@ const char* EnumUtil::ToChars<CopyFunctionFlushBatchReason>(CopyFunctionFlushBat
 }
 
 template<>
-CopyFunctionFlushBatchReason EnumUtil::FromString<CopyFunctionFlushBatchReason>(const char *value) {
+CopyFunctionFlushBatchReason EnumUtil::FromString<CopyFunctionFlushBatchReason>(std::string_view value) {
 	return static_cast<CopyFunctionFlushBatchReason>(StringUtil::StringToEnum(GetCopyFunctionFlushBatchReasonValues(), 3, "CopyFunctionFlushBatchReason", value));
 }
 
@@ -1734,8 +2010,85 @@ const char* EnumUtil::ToChars<CopyFunctionReturnType>(CopyFunctionReturnType val
 }
 
 template<>
-CopyFunctionReturnType EnumUtil::FromString<CopyFunctionReturnType>(const char *value) {
+CopyFunctionReturnType EnumUtil::FromString<CopyFunctionReturnType>(std::string_view value) {
 	return static_cast<CopyFunctionReturnType>(StringUtil::StringToEnum(GetCopyFunctionReturnTypeValues(), 6, "CopyFunctionReturnType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetCopyLogVerbosityValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(CopyLogVerbosity::DEFAULT), "DEFAULT" },
+		{ static_cast<uint32_t>(CopyLogVerbosity::VERBOSE), "VERBOSE" },
+		{ static_cast<uint32_t>(CopyLogVerbosity::SILENT), "SILENT" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<CopyLogVerbosity>(CopyLogVerbosity value) {
+	return StringUtil::EnumToString(GetCopyLogVerbosityValues(), 3, "CopyLogVerbosity", static_cast<uint32_t>(value));
+}
+
+template<>
+CopyLogVerbosity EnumUtil::FromString<CopyLogVerbosity>(std::string_view value) {
+	return static_cast<CopyLogVerbosity>(StringUtil::StringToEnum(GetCopyLogVerbosityValues(), 3, "CopyLogVerbosity", value));
+}
+
+const StringUtil::EnumStringLiteral *GetCopyOptionIdValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(CopyOptionId::IGNORED), "IGNORED" },
+		{ static_cast<uint32_t>(CopyOptionId::FOREIGN), "FOREIGN" },
+		{ static_cast<uint32_t>(CopyOptionId::DELIMITER), "DELIMITER" },
+		{ static_cast<uint32_t>(CopyOptionId::NULL_STR), "NULL_STR" },
+		{ static_cast<uint32_t>(CopyOptionId::HEADER), "HEADER" },
+		{ static_cast<uint32_t>(CopyOptionId::DEFAULT_STR), "DEFAULT_STR" },
+		{ static_cast<uint32_t>(CopyOptionId::IGNORE_ERRORS), "IGNORE_ERRORS" },
+		{ static_cast<uint32_t>(CopyOptionId::REJECTS_LIMIT), "REJECTS_LIMIT" },
+		{ static_cast<uint32_t>(CopyOptionId::LOG_VERBOSITY), "LOG_VERBOSITY" },
+		{ static_cast<uint32_t>(CopyOptionId::FREEZE), "FREEZE" },
+		{ static_cast<uint32_t>(CopyOptionId::COMPRESSION), "COMPRESSION" },
+		{ static_cast<uint32_t>(CopyOptionId::COMPRESSION_LEVEL), "COMPRESSION_LEVEL" },
+		{ static_cast<uint32_t>(CopyOptionId::ENCODING), "ENCODING" },
+		{ static_cast<uint32_t>(CopyOptionId::RENDERING), "RENDERING" },
+		{ static_cast<uint32_t>(CopyOptionId::QUOTE), "QUOTE" },
+		{ static_cast<uint32_t>(CopyOptionId::ESCAPE), "ESCAPE" },
+		{ static_cast<uint32_t>(CopyOptionId::COMMENT), "COMMENT" },
+		{ static_cast<uint32_t>(CopyOptionId::FORCE_QUOTE), "FORCE_QUOTE" },
+		{ static_cast<uint32_t>(CopyOptionId::FORCE_NOT_NULL), "FORCE_NOT_NULL" },
+		{ static_cast<uint32_t>(CopyOptionId::FORCE_NULL), "FORCE_NULL" },
+		{ static_cast<uint32_t>(CopyOptionId::NEW_LINE), "NEW_LINE" },
+		{ static_cast<uint32_t>(CopyOptionId::PREFIX), "PREFIX" },
+		{ static_cast<uint32_t>(CopyOptionId::SUFFIX), "SUFFIX" },
+		{ static_cast<uint32_t>(CopyOptionId::DATE_FORMAT), "DATE_FORMAT" },
+		{ static_cast<uint32_t>(CopyOptionId::TIMESTAMP_FORMAT), "TIMESTAMP_FORMAT" },
+		{ static_cast<uint32_t>(CopyOptionId::STRICT_MODE), "STRICT_MODE" },
+		{ static_cast<uint32_t>(CopyOptionId::AUTO_DETECT), "AUTO_DETECT" },
+		{ static_cast<uint32_t>(CopyOptionId::SAMPLE_SIZE), "SAMPLE_SIZE" },
+		{ static_cast<uint32_t>(CopyOptionId::SKIP), "SKIP" },
+		{ static_cast<uint32_t>(CopyOptionId::MAX_LINE_SIZE), "MAX_LINE_SIZE" },
+		{ static_cast<uint32_t>(CopyOptionId::BUFFER_SIZE), "BUFFER_SIZE" },
+		{ static_cast<uint32_t>(CopyOptionId::DECIMAL_SEPARATOR), "DECIMAL_SEPARATOR" },
+		{ static_cast<uint32_t>(CopyOptionId::NULL_PADDING), "NULL_PADDING" },
+		{ static_cast<uint32_t>(CopyOptionId::PARALLEL), "PARALLEL" },
+		{ static_cast<uint32_t>(CopyOptionId::ALLOW_QUOTED_NULLS), "ALLOW_QUOTED_NULLS" },
+		{ static_cast<uint32_t>(CopyOptionId::STORE_REJECTS), "STORE_REJECTS" },
+		{ static_cast<uint32_t>(CopyOptionId::ESCAPE_SEQUENCES), "ESCAPE_SEQUENCES" },
+		{ static_cast<uint32_t>(CopyOptionId::REJECTS_TABLE), "REJECTS_TABLE" },
+		{ static_cast<uint32_t>(CopyOptionId::REJECTS_SCAN), "REJECTS_SCAN" },
+		{ static_cast<uint32_t>(CopyOptionId::REJECTS_LINE_SIZE_LIMIT), "REJECTS_LINE_SIZE_LIMIT" },
+		{ static_cast<uint32_t>(CopyOptionId::UTF8_VALIDATION), "UTF8_VALIDATION" },
+		{ static_cast<uint32_t>(CopyOptionId::THOUSANDS), "THOUSANDS" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<CopyOptionId>(CopyOptionId value) {
+	return StringUtil::EnumToString(GetCopyOptionIdValues(), 42, "CopyOptionId", static_cast<uint32_t>(value));
+}
+
+template<>
+CopyOptionId EnumUtil::FromString<CopyOptionId>(std::string_view value) {
+	return static_cast<CopyOptionId>(StringUtil::StringToEnum(GetCopyOptionIdValues(), 42, "CopyOptionId", value));
 }
 
 const StringUtil::EnumStringLiteral *GetCopyOverwriteModeValues() {
@@ -1754,7 +2107,7 @@ const char* EnumUtil::ToChars<CopyOverwriteMode>(CopyOverwriteMode value) {
 }
 
 template<>
-CopyOverwriteMode EnumUtil::FromString<CopyOverwriteMode>(const char *value) {
+CopyOverwriteMode EnumUtil::FromString<CopyOverwriteMode>(std::string_view value) {
 	return static_cast<CopyOverwriteMode>(StringUtil::StringToEnum(GetCopyOverwriteModeValues(), 4, "CopyOverwriteMode", value));
 }
 
@@ -1772,7 +2125,7 @@ const char* EnumUtil::ToChars<CopyToType>(CopyToType value) {
 }
 
 template<>
-CopyToType EnumUtil::FromString<CopyToType>(const char *value) {
+CopyToType EnumUtil::FromString<CopyToType>(std::string_view value) {
 	return static_cast<CopyToType>(StringUtil::StringToEnum(GetCopyToTypeValues(), 2, "CopyToType", value));
 }
 
@@ -1791,8 +2144,27 @@ const char* EnumUtil::ToChars<CryptoHashFunction>(CryptoHashFunction value) {
 }
 
 template<>
-CryptoHashFunction EnumUtil::FromString<CryptoHashFunction>(const char *value) {
+CryptoHashFunction EnumUtil::FromString<CryptoHashFunction>(std::string_view value) {
 	return static_cast<CryptoHashFunction>(StringUtil::StringToEnum(GetCryptoHashFunctionValues(), 3, "CryptoHashFunction", value));
+}
+
+const StringUtil::EnumStringLiteral *GetCsvSniffDecodeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(CsvSniffDecode::STRINGS), "STRINGS" },
+		{ static_cast<uint32_t>(CsvSniffDecode::CHECK), "CHECK" },
+		{ static_cast<uint32_t>(CsvSniffDecode::SKIP), "SKIP" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<CsvSniffDecode>(CsvSniffDecode value) {
+	return StringUtil::EnumToString(GetCsvSniffDecodeValues(), 3, "CsvSniffDecode", static_cast<uint32_t>(value));
+}
+
+template<>
+CsvSniffDecode EnumUtil::FromString<CsvSniffDecode>(std::string_view value) {
+	return static_cast<CsvSniffDecode>(StringUtil::StringToEnum(GetCsvSniffDecodeValues(), 3, "CsvSniffDecode", value));
 }
 
 const StringUtil::EnumStringLiteral *GetDataFileTypeValues() {
@@ -1812,7 +2184,7 @@ const char* EnumUtil::ToChars<DataFileType>(DataFileType value) {
 }
 
 template<>
-DataFileType EnumUtil::FromString<DataFileType>(const char *value) {
+DataFileType EnumUtil::FromString<DataFileType>(std::string_view value) {
 	return static_cast<DataFileType>(StringUtil::StringToEnum(GetDataFileTypeValues(), 5, "DataFileType", value));
 }
 
@@ -1831,7 +2203,7 @@ const char* EnumUtil::ToChars<DateCastResult>(DateCastResult value) {
 }
 
 template<>
-DateCastResult EnumUtil::FromString<DateCastResult>(const char *value) {
+DateCastResult EnumUtil::FromString<DateCastResult>(std::string_view value) {
 	return static_cast<DateCastResult>(StringUtil::StringToEnum(GetDateCastResultValues(), 3, "DateCastResult", value));
 }
 
@@ -1872,7 +2244,7 @@ const char* EnumUtil::ToChars<DatePartSpecifier>(DatePartSpecifier value) {
 }
 
 template<>
-DatePartSpecifier EnumUtil::FromString<DatePartSpecifier>(const char *value) {
+DatePartSpecifier EnumUtil::FromString<DatePartSpecifier>(std::string_view value) {
 	return static_cast<DatePartSpecifier>(StringUtil::StringToEnum(GetDatePartSpecifierValues(), 25, "DatePartSpecifier", value));
 }
 
@@ -1891,7 +2263,7 @@ const char* EnumUtil::ToChars<DebugInitialize>(DebugInitialize value) {
 }
 
 template<>
-DebugInitialize EnumUtil::FromString<DebugInitialize>(const char *value) {
+DebugInitialize EnumUtil::FromString<DebugInitialize>(std::string_view value) {
 	return static_cast<DebugInitialize>(StringUtil::StringToEnum(GetDebugInitializeValues(), 3, "DebugInitialize", value));
 }
 
@@ -1910,7 +2282,7 @@ const char* EnumUtil::ToChars<DebugOrderVerification>(DebugOrderVerification val
 }
 
 template<>
-DebugOrderVerification EnumUtil::FromString<DebugOrderVerification>(const char *value) {
+DebugOrderVerification EnumUtil::FromString<DebugOrderVerification>(std::string_view value) {
 	return static_cast<DebugOrderVerification>(StringUtil::StringToEnum(GetDebugOrderVerificationValues(), 3, "DebugOrderVerification", value));
 }
 
@@ -1929,7 +2301,7 @@ const char* EnumUtil::ToChars<DebugProgressVerification>(DebugProgressVerificati
 }
 
 template<>
-DebugProgressVerification EnumUtil::FromString<DebugProgressVerification>(const char *value) {
+DebugProgressVerification EnumUtil::FromString<DebugProgressVerification>(std::string_view value) {
 	return static_cast<DebugProgressVerification>(StringUtil::StringToEnum(GetDebugProgressVerificationValues(), 3, "DebugProgressVerification", value));
 }
 
@@ -1953,7 +2325,7 @@ const char* EnumUtil::ToChars<DebugStatementVerification>(DebugStatementVerifica
 }
 
 template<>
-DebugStatementVerification EnumUtil::FromString<DebugStatementVerification>(const char *value) {
+DebugStatementVerification EnumUtil::FromString<DebugStatementVerification>(std::string_view value) {
 	return static_cast<DebugStatementVerification>(StringUtil::StringToEnum(GetDebugStatementVerificationValues(), 8, "DebugStatementVerification", value));
 }
 
@@ -1977,7 +2349,7 @@ const char* EnumUtil::ToChars<DebugVectorVerification>(DebugVectorVerification v
 }
 
 template<>
-DebugVectorVerification EnumUtil::FromString<DebugVectorVerification>(const char *value) {
+DebugVectorVerification EnumUtil::FromString<DebugVectorVerification>(std::string_view value) {
 	return static_cast<DebugVectorVerification>(StringUtil::StringToEnum(GetDebugVectorVerificationValues(), 8, "DebugVectorVerification", value));
 }
 
@@ -1999,7 +2371,7 @@ const char* EnumUtil::ToChars<DebugVerificationMode>(DebugVerificationMode value
 }
 
 template<>
-DebugVerificationMode EnumUtil::FromString<DebugVerificationMode>(const char *value) {
+DebugVerificationMode EnumUtil::FromString<DebugVerificationMode>(std::string_view value) {
 	return static_cast<DebugVerificationMode>(StringUtil::StringToEnum(GetDebugVerificationModeValues(), 6, "DebugVerificationMode", value));
 }
 
@@ -2019,7 +2391,7 @@ const char* EnumUtil::ToChars<DecimalBitWidth>(DecimalBitWidth value) {
 }
 
 template<>
-DecimalBitWidth EnumUtil::FromString<DecimalBitWidth>(const char *value) {
+DecimalBitWidth EnumUtil::FromString<DecimalBitWidth>(std::string_view value) {
 	return static_cast<DecimalBitWidth>(StringUtil::StringToEnum(GetDecimalBitWidthValues(), 4, "DecimalBitWidth", value));
 }
 
@@ -2040,7 +2412,7 @@ const char* EnumUtil::ToChars<DecimalRounding>(DecimalRounding value) {
 }
 
 template<>
-DecimalRounding EnumUtil::FromString<DecimalRounding>(const char *value) {
+DecimalRounding EnumUtil::FromString<DecimalRounding>(std::string_view value) {
 	return static_cast<DecimalRounding>(StringUtil::StringToEnum(GetDecimalRoundingValues(), 5, "DecimalRounding", value));
 }
 
@@ -2061,7 +2433,7 @@ const char* EnumUtil::ToChars<DefaultOrderByNullType>(DefaultOrderByNullType val
 }
 
 template<>
-DefaultOrderByNullType EnumUtil::FromString<DefaultOrderByNullType>(const char *value) {
+DefaultOrderByNullType EnumUtil::FromString<DefaultOrderByNullType>(std::string_view value) {
 	return static_cast<DefaultOrderByNullType>(StringUtil::StringToEnum(GetDefaultOrderByNullTypeValues(), 5, "DefaultOrderByNullType", value));
 }
 
@@ -2079,7 +2451,7 @@ const char* EnumUtil::ToChars<DeferredRuntimeFilterType>(DeferredRuntimeFilterTy
 }
 
 template<>
-DeferredRuntimeFilterType EnumUtil::FromString<DeferredRuntimeFilterType>(const char *value) {
+DeferredRuntimeFilterType EnumUtil::FromString<DeferredRuntimeFilterType>(std::string_view value) {
 	return static_cast<DeferredRuntimeFilterType>(StringUtil::StringToEnum(GetDeferredRuntimeFilterTypeValues(), 2, "DeferredRuntimeFilterType", value));
 }
 
@@ -2098,7 +2470,7 @@ const char* EnumUtil::ToChars<DeleteIdState>(DeleteIdState value) {
 }
 
 template<>
-DeleteIdState EnumUtil::FromString<DeleteIdState>(const char *value) {
+DeleteIdState EnumUtil::FromString<DeleteIdState>(std::string_view value) {
 	return static_cast<DeleteIdState>(StringUtil::StringToEnum(GetDeleteIdStateValues(), 3, "DeleteIdState", value));
 }
 
@@ -2116,7 +2488,7 @@ const char* EnumUtil::ToChars<DependencyEntryType>(DependencyEntryType value) {
 }
 
 template<>
-DependencyEntryType EnumUtil::FromString<DependencyEntryType>(const char *value) {
+DependencyEntryType EnumUtil::FromString<DependencyEntryType>(std::string_view value) {
 	return static_cast<DependencyEntryType>(StringUtil::StringToEnum(GetDependencyEntryTypeValues(), 2, "DependencyEntryType", value));
 }
 
@@ -2135,7 +2507,7 @@ const char* EnumUtil::ToChars<DeprecatedIndexType>(DeprecatedIndexType value) {
 }
 
 template<>
-DeprecatedIndexType EnumUtil::FromString<DeprecatedIndexType>(const char *value) {
+DeprecatedIndexType EnumUtil::FromString<DeprecatedIndexType>(std::string_view value) {
 	return static_cast<DeprecatedIndexType>(StringUtil::StringToEnum(GetDeprecatedIndexTypeValues(), 3, "DeprecatedIndexType", value));
 }
 
@@ -2143,19 +2515,20 @@ const StringUtil::EnumStringLiteral *GetDestroyBufferUponValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(DestroyBufferUpon::BLOCK), "BLOCK" },
 		{ static_cast<uint32_t>(DestroyBufferUpon::EVICTION), "EVICTION" },
-		{ static_cast<uint32_t>(DestroyBufferUpon::UNPIN), "UNPIN" }
+		{ static_cast<uint32_t>(DestroyBufferUpon::UNPIN), "UNPIN" },
+		{ static_cast<uint32_t>(DestroyBufferUpon::KEEP_COPY), "KEEP_COPY" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<DestroyBufferUpon>(DestroyBufferUpon value) {
-	return StringUtil::EnumToString(GetDestroyBufferUponValues(), 3, "DestroyBufferUpon", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetDestroyBufferUponValues(), 4, "DestroyBufferUpon", static_cast<uint32_t>(value));
 }
 
 template<>
-DestroyBufferUpon EnumUtil::FromString<DestroyBufferUpon>(const char *value) {
-	return static_cast<DestroyBufferUpon>(StringUtil::StringToEnum(GetDestroyBufferUponValues(), 3, "DestroyBufferUpon", value));
+DestroyBufferUpon EnumUtil::FromString<DestroyBufferUpon>(std::string_view value) {
+	return static_cast<DestroyBufferUpon>(StringUtil::StringToEnum(GetDestroyBufferUponValues(), 4, "DestroyBufferUpon", value));
 }
 
 const StringUtil::EnumStringLiteral *GetDialectCompatibilityModeValues() {
@@ -2172,8 +2545,28 @@ const char* EnumUtil::ToChars<DialectCompatibilityMode>(DialectCompatibilityMode
 }
 
 template<>
-DialectCompatibilityMode EnumUtil::FromString<DialectCompatibilityMode>(const char *value) {
+DialectCompatibilityMode EnumUtil::FromString<DialectCompatibilityMode>(std::string_view value) {
 	return static_cast<DialectCompatibilityMode>(StringUtil::StringToEnum(GetDialectCompatibilityModeValues(), 2, "DialectCompatibilityMode", value));
+}
+
+const StringUtil::EnumStringLiteral *GetDiscardTargetValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(DiscardTarget::ALL), "ALL" },
+		{ static_cast<uint32_t>(DiscardTarget::PLANS), "PLANS" },
+		{ static_cast<uint32_t>(DiscardTarget::SEQUENCES), "SEQUENCES" },
+		{ static_cast<uint32_t>(DiscardTarget::TEMP), "TEMP" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<DiscardTarget>(DiscardTarget value) {
+	return StringUtil::EnumToString(GetDiscardTargetValues(), 4, "DiscardTarget", static_cast<uint32_t>(value));
+}
+
+template<>
+DiscardTarget EnumUtil::FromString<DiscardTarget>(std::string_view value) {
+	return static_cast<DiscardTarget>(StringUtil::StringToEnum(GetDiscardTargetValues(), 4, "DiscardTarget", value));
 }
 
 const StringUtil::EnumStringLiteral *GetDistinctCountSourceValues() {
@@ -2193,7 +2586,7 @@ const char* EnumUtil::ToChars<DistinctCountSource>(DistinctCountSource value) {
 }
 
 template<>
-DistinctCountSource EnumUtil::FromString<DistinctCountSource>(const char *value) {
+DistinctCountSource EnumUtil::FromString<DistinctCountSource>(std::string_view value) {
 	return static_cast<DistinctCountSource>(StringUtil::StringToEnum(GetDistinctCountSourceValues(), 5, "DistinctCountSource", value));
 }
 
@@ -2211,7 +2604,7 @@ const char* EnumUtil::ToChars<DistinctType>(DistinctType value) {
 }
 
 template<>
-DistinctType EnumUtil::FromString<DistinctType>(const char *value) {
+DistinctType EnumUtil::FromString<DistinctType>(std::string_view value) {
 	return static_cast<DistinctType>(StringUtil::StringToEnum(GetDistinctTypeValues(), 2, "DistinctType", value));
 }
 
@@ -2229,7 +2622,7 @@ const char* EnumUtil::ToChars<DistinctnessPropagation>(DistinctnessPropagation v
 }
 
 template<>
-DistinctnessPropagation EnumUtil::FromString<DistinctnessPropagation>(const char *value) {
+DistinctnessPropagation EnumUtil::FromString<DistinctnessPropagation>(std::string_view value) {
 	return static_cast<DistinctnessPropagation>(StringUtil::StringToEnum(GetDistinctnessPropagationValues(), 2, "DistinctnessPropagation", value));
 }
 
@@ -2250,7 +2643,7 @@ const char* EnumUtil::ToChars<ErrorType>(ErrorType value) {
 }
 
 template<>
-ErrorType EnumUtil::FromString<ErrorType>(const char *value) {
+ErrorType EnumUtil::FromString<ErrorType>(std::string_view value) {
 	return static_cast<ErrorType>(StringUtil::StringToEnum(GetErrorTypeValues(), 5, "ErrorType", value));
 }
 
@@ -2269,7 +2662,7 @@ const char* EnumUtil::ToChars<ExceptionFormatValueType>(ExceptionFormatValueType
 }
 
 template<>
-ExceptionFormatValueType EnumUtil::FromString<ExceptionFormatValueType>(const char *value) {
+ExceptionFormatValueType EnumUtil::FromString<ExceptionFormatValueType>(std::string_view value) {
 	return static_cast<ExceptionFormatValueType>(StringUtil::StringToEnum(GetExceptionFormatValueTypeValues(), 3, "ExceptionFormatValueType", value));
 }
 
@@ -2330,8 +2723,26 @@ const char* EnumUtil::ToChars<ExceptionType>(ExceptionType value) {
 }
 
 template<>
-ExceptionType EnumUtil::FromString<ExceptionType>(const char *value) {
+ExceptionType EnumUtil::FromString<ExceptionType>(std::string_view value) {
 	return static_cast<ExceptionType>(StringUtil::StringToEnum(GetExceptionTypeValues(), 45, "ExceptionType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetExplainFormatShapeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(ExplainFormatShape::CLI), "CLI" },
+		{ static_cast<uint32_t>(ExplainFormatShape::SERVER), "SERVER" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<ExplainFormatShape>(ExplainFormatShape value) {
+	return StringUtil::EnumToString(GetExplainFormatShapeValues(), 2, "ExplainFormatShape", static_cast<uint32_t>(value));
+}
+
+template<>
+ExplainFormatShape EnumUtil::FromString<ExplainFormatShape>(std::string_view value) {
+	return static_cast<ExplainFormatShape>(StringUtil::StringToEnum(GetExplainFormatShapeValues(), 2, "ExplainFormatShape", value));
 }
 
 const StringUtil::EnumStringLiteral *GetExplainOutputTypeValues() {
@@ -2349,7 +2760,7 @@ const char* EnumUtil::ToChars<ExplainOutputType>(ExplainOutputType value) {
 }
 
 template<>
-ExplainOutputType EnumUtil::FromString<ExplainOutputType>(const char *value) {
+ExplainOutputType EnumUtil::FromString<ExplainOutputType>(std::string_view value) {
 	return static_cast<ExplainOutputType>(StringUtil::StringToEnum(GetExplainOutputTypeValues(), 3, "ExplainOutputType", value));
 }
 
@@ -2368,27 +2779,8 @@ const char* EnumUtil::ToChars<ExplainType>(ExplainType value) {
 }
 
 template<>
-ExplainType EnumUtil::FromString<ExplainType>(const char *value) {
+ExplainType EnumUtil::FromString<ExplainType>(std::string_view value) {
 	return static_cast<ExplainType>(StringUtil::StringToEnum(GetExplainTypeValues(), 3, "ExplainType", value));
-}
-
-const StringUtil::EnumStringLiteral *GetExponentTypeValues() {
-	static constexpr StringUtil::EnumStringLiteral values[] {
-		{ static_cast<uint32_t>(ExponentType::NONE), "NONE" },
-		{ static_cast<uint32_t>(ExponentType::POSITIVE), "POSITIVE" },
-		{ static_cast<uint32_t>(ExponentType::NEGATIVE), "NEGATIVE" }
-	};
-	return values;
-}
-
-template<>
-const char* EnumUtil::ToChars<ExponentType>(ExponentType value) {
-	return StringUtil::EnumToString(GetExponentTypeValues(), 3, "ExponentType", static_cast<uint32_t>(value));
-}
-
-template<>
-ExponentType EnumUtil::FromString<ExponentType>(const char *value) {
-	return static_cast<ExponentType>(StringUtil::StringToEnum(GetExponentTypeValues(), 3, "ExponentType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetExpressionClassValues() {
@@ -2417,9 +2809,7 @@ const StringUtil::EnumStringLiteral *GetExpressionClassValues() {
 		{ static_cast<uint32_t>(ExpressionClass::PATTERN), "PATTERN" },
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_AGGREGATE), "BOUND_AGGREGATE" },
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_CASE), "BOUND_CASE" },
-		{ static_cast<uint32_t>(ExpressionClass::LEGACY_BOUND_CAST), "LEGACY_BOUND_CAST" },
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_COLUMN_REF), "BOUND_COLUMN_REF" },
-		{ static_cast<uint32_t>(ExpressionClass::LEGACY_BOUND_COMPARISON), "LEGACY_BOUND_COMPARISON" },
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_CONJUNCTION), "BOUND_CONJUNCTION" },
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_CONSTANT), "BOUND_CONSTANT" },
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_DEFAULT), "BOUND_DEFAULT" },
@@ -2429,7 +2819,6 @@ const StringUtil::EnumStringLiteral *GetExpressionClassValues() {
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_REF), "BOUND_REF" },
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_SUBQUERY), "BOUND_SUBQUERY" },
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_WINDOW), "BOUND_WINDOW" },
-		{ static_cast<uint32_t>(ExpressionClass::LEGACY_BOUND_BETWEEN), "LEGACY_BOUND_BETWEEN" },
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_UNNEST), "BOUND_UNNEST" },
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_LAMBDA), "BOUND_LAMBDA" },
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_LAMBDA_REF), "BOUND_LAMBDA_REF" },
@@ -2441,31 +2830,12 @@ const StringUtil::EnumStringLiteral *GetExpressionClassValues() {
 
 template<>
 const char* EnumUtil::ToChars<ExpressionClass>(ExpressionClass value) {
-	return StringUtil::EnumToString(GetExpressionClassValues(), 42, "ExpressionClass", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetExpressionClassValues(), 39, "ExpressionClass", static_cast<uint32_t>(value));
 }
 
 template<>
-ExpressionClass EnumUtil::FromString<ExpressionClass>(const char *value) {
-	return static_cast<ExpressionClass>(StringUtil::StringToEnum(GetExpressionClassValues(), 42, "ExpressionClass", value));
-}
-
-const StringUtil::EnumStringLiteral *GetExpressionDepthKindValues() {
-	static constexpr StringUtil::EnumStringLiteral values[] {
-		{ static_cast<uint32_t>(ExpressionDepthKind::NONE), "NONE" },
-		{ static_cast<uint32_t>(ExpressionDepthKind::NESTING), "NESTING" },
-		{ static_cast<uint32_t>(ExpressionDepthKind::CHAIN), "CHAIN" }
-	};
-	return values;
-}
-
-template<>
-const char* EnumUtil::ToChars<ExpressionDepthKind>(ExpressionDepthKind value) {
-	return StringUtil::EnumToString(GetExpressionDepthKindValues(), 3, "ExpressionDepthKind", static_cast<uint32_t>(value));
-}
-
-template<>
-ExpressionDepthKind EnumUtil::FromString<ExpressionDepthKind>(const char *value) {
-	return static_cast<ExpressionDepthKind>(StringUtil::StringToEnum(GetExpressionDepthKindValues(), 3, "ExpressionDepthKind", value));
+ExpressionClass EnumUtil::FromString<ExpressionClass>(std::string_view value) {
+	return static_cast<ExpressionClass>(StringUtil::StringToEnum(GetExpressionClassValues(), 39, "ExpressionClass", value));
 }
 
 const StringUtil::EnumStringLiteral *GetExpressionTailTypeValues() {
@@ -2485,7 +2855,7 @@ const char* EnumUtil::ToChars<ExpressionTailType>(ExpressionTailType value) {
 }
 
 template<>
-ExpressionTailType EnumUtil::FromString<ExpressionTailType>(const char *value) {
+ExpressionTailType EnumUtil::FromString<ExpressionTailType>(std::string_view value) {
 	return static_cast<ExpressionTailType>(StringUtil::StringToEnum(GetExpressionTailTypeValues(), 5, "ExpressionTailType", value));
 }
 
@@ -2581,7 +2951,7 @@ const char* EnumUtil::ToChars<ExpressionType>(ExpressionType value) {
 }
 
 template<>
-ExpressionType EnumUtil::FromString<ExpressionType>(const char *value) {
+ExpressionType EnumUtil::FromString<ExpressionType>(std::string_view value) {
 	return static_cast<ExpressionType>(StringUtil::StringToEnum(GetExpressionTypeValues(), 80, "ExpressionType", value));
 }
 
@@ -2601,7 +2971,7 @@ const char* EnumUtil::ToChars<ExtensionABIType>(ExtensionABIType value) {
 }
 
 template<>
-ExtensionABIType EnumUtil::FromString<ExtensionABIType>(const char *value) {
+ExtensionABIType EnumUtil::FromString<ExtensionABIType>(std::string_view value) {
 	return static_cast<ExtensionABIType>(StringUtil::StringToEnum(GetExtensionABITypeValues(), 4, "ExtensionABIType", value));
 }
 
@@ -2622,7 +2992,7 @@ const char* EnumUtil::ToChars<ExtensionInstallMode>(ExtensionInstallMode value) 
 }
 
 template<>
-ExtensionInstallMode EnumUtil::FromString<ExtensionInstallMode>(const char *value) {
+ExtensionInstallMode EnumUtil::FromString<ExtensionInstallMode>(std::string_view value) {
 	return static_cast<ExtensionInstallMode>(StringUtil::StringToEnum(GetExtensionInstallModeValues(), 5, "ExtensionInstallMode", value));
 }
 
@@ -2641,7 +3011,7 @@ const char* EnumUtil::ToChars<ExtensionLoadResult>(ExtensionLoadResult value) {
 }
 
 template<>
-ExtensionLoadResult EnumUtil::FromString<ExtensionLoadResult>(const char *value) {
+ExtensionLoadResult EnumUtil::FromString<ExtensionLoadResult>(std::string_view value) {
 	return static_cast<ExtensionLoadResult>(StringUtil::StringToEnum(GetExtensionLoadResultValues(), 3, "ExtensionLoadResult", value));
 }
 
@@ -2661,7 +3031,7 @@ const char* EnumUtil::ToChars<ExtensionRepositoryAccess>(ExtensionRepositoryAcce
 }
 
 template<>
-ExtensionRepositoryAccess EnumUtil::FromString<ExtensionRepositoryAccess>(const char *value) {
+ExtensionRepositoryAccess EnumUtil::FromString<ExtensionRepositoryAccess>(std::string_view value) {
 	return static_cast<ExtensionRepositoryAccess>(StringUtil::StringToEnum(GetExtensionRepositoryAccessValues(), 4, "ExtensionRepositoryAccess", value));
 }
 
@@ -2679,7 +3049,7 @@ const char* EnumUtil::ToChars<ExtensionRepositoryHostCaller>(ExtensionRepository
 }
 
 template<>
-ExtensionRepositoryHostCaller EnumUtil::FromString<ExtensionRepositoryHostCaller>(const char *value) {
+ExtensionRepositoryHostCaller EnumUtil::FromString<ExtensionRepositoryHostCaller>(std::string_view value) {
 	return static_cast<ExtensionRepositoryHostCaller>(StringUtil::StringToEnum(GetExtensionRepositoryHostCallerValues(), 2, "ExtensionRepositoryHostCaller", value));
 }
 
@@ -2698,7 +3068,7 @@ const char* EnumUtil::ToChars<ExtensionRepositoryType>(ExtensionRepositoryType v
 }
 
 template<>
-ExtensionRepositoryType EnumUtil::FromString<ExtensionRepositoryType>(const char *value) {
+ExtensionRepositoryType EnumUtil::FromString<ExtensionRepositoryType>(std::string_view value) {
 	return static_cast<ExtensionRepositoryType>(StringUtil::StringToEnum(GetExtensionRepositoryTypeValues(), 3, "ExtensionRepositoryType", value));
 }
 
@@ -2726,7 +3096,7 @@ const char* EnumUtil::ToChars<ExtensionUpdateResultTag>(ExtensionUpdateResultTag
 }
 
 template<>
-ExtensionUpdateResultTag EnumUtil::FromString<ExtensionUpdateResultTag>(const char *value) {
+ExtensionUpdateResultTag EnumUtil::FromString<ExtensionUpdateResultTag>(std::string_view value) {
 	return static_cast<ExtensionUpdateResultTag>(StringUtil::StringToEnum(GetExtensionUpdateResultTagValues(), 12, "ExtensionUpdateResultTag", value));
 }
 
@@ -2745,7 +3115,7 @@ const char* EnumUtil::ToChars<ExternalFileCacheRequestSizing>(ExternalFileCacheR
 }
 
 template<>
-ExternalFileCacheRequestSizing EnumUtil::FromString<ExternalFileCacheRequestSizing>(const char *value) {
+ExternalFileCacheRequestSizing EnumUtil::FromString<ExternalFileCacheRequestSizing>(std::string_view value) {
 	return static_cast<ExternalFileCacheRequestSizing>(StringUtil::StringToEnum(GetExternalFileCacheRequestSizingValues(), 3, "ExternalFileCacheRequestSizing", value));
 }
 
@@ -2764,7 +3134,7 @@ const char* EnumUtil::ToChars<ExternalResourceOperation>(ExternalResourceOperati
 }
 
 template<>
-ExternalResourceOperation EnumUtil::FromString<ExternalResourceOperation>(const char *value) {
+ExternalResourceOperation EnumUtil::FromString<ExternalResourceOperation>(std::string_view value) {
 	return static_cast<ExternalResourceOperation>(StringUtil::StringToEnum(GetExternalResourceOperationValues(), 3, "ExternalResourceOperation", value));
 }
 
@@ -2772,19 +3142,20 @@ const StringUtil::EnumStringLiteral *GetExtraDropInfoTypeValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(ExtraDropInfoType::INVALID), "INVALID" },
 		{ static_cast<uint32_t>(ExtraDropInfoType::SECRET_INFO), "SECRET_INFO" },
-		{ static_cast<uint32_t>(ExtraDropInfoType::TRIGGER_INFO), "TRIGGER_INFO" }
+		{ static_cast<uint32_t>(ExtraDropInfoType::TRIGGER_INFO), "TRIGGER_INFO" },
+		{ static_cast<uint32_t>(ExtraDropInfoType::DISCARD_INFO), "DISCARD_INFO" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<ExtraDropInfoType>(ExtraDropInfoType value) {
-	return StringUtil::EnumToString(GetExtraDropInfoTypeValues(), 3, "ExtraDropInfoType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetExtraDropInfoTypeValues(), 4, "ExtraDropInfoType", static_cast<uint32_t>(value));
 }
 
 template<>
-ExtraDropInfoType EnumUtil::FromString<ExtraDropInfoType>(const char *value) {
-	return static_cast<ExtraDropInfoType>(StringUtil::StringToEnum(GetExtraDropInfoTypeValues(), 3, "ExtraDropInfoType", value));
+ExtraDropInfoType EnumUtil::FromString<ExtraDropInfoType>(std::string_view value) {
+	return static_cast<ExtraDropInfoType>(StringUtil::StringToEnum(GetExtraDropInfoTypeValues(), 4, "ExtraDropInfoType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetExtraPersistentColumnDataTypeValues() {
@@ -2803,7 +3174,7 @@ const char* EnumUtil::ToChars<ExtraPersistentColumnDataType>(ExtraPersistentColu
 }
 
 template<>
-ExtraPersistentColumnDataType EnumUtil::FromString<ExtraPersistentColumnDataType>(const char *value) {
+ExtraPersistentColumnDataType EnumUtil::FromString<ExtraPersistentColumnDataType>(std::string_view value) {
 	return static_cast<ExtraPersistentColumnDataType>(StringUtil::StringToEnum(GetExtraPersistentColumnDataTypeValues(), 4, "ExtraPersistentColumnDataType", value));
 }
 
@@ -2823,8 +3194,27 @@ const char* EnumUtil::ToChars<FileBufferType>(FileBufferType value) {
 }
 
 template<>
-FileBufferType EnumUtil::FromString<FileBufferType>(const char *value) {
+FileBufferType EnumUtil::FromString<FileBufferType>(std::string_view value) {
 	return static_cast<FileBufferType>(StringUtil::StringToEnum(GetFileBufferTypeValues(), 4, "FileBufferType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetFileClaimValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(FileClaim::CLAIMED), "CLAIMED" },
+		{ static_cast<uint32_t>(FileClaim::DONE), "DONE" },
+		{ static_cast<uint32_t>(FileClaim::RETRY), "RETRY" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<FileClaim>(FileClaim value) {
+	return StringUtil::EnumToString(GetFileClaimValues(), 3, "FileClaim", static_cast<uint32_t>(value));
+}
+
+template<>
+FileClaim EnumUtil::FromString<FileClaim>(std::string_view value) {
+	return static_cast<FileClaim>(StringUtil::StringToEnum(GetFileClaimValues(), 3, "FileClaim", value));
 }
 
 const StringUtil::EnumStringLiteral *GetFileExpandResultValues() {
@@ -2842,7 +3232,7 @@ const char* EnumUtil::ToChars<FileExpandResult>(FileExpandResult value) {
 }
 
 template<>
-FileExpandResult EnumUtil::FromString<FileExpandResult>(const char *value) {
+FileExpandResult EnumUtil::FromString<FileExpandResult>(std::string_view value) {
 	return static_cast<FileExpandResult>(StringUtil::StringToEnum(GetFileExpandResultValues(), 3, "FileExpandResult", value));
 }
 
@@ -2861,7 +3251,7 @@ const char* EnumUtil::ToChars<FileGlobOptions>(FileGlobOptions value) {
 }
 
 template<>
-FileGlobOptions EnumUtil::FromString<FileGlobOptions>(const char *value) {
+FileGlobOptions EnumUtil::FromString<FileGlobOptions>(std::string_view value) {
 	return static_cast<FileGlobOptions>(StringUtil::StringToEnum(GetFileGlobOptionsValues(), 3, "FileGlobOptions", value));
 }
 
@@ -2880,7 +3270,7 @@ const char* EnumUtil::ToChars<FileIOMode>(FileIOMode value) {
 }
 
 template<>
-FileIOMode EnumUtil::FromString<FileIOMode>(const char *value) {
+FileIOMode EnumUtil::FromString<FileIOMode>(std::string_view value) {
 	return static_cast<FileIOMode>(StringUtil::StringToEnum(GetFileIOModeValues(), 3, "FileIOMode", value));
 }
 
@@ -2899,7 +3289,7 @@ const char* EnumUtil::ToChars<FileLockType>(FileLockType value) {
 }
 
 template<>
-FileLockType EnumUtil::FromString<FileLockType>(const char *value) {
+FileLockType EnumUtil::FromString<FileLockType>(std::string_view value) {
 	return static_cast<FileLockType>(StringUtil::StringToEnum(GetFileLockTypeValues(), 3, "FileLockType", value));
 }
 
@@ -2919,7 +3309,7 @@ const char* EnumUtil::ToChars<FileNameSegmentType>(FileNameSegmentType value) {
 }
 
 template<>
-FileNameSegmentType EnumUtil::FromString<FileNameSegmentType>(const char *value) {
+FileNameSegmentType EnumUtil::FromString<FileNameSegmentType>(std::string_view value) {
 	return static_cast<FileNameSegmentType>(StringUtil::StringToEnum(GetFileNameSegmentTypeValues(), 4, "FileNameSegmentType", value));
 }
 
@@ -2938,8 +3328,26 @@ const char* EnumUtil::ToChars<FileSyncMode>(FileSyncMode value) {
 }
 
 template<>
-FileSyncMode EnumUtil::FromString<FileSyncMode>(const char *value) {
+FileSyncMode EnumUtil::FromString<FileSyncMode>(std::string_view value) {
 	return static_cast<FileSyncMode>(StringUtil::StringToEnum(GetFileSyncModeValues(), 3, "FileSyncMode", value));
+}
+
+const StringUtil::EnumStringLiteral *GetFileSyncParallelismValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(FileSyncParallelism::SERIAL), "SERIAL" },
+		{ static_cast<uint32_t>(FileSyncParallelism::PARALLEL), "PARALLEL" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<FileSyncParallelism>(FileSyncParallelism value) {
+	return StringUtil::EnumToString(GetFileSyncParallelismValues(), 2, "FileSyncParallelism", static_cast<uint32_t>(value));
+}
+
+template<>
+FileSyncParallelism EnumUtil::FromString<FileSyncParallelism>(std::string_view value) {
+	return static_cast<FileSyncParallelism>(StringUtil::StringToEnum(GetFileSyncParallelismValues(), 2, "FileSyncParallelism", value));
 }
 
 const StringUtil::EnumStringLiteral *GetFileWriteModeValues() {
@@ -2957,7 +3365,7 @@ const char* EnumUtil::ToChars<FileWriteMode>(FileWriteMode value) {
 }
 
 template<>
-FileWriteMode EnumUtil::FromString<FileWriteMode>(const char *value) {
+FileWriteMode EnumUtil::FromString<FileWriteMode>(std::string_view value) {
 	return static_cast<FileWriteMode>(StringUtil::StringToEnum(GetFileWriteModeValues(), 3, "FileWriteMode", value));
 }
 
@@ -2978,8 +3386,28 @@ const char* EnumUtil::ToChars<FilterPropagateResult>(FilterPropagateResult value
 }
 
 template<>
-FilterPropagateResult EnumUtil::FromString<FilterPropagateResult>(const char *value) {
+FilterPropagateResult EnumUtil::FromString<FilterPropagateResult>(std::string_view value) {
 	return static_cast<FilterPropagateResult>(StringUtil::StringToEnum(GetFilterPropagateResultValues(), 5, "FilterPropagateResult", value));
+}
+
+const StringUtil::EnumStringLiteral *GetFilterReorderValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(FilterReorder::NEVER), "NEVER" },
+		{ static_cast<uint32_t>(FilterReorder::SAFE), "SAFE" },
+		{ static_cast<uint32_t>(FilterReorder::FAST), "FAST" },
+		{ static_cast<uint32_t>(FilterReorder::ALWAYS), "ALWAYS" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<FilterReorder>(FilterReorder value) {
+	return StringUtil::EnumToString(GetFilterReorderValues(), 4, "FilterReorder", static_cast<uint32_t>(value));
+}
+
+template<>
+FilterReorder EnumUtil::FromString<FilterReorder>(std::string_view value) {
+	return static_cast<FilterReorder>(StringUtil::StringToEnum(GetFilterReorderValues(), 4, "FilterReorder", value));
 }
 
 const StringUtil::EnumStringLiteral *GetForeignKeyTypeValues() {
@@ -2997,8 +3425,31 @@ const char* EnumUtil::ToChars<ForeignKeyType>(ForeignKeyType value) {
 }
 
 template<>
-ForeignKeyType EnumUtil::FromString<ForeignKeyType>(const char *value) {
+ForeignKeyType EnumUtil::FromString<ForeignKeyType>(std::string_view value) {
 	return static_cast<ForeignKeyType>(StringUtil::StringToEnum(GetForeignKeyTypeValues(), 3, "ForeignKeyType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetFormatArgumentTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(FormatArgumentType::BOOLEAN), "BOOLEAN" },
+		{ static_cast<uint32_t>(FormatArgumentType::BIGINT), "BIGINT" },
+		{ static_cast<uint32_t>(FormatArgumentType::UBIGINT), "UBIGINT" },
+		{ static_cast<uint32_t>(FormatArgumentType::HUGEINT), "HUGEINT" },
+		{ static_cast<uint32_t>(FormatArgumentType::UHUGEINT), "UHUGEINT" },
+		{ static_cast<uint32_t>(FormatArgumentType::DOUBLE), "DOUBLE" },
+		{ static_cast<uint32_t>(FormatArgumentType::STRING), "STRING" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<FormatArgumentType>(FormatArgumentType value) {
+	return StringUtil::EnumToString(GetFormatArgumentTypeValues(), 7, "FormatArgumentType", static_cast<uint32_t>(value));
+}
+
+template<>
+FormatArgumentType EnumUtil::FromString<FormatArgumentType>(std::string_view value) {
+	return static_cast<FormatArgumentType>(StringUtil::StringToEnum(GetFormatArgumentTypeValues(), 7, "FormatArgumentType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetFunctionCollationHandlingValues() {
@@ -3017,7 +3468,7 @@ const char* EnumUtil::ToChars<FunctionCollationHandling>(FunctionCollationHandli
 }
 
 template<>
-FunctionCollationHandling EnumUtil::FromString<FunctionCollationHandling>(const char *value) {
+FunctionCollationHandling EnumUtil::FromString<FunctionCollationHandling>(std::string_view value) {
 	return static_cast<FunctionCollationHandling>(StringUtil::StringToEnum(GetFunctionCollationHandlingValues(), 4, "FunctionCollationHandling", value));
 }
 
@@ -3035,7 +3486,7 @@ const char* EnumUtil::ToChars<FunctionErrors>(FunctionErrors value) {
 }
 
 template<>
-FunctionErrors EnumUtil::FromString<FunctionErrors>(const char *value) {
+FunctionErrors EnumUtil::FromString<FunctionErrors>(std::string_view value) {
 	return static_cast<FunctionErrors>(StringUtil::StringToEnum(GetFunctionErrorsValues(), 2, "FunctionErrors", value));
 }
 
@@ -3057,7 +3508,7 @@ const char* EnumUtil::ToChars<FunctionKind>(FunctionKind value) {
 }
 
 template<>
-FunctionKind EnumUtil::FromString<FunctionKind>(const char *value) {
+FunctionKind EnumUtil::FromString<FunctionKind>(std::string_view value) {
 	return static_cast<FunctionKind>(StringUtil::StringToEnum(GetFunctionKindValues(), 6, "FunctionKind", value));
 }
 
@@ -3075,7 +3526,7 @@ const char* EnumUtil::ToChars<FunctionNullHandling>(FunctionNullHandling value) 
 }
 
 template<>
-FunctionNullHandling EnumUtil::FromString<FunctionNullHandling>(const char *value) {
+FunctionNullHandling EnumUtil::FromString<FunctionNullHandling>(std::string_view value) {
 	return static_cast<FunctionNullHandling>(StringUtil::StringToEnum(GetFunctionNullHandlingValues(), 2, "FunctionNullHandling", value));
 }
 
@@ -3096,7 +3547,7 @@ const char* EnumUtil::ToChars<FunctionParameterKind>(FunctionParameterKind value
 }
 
 template<>
-FunctionParameterKind EnumUtil::FromString<FunctionParameterKind>(const char *value) {
+FunctionParameterKind EnumUtil::FromString<FunctionParameterKind>(std::string_view value) {
 	return static_cast<FunctionParameterKind>(StringUtil::StringToEnum(GetFunctionParameterKindValues(), 5, "FunctionParameterKind", value));
 }
 
@@ -3104,19 +3555,20 @@ const StringUtil::EnumStringLiteral *GetFunctionStabilityValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(FunctionStability::CONSISTENT), "CONSISTENT" },
 		{ static_cast<uint32_t>(FunctionStability::VOLATILE), "VOLATILE" },
-		{ static_cast<uint32_t>(FunctionStability::CONSISTENT_WITHIN_QUERY), "CONSISTENT_WITHIN_QUERY" }
+		{ static_cast<uint32_t>(FunctionStability::CONSISTENT_WITHIN_QUERY), "CONSISTENT_WITHIN_QUERY" },
+		{ static_cast<uint32_t>(FunctionStability::CONSISTENT_WITHIN_SETTINGS), "CONSISTENT_WITHIN_SETTINGS" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<FunctionStability>(FunctionStability value) {
-	return StringUtil::EnumToString(GetFunctionStabilityValues(), 3, "FunctionStability", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetFunctionStabilityValues(), 4, "FunctionStability", static_cast<uint32_t>(value));
 }
 
 template<>
-FunctionStability EnumUtil::FromString<FunctionStability>(const char *value) {
-	return static_cast<FunctionStability>(StringUtil::StringToEnum(GetFunctionStabilityValues(), 3, "FunctionStability", value));
+FunctionStability EnumUtil::FromString<FunctionStability>(std::string_view value) {
+	return static_cast<FunctionStability>(StringUtil::StringToEnum(GetFunctionStabilityValues(), 4, "FunctionStability", value));
 }
 
 const StringUtil::EnumStringLiteral *GetGateStatusValues() {
@@ -3133,7 +3585,7 @@ const char* EnumUtil::ToChars<GateStatus>(GateStatus value) {
 }
 
 template<>
-GateStatus EnumUtil::FromString<GateStatus>(const char *value) {
+GateStatus EnumUtil::FromString<GateStatus>(std::string_view value) {
 	return static_cast<GateStatus>(StringUtil::StringToEnum(GetGateStatusValues(), 2, "GateStatus", value));
 }
 
@@ -3151,7 +3603,7 @@ const char* EnumUtil::ToChars<GeometryModel>(GeometryModel value) {
 }
 
 template<>
-GeometryModel EnumUtil::FromString<GeometryModel>(const char *value) {
+GeometryModel EnumUtil::FromString<GeometryModel>(std::string_view value) {
 	return static_cast<GeometryModel>(StringUtil::StringToEnum(GetGeometryModelValues(), 2, "GeometryModel", value));
 }
 
@@ -3193,7 +3645,7 @@ const char* EnumUtil::ToChars<GeometryStorageType>(GeometryStorageType value) {
 }
 
 template<>
-GeometryStorageType EnumUtil::FromString<GeometryStorageType>(const char *value) {
+GeometryStorageType EnumUtil::FromString<GeometryStorageType>(std::string_view value) {
 	return static_cast<GeometryStorageType>(StringUtil::StringToEnum(GetGeometryStorageTypeValues(), 26, "GeometryStorageType", value));
 }
 
@@ -3217,32 +3669,8 @@ const char* EnumUtil::ToChars<GeometryType>(GeometryType value) {
 }
 
 template<>
-GeometryType EnumUtil::FromString<GeometryType>(const char *value) {
+GeometryType EnumUtil::FromString<GeometryType>(std::string_view value) {
 	return static_cast<GeometryType>(StringUtil::StringToEnum(GetGeometryTypeValues(), 8, "GeometryType", value));
-}
-
-const StringUtil::EnumStringLiteral *GetGrammarChangeTypeValues() {
-	static constexpr StringUtil::EnumStringLiteral values[] {
-		{ static_cast<uint32_t>(GrammarChangeType::ADD_RULE), "ADD_RULE" },
-		{ static_cast<uint32_t>(GrammarChangeType::ADD_CHOICE), "ADD_CHOICE" },
-		{ static_cast<uint32_t>(GrammarChangeType::PREPEND_CHOICE), "PREPEND_CHOICE" },
-		{ static_cast<uint32_t>(GrammarChangeType::REMOVE_CHOICE), "REMOVE_CHOICE" },
-		{ static_cast<uint32_t>(GrammarChangeType::REPLACE_CHOICE), "REPLACE_CHOICE" },
-		{ static_cast<uint32_t>(GrammarChangeType::REPLACE_RULE), "REPLACE_RULE" },
-		{ static_cast<uint32_t>(GrammarChangeType::SET_TRANSFORM), "SET_TRANSFORM" },
-		{ static_cast<uint32_t>(GrammarChangeType::ADD_TERMINAL_RULE_OVERRIDE), "ADD_TERMINAL_RULE_OVERRIDE" }
-	};
-	return values;
-}
-
-template<>
-const char* EnumUtil::ToChars<GrammarChangeType>(GrammarChangeType value) {
-	return StringUtil::EnumToString(GetGrammarChangeTypeValues(), 8, "GrammarChangeType", static_cast<uint32_t>(value));
-}
-
-template<>
-GrammarChangeType EnumUtil::FromString<GrammarChangeType>(const char *value) {
-	return static_cast<GrammarChangeType>(StringUtil::StringToEnum(GetGrammarChangeTypeValues(), 8, "GrammarChangeType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetGroupByExpressionInfoTypeValues() {
@@ -3262,7 +3690,7 @@ const char* EnumUtil::ToChars<GroupByExpressionInfoType>(GroupByExpressionInfoTy
 }
 
 template<>
-GroupByExpressionInfoType EnumUtil::FromString<GroupByExpressionInfoType>(const char *value) {
+GroupByExpressionInfoType EnumUtil::FromString<GroupByExpressionInfoType>(std::string_view value) {
 	return static_cast<GroupByExpressionInfoType>(StringUtil::StringToEnum(GetGroupByExpressionInfoTypeValues(), 5, "GroupByExpressionInfoType", value));
 }
 
@@ -3280,7 +3708,7 @@ const char* EnumUtil::ToChars<HLLStorageType>(HLLStorageType value) {
 }
 
 template<>
-HLLStorageType EnumUtil::FromString<HLLStorageType>(const char *value) {
+HLLStorageType EnumUtil::FromString<HLLStorageType>(std::string_view value) {
 	return static_cast<HLLStorageType>(StringUtil::StringToEnum(GetHLLStorageTypeValues(), 2, "HLLStorageType", value));
 }
 
@@ -3298,7 +3726,7 @@ const char* EnumUtil::ToChars<HTTPClientCachePolicy>(HTTPClientCachePolicy value
 }
 
 template<>
-HTTPClientCachePolicy EnumUtil::FromString<HTTPClientCachePolicy>(const char *value) {
+HTTPClientCachePolicy EnumUtil::FromString<HTTPClientCachePolicy>(std::string_view value) {
 	return static_cast<HTTPClientCachePolicy>(StringUtil::StringToEnum(GetHTTPClientCachePolicyValues(), 2, "HTTPClientCachePolicy", value));
 }
 
@@ -3320,7 +3748,7 @@ const char* EnumUtil::ToChars<HTTPRequestErrorType>(HTTPRequestErrorType value) 
 }
 
 template<>
-HTTPRequestErrorType EnumUtil::FromString<HTTPRequestErrorType>(const char *value) {
+HTTPRequestErrorType EnumUtil::FromString<HTTPRequestErrorType>(std::string_view value) {
 	return static_cast<HTTPRequestErrorType>(StringUtil::StringToEnum(GetHTTPRequestErrorTypeValues(), 6, "HTTPRequestErrorType", value));
 }
 
@@ -3338,7 +3766,7 @@ const char* EnumUtil::ToChars<HTTPRetryOutcomeOwner>(HTTPRetryOutcomeOwner value
 }
 
 template<>
-HTTPRetryOutcomeOwner EnumUtil::FromString<HTTPRetryOutcomeOwner>(const char *value) {
+HTTPRetryOutcomeOwner EnumUtil::FromString<HTTPRetryOutcomeOwner>(std::string_view value) {
 	return static_cast<HTTPRetryOutcomeOwner>(StringUtil::StringToEnum(GetHTTPRetryOutcomeOwnerValues(), 2, "HTTPRetryOutcomeOwner", value));
 }
 
@@ -3418,7 +3846,7 @@ const char* EnumUtil::ToChars<HTTPStatusCode>(HTTPStatusCode value) {
 }
 
 template<>
-HTTPStatusCode EnumUtil::FromString<HTTPStatusCode>(const char *value) {
+HTTPStatusCode EnumUtil::FromString<HTTPStatusCode>(std::string_view value) {
 	return static_cast<HTTPStatusCode>(StringUtil::StringToEnum(GetHTTPStatusCodeValues(), 64, "HTTPStatusCode", value));
 }
 
@@ -3438,7 +3866,7 @@ const char* EnumUtil::ToChars<HTTPTransportReusePolicy>(HTTPTransportReusePolicy
 }
 
 template<>
-HTTPTransportReusePolicy EnumUtil::FromString<HTTPTransportReusePolicy>(const char *value) {
+HTTPTransportReusePolicy EnumUtil::FromString<HTTPTransportReusePolicy>(std::string_view value) {
 	return static_cast<HTTPTransportReusePolicy>(StringUtil::StringToEnum(GetHTTPTransportReusePolicyValues(), 4, "HTTPTransportReusePolicy", value));
 }
 
@@ -3457,7 +3885,7 @@ const char* EnumUtil::ToChars<IdentifierCaseMode>(IdentifierCaseMode value) {
 }
 
 template<>
-IdentifierCaseMode EnumUtil::FromString<IdentifierCaseMode>(const char *value) {
+IdentifierCaseMode EnumUtil::FromString<IdentifierCaseMode>(std::string_view value) {
 	return static_cast<IdentifierCaseMode>(StringUtil::StringToEnum(GetIdentifierCaseModeValues(), 3, "IdentifierCaseMode", value));
 }
 
@@ -3477,7 +3905,7 @@ const char* EnumUtil::ToChars<ImplicitLateralSubqueries>(ImplicitLateralSubqueri
 }
 
 template<>
-ImplicitLateralSubqueries EnumUtil::FromString<ImplicitLateralSubqueries>(const char *value) {
+ImplicitLateralSubqueries EnumUtil::FromString<ImplicitLateralSubqueries>(std::string_view value) {
 	return static_cast<ImplicitLateralSubqueries>(StringUtil::StringToEnum(GetImplicitLateralSubqueriesValues(), 4, "ImplicitLateralSubqueries", value));
 }
 
@@ -3496,7 +3924,7 @@ const char* EnumUtil::ToChars<IndexAppendMode>(IndexAppendMode value) {
 }
 
 template<>
-IndexAppendMode EnumUtil::FromString<IndexAppendMode>(const char *value) {
+IndexAppendMode EnumUtil::FromString<IndexAppendMode>(std::string_view value) {
 	return static_cast<IndexAppendMode>(StringUtil::StringToEnum(GetIndexAppendModeValues(), 3, "IndexAppendMode", value));
 }
 
@@ -3516,7 +3944,7 @@ const char* EnumUtil::ToChars<IndexBindState>(IndexBindState value) {
 }
 
 template<>
-IndexBindState EnumUtil::FromString<IndexBindState>(const char *value) {
+IndexBindState EnumUtil::FromString<IndexBindState>(std::string_view value) {
 	return static_cast<IndexBindState>(StringUtil::StringToEnum(GetIndexBindStateValues(), 4, "IndexBindState", value));
 }
 
@@ -3534,7 +3962,7 @@ const char* EnumUtil::ToChars<IndexCheckpointMode>(IndexCheckpointMode value) {
 }
 
 template<>
-IndexCheckpointMode EnumUtil::FromString<IndexCheckpointMode>(const char *value) {
+IndexCheckpointMode EnumUtil::FromString<IndexCheckpointMode>(std::string_view value) {
 	return static_cast<IndexCheckpointMode>(StringUtil::StringToEnum(GetIndexCheckpointModeValues(), 2, "IndexCheckpointMode", value));
 }
 
@@ -3554,7 +3982,7 @@ const char* EnumUtil::ToChars<IndexConstraintType>(IndexConstraintType value) {
 }
 
 template<>
-IndexConstraintType EnumUtil::FromString<IndexConstraintType>(const char *value) {
+IndexConstraintType EnumUtil::FromString<IndexConstraintType>(std::string_view value) {
 	return static_cast<IndexConstraintType>(StringUtil::StringToEnum(GetIndexConstraintTypeValues(), 4, "IndexConstraintType", value));
 }
 
@@ -3573,28 +4001,8 @@ const char* EnumUtil::ToChars<IndexDeltaType>(IndexDeltaType value) {
 }
 
 template<>
-IndexDeltaType EnumUtil::FromString<IndexDeltaType>(const char *value) {
+IndexDeltaType EnumUtil::FromString<IndexDeltaType>(std::string_view value) {
 	return static_cast<IndexDeltaType>(StringUtil::StringToEnum(GetIndexDeltaTypeValues(), 3, "IndexDeltaType", value));
-}
-
-const StringUtil::EnumStringLiteral *GetInflateStatusValues() {
-	static constexpr StringUtil::EnumStringLiteral values[] {
-		{ static_cast<uint32_t>(InflateStatus::NEED_INPUT), "NEED_INPUT" },
-		{ static_cast<uint32_t>(InflateStatus::NEED_OUTPUT), "NEED_OUTPUT" },
-		{ static_cast<uint32_t>(InflateStatus::STREAM_END), "STREAM_END" },
-		{ static_cast<uint32_t>(InflateStatus::DATA_ERROR), "DATA_ERROR" }
-	};
-	return values;
-}
-
-template<>
-const char* EnumUtil::ToChars<InflateStatus>(InflateStatus value) {
-	return StringUtil::EnumToString(GetInflateStatusValues(), 4, "InflateStatus", static_cast<uint32_t>(value));
-}
-
-template<>
-InflateStatus EnumUtil::FromString<InflateStatus>(const char *value) {
-	return static_cast<InflateStatus>(StringUtil::StringToEnum(GetInflateStatusValues(), 4, "InflateStatus", value));
 }
 
 const StringUtil::EnumStringLiteral *GetInsertColumnOrderValues() {
@@ -3611,8 +4019,26 @@ const char* EnumUtil::ToChars<InsertColumnOrder>(InsertColumnOrder value) {
 }
 
 template<>
-InsertColumnOrder EnumUtil::FromString<InsertColumnOrder>(const char *value) {
+InsertColumnOrder EnumUtil::FromString<InsertColumnOrder>(std::string_view value) {
 	return static_cast<InsertColumnOrder>(StringUtil::StringToEnum(GetInsertColumnOrderValues(), 2, "InsertColumnOrder", value));
+}
+
+const StringUtil::EnumStringLiteral *GetIntegerOverflowModeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(IntegerOverflowMode::ERROR), "ERROR" },
+		{ static_cast<uint32_t>(IntegerOverflowMode::WRAP), "WRAP" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<IntegerOverflowMode>(IntegerOverflowMode value) {
+	return StringUtil::EnumToString(GetIntegerOverflowModeValues(), 2, "IntegerOverflowMode", static_cast<uint32_t>(value));
+}
+
+template<>
+IntegerOverflowMode EnumUtil::FromString<IntegerOverflowMode>(std::string_view value) {
+	return static_cast<IntegerOverflowMode>(StringUtil::StringToEnum(GetIntegerOverflowModeValues(), 2, "IntegerOverflowMode", value));
 }
 
 const StringUtil::EnumStringLiteral *GetIntegerRoundingValues() {
@@ -3631,7 +4057,7 @@ const char* EnumUtil::ToChars<IntegerRounding>(IntegerRounding value) {
 }
 
 template<>
-IntegerRounding EnumUtil::FromString<IntegerRounding>(const char *value) {
+IntegerRounding EnumUtil::FromString<IntegerRounding>(std::string_view value) {
 	return static_cast<IntegerRounding>(StringUtil::StringToEnum(GetIntegerRoundingValues(), 4, "IntegerRounding", value));
 }
 
@@ -3650,8 +4076,134 @@ const char* EnumUtil::ToChars<InterruptMode>(InterruptMode value) {
 }
 
 template<>
-InterruptMode EnumUtil::FromString<InterruptMode>(const char *value) {
+InterruptMode EnumUtil::FromString<InterruptMode>(std::string_view value) {
 	return static_cast<InterruptMode>(StringUtil::StringToEnum(GetInterruptModeValues(), 3, "InterruptMode", value));
+}
+
+const StringUtil::EnumStringLiteral *GetJSONNumberKindValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(JSONNumberKind::SIGNED), "SIGNED" },
+		{ static_cast<uint32_t>(JSONNumberKind::UNSIGNED), "UNSIGNED" },
+		{ static_cast<uint32_t>(JSONNumberKind::DOUBLE), "DOUBLE" },
+		{ static_cast<uint32_t>(JSONNumberKind::RAW), "RAW" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<JSONNumberKind>(JSONNumberKind value) {
+	return StringUtil::EnumToString(GetJSONNumberKindValues(), 4, "JSONNumberKind", static_cast<uint32_t>(value));
+}
+
+template<>
+JSONNumberKind EnumUtil::FromString<JSONNumberKind>(std::string_view value) {
+	return static_cast<JSONNumberKind>(StringUtil::StringToEnum(GetJSONNumberKindValues(), 4, "JSONNumberKind", value));
+}
+
+const StringUtil::EnumStringLiteral *GetJSONNumberRawValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(JSONNumberRaw::NEVER), "NEVER" },
+		{ static_cast<uint32_t>(JSONNumberRaw::UNCHECKED), "UNCHECKED" },
+		{ static_cast<uint32_t>(JSONNumberRaw::CHECKED), "CHECKED" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<JSONNumberRaw>(JSONNumberRaw value) {
+	return StringUtil::EnumToString(GetJSONNumberRawValues(), 3, "JSONNumberRaw", static_cast<uint32_t>(value));
+}
+
+template<>
+JSONNumberRaw EnumUtil::FromString<JSONNumberRaw>(std::string_view value) {
+	return static_cast<JSONNumberRaw>(StringUtil::StringToEnum(GetJSONNumberRawValues(), 3, "JSONNumberRaw", value));
+}
+
+const StringUtil::EnumStringLiteral *GetJSONPathLeafKindValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(JSONPathLeafKind::UNKNOWN), "UNKNOWN" },
+		{ static_cast<uint32_t>(JSONPathLeafKind::MISSING), "MISSING" },
+		{ static_cast<uint32_t>(JSONPathLeafKind::STRING), "STRING" },
+		{ static_cast<uint32_t>(JSONPathLeafKind::BOOLEAN), "BOOLEAN" },
+		{ static_cast<uint32_t>(JSONPathLeafKind::NUMBER), "NUMBER" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<JSONPathLeafKind>(JSONPathLeafKind value) {
+	return StringUtil::EnumToString(GetJSONPathLeafKindValues(), 5, "JSONPathLeafKind", static_cast<uint32_t>(value));
+}
+
+template<>
+JSONPathLeafKind EnumUtil::FromString<JSONPathLeafKind>(std::string_view value) {
+	return static_cast<JSONPathLeafKind>(StringUtil::StringToEnum(GetJSONPathLeafKindValues(), 5, "JSONPathLeafKind", value));
+}
+
+const StringUtil::EnumStringLiteral *GetJSONPathOutputValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(JSONPathOutput::JSON), "JSON" },
+		{ static_cast<uint32_t>(JSONPathOutput::TEXT), "TEXT" },
+		{ static_cast<uint32_t>(JSONPathOutput::SCALAR), "SCALAR" },
+		{ static_cast<uint32_t>(JSONPathOutput::EXISTS), "EXISTS" },
+		{ static_cast<uint32_t>(JSONPathOutput::LENGTH), "LENGTH" },
+		{ static_cast<uint32_t>(JSONPathOutput::TYPE), "TYPE" },
+		{ static_cast<uint32_t>(JSONPathOutput::KEYS), "KEYS" },
+		{ static_cast<uint32_t>(JSONPathOutput::JSON_RAW), "JSON_RAW" },
+		{ static_cast<uint32_t>(JSONPathOutput::TEXT_RAW), "TEXT_RAW" },
+		{ static_cast<uint32_t>(JSONPathOutput::LEAF), "LEAF" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<JSONPathOutput>(JSONPathOutput value) {
+	return StringUtil::EnumToString(GetJSONPathOutputValues(), 10, "JSONPathOutput", static_cast<uint32_t>(value));
+}
+
+template<>
+JSONPathOutput EnumUtil::FromString<JSONPathOutput>(std::string_view value) {
+	return static_cast<JSONPathOutput>(StringUtil::StringToEnum(GetJSONPathOutputValues(), 10, "JSONPathOutput", value));
+}
+
+const StringUtil::EnumStringLiteral *GetJSONPathStepTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(JSONPathStepType::KEY), "KEY" },
+		{ static_cast<uint32_t>(JSONPathStepType::INDEX), "INDEX" },
+		{ static_cast<uint32_t>(JSONPathStepType::MEMBER), "MEMBER" },
+		{ static_cast<uint32_t>(JSONPathStepType::ELEMENTS), "ELEMENTS" },
+		{ static_cast<uint32_t>(JSONPathStepType::MEMBERS), "MEMBERS" },
+		{ static_cast<uint32_t>(JSONPathStepType::DESCENT), "DESCENT" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<JSONPathStepType>(JSONPathStepType value) {
+	return StringUtil::EnumToString(GetJSONPathStepTypeValues(), 6, "JSONPathStepType", static_cast<uint32_t>(value));
+}
+
+template<>
+JSONPathStepType EnumUtil::FromString<JSONPathStepType>(std::string_view value) {
+	return static_cast<JSONPathStepType>(StringUtil::StringToEnum(GetJSONPathStepTypeValues(), 6, "JSONPathStepType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetJobScheduleKindValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(JobScheduleKind::EVERY), "EVERY" },
+		{ static_cast<uint32_t>(JobScheduleKind::AFTER), "AFTER" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<JobScheduleKind>(JobScheduleKind value) {
+	return StringUtil::EnumToString(GetJobScheduleKindValues(), 2, "JobScheduleKind", static_cast<uint32_t>(value));
+}
+
+template<>
+JobScheduleKind EnumUtil::FromString<JobScheduleKind>(std::string_view value) {
+	return static_cast<JobScheduleKind>(StringUtil::StringToEnum(GetJobScheduleKindValues(), 2, "JobScheduleKind", value));
 }
 
 const StringUtil::EnumStringLiteral *GetJoinFilterPushdownModeValues() {
@@ -3668,7 +4220,7 @@ const char* EnumUtil::ToChars<JoinFilterPushdownMode>(JoinFilterPushdownMode val
 }
 
 template<>
-JoinFilterPushdownMode EnumUtil::FromString<JoinFilterPushdownMode>(const char *value) {
+JoinFilterPushdownMode EnumUtil::FromString<JoinFilterPushdownMode>(std::string_view value) {
 	return static_cast<JoinFilterPushdownMode>(StringUtil::StringToEnum(GetJoinFilterPushdownModeValues(), 2, "JoinFilterPushdownMode", value));
 }
 
@@ -3690,7 +4242,7 @@ const char* EnumUtil::ToChars<JoinOrderOperatorType>(JoinOrderOperatorType value
 }
 
 template<>
-JoinOrderOperatorType EnumUtil::FromString<JoinOrderOperatorType>(const char *value) {
+JoinOrderOperatorType EnumUtil::FromString<JoinOrderOperatorType>(std::string_view value) {
 	return static_cast<JoinOrderOperatorType>(StringUtil::StringToEnum(GetJoinOrderOperatorTypeValues(), 6, "JoinOrderOperatorType", value));
 }
 
@@ -3713,7 +4265,7 @@ const char* EnumUtil::ToChars<JoinRefType>(JoinRefType value) {
 }
 
 template<>
-JoinRefType EnumUtil::FromString<JoinRefType>(const char *value) {
+JoinRefType EnumUtil::FromString<JoinRefType>(std::string_view value) {
 	return static_cast<JoinRefType>(StringUtil::StringToEnum(GetJoinRefTypeValues(), 7, "JoinRefType", value));
 }
 
@@ -3731,7 +4283,7 @@ const char* EnumUtil::ToChars<JoinSimplificationPhase>(JoinSimplificationPhase v
 }
 
 template<>
-JoinSimplificationPhase EnumUtil::FromString<JoinSimplificationPhase>(const char *value) {
+JoinSimplificationPhase EnumUtil::FromString<JoinSimplificationPhase>(std::string_view value) {
 	return static_cast<JoinSimplificationPhase>(StringUtil::StringToEnum(GetJoinSimplificationPhaseValues(), 2, "JoinSimplificationPhase", value));
 }
 
@@ -3758,8 +4310,28 @@ const char* EnumUtil::ToChars<JoinType>(JoinType value) {
 }
 
 template<>
-JoinType EnumUtil::FromString<JoinType>(const char *value) {
+JoinType EnumUtil::FromString<JoinType>(std::string_view value) {
 	return static_cast<JoinType>(StringUtil::StringToEnum(GetJoinTypeValues(), 11, "JoinType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetJsonRangeOriginValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(JsonRangeOrigin::BEFORE_ARRAY), "BEFORE_ARRAY" },
+		{ static_cast<uint32_t>(JsonRangeOrigin::OUTSIDE), "OUTSIDE" },
+		{ static_cast<uint32_t>(JsonRangeOrigin::STRING), "STRING" },
+		{ static_cast<uint32_t>(JsonRangeOrigin::ESCAPED), "ESCAPED" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<JsonRangeOrigin>(JsonRangeOrigin value) {
+	return StringUtil::EnumToString(GetJsonRangeOriginValues(), 4, "JsonRangeOrigin", static_cast<uint32_t>(value));
+}
+
+template<>
+JsonRangeOrigin EnumUtil::FromString<JsonRangeOrigin>(std::string_view value) {
+	return static_cast<JsonRangeOrigin>(StringUtil::StringToEnum(GetJsonRangeOriginValues(), 4, "JsonRangeOrigin", value));
 }
 
 const StringUtil::EnumStringLiteral *GetKeywordCaseValues() {
@@ -3777,7 +4349,7 @@ const char* EnumUtil::ToChars<KeywordCase>(KeywordCase value) {
 }
 
 template<>
-KeywordCase EnumUtil::FromString<KeywordCase>(const char *value) {
+KeywordCase EnumUtil::FromString<KeywordCase>(std::string_view value) {
 	return static_cast<KeywordCase>(StringUtil::StringToEnum(GetKeywordCaseValues(), 3, "KeywordCase", value));
 }
 
@@ -3799,7 +4371,7 @@ const char* EnumUtil::ToChars<KeywordCategory>(KeywordCategory value) {
 }
 
 template<>
-KeywordCategory EnumUtil::FromString<KeywordCategory>(const char *value) {
+KeywordCategory EnumUtil::FromString<KeywordCategory>(std::string_view value) {
 	return static_cast<KeywordCategory>(StringUtil::StringToEnum(GetKeywordCategoryValues(), 6, "KeywordCategory", value));
 }
 
@@ -3818,7 +4390,7 @@ const char* EnumUtil::ToChars<LambdaSyntax>(LambdaSyntax value) {
 }
 
 template<>
-LambdaSyntax EnumUtil::FromString<LambdaSyntax>(const char *value) {
+LambdaSyntax EnumUtil::FromString<LambdaSyntax>(std::string_view value) {
 	return static_cast<LambdaSyntax>(StringUtil::StringToEnum(GetLambdaSyntaxValues(), 3, "LambdaSyntax", value));
 }
 
@@ -3837,7 +4409,7 @@ const char* EnumUtil::ToChars<LambdaSyntaxType>(LambdaSyntaxType value) {
 }
 
 template<>
-LambdaSyntaxType EnumUtil::FromString<LambdaSyntaxType>(const char *value) {
+LambdaSyntaxType EnumUtil::FromString<LambdaSyntaxType>(std::string_view value) {
 	return static_cast<LambdaSyntaxType>(StringUtil::StringToEnum(GetLambdaSyntaxTypeValues(), 3, "LambdaSyntaxType", value));
 }
 
@@ -3858,7 +4430,7 @@ const char* EnumUtil::ToChars<LimitNodeType>(LimitNodeType value) {
 }
 
 template<>
-LimitNodeType EnumUtil::FromString<LimitNodeType>(const char *value) {
+LimitNodeType EnumUtil::FromString<LimitNodeType>(std::string_view value) {
 	return static_cast<LimitNodeType>(StringUtil::StringToEnum(GetLimitNodeTypeValues(), 5, "LimitNodeType", value));
 }
 
@@ -3876,7 +4448,7 @@ const char* EnumUtil::ToChars<LimitValueType>(LimitValueType value) {
 }
 
 template<>
-LimitValueType EnumUtil::FromString<LimitValueType>(const char *value) {
+LimitValueType EnumUtil::FromString<LimitValueType>(std::string_view value) {
 	return static_cast<LimitValueType>(StringUtil::StringToEnum(GetLimitValueTypeValues(), 2, "LimitValueType", value));
 }
 
@@ -3901,7 +4473,7 @@ const char* EnumUtil::ToChars<LiteralKind>(LiteralKind value) {
 }
 
 template<>
-LiteralKind EnumUtil::FromString<LiteralKind>(const char *value) {
+LiteralKind EnumUtil::FromString<LiteralKind>(std::string_view value) {
 	return static_cast<LiteralKind>(StringUtil::StringToEnum(GetLiteralKindValues(), 9, "LiteralKind", value));
 }
 
@@ -3923,7 +4495,7 @@ const char* EnumUtil::ToChars<LoadType>(LoadType value) {
 }
 
 template<>
-LoadType EnumUtil::FromString<LoadType>(const char *value) {
+LoadType EnumUtil::FromString<LoadType>(std::string_view value) {
 	return static_cast<LoadType>(StringUtil::StringToEnum(GetLoadTypeValues(), 6, "LoadType", value));
 }
 
@@ -3942,7 +4514,7 @@ const char* EnumUtil::ToChars<LogContextScope>(LogContextScope value) {
 }
 
 template<>
-LogContextScope EnumUtil::FromString<LogContextScope>(const char *value) {
+LogContextScope EnumUtil::FromString<LogContextScope>(std::string_view value) {
 	return static_cast<LogContextScope>(StringUtil::StringToEnum(GetLogContextScopeValues(), 3, "LogContextScope", value));
 }
 
@@ -3964,7 +4536,7 @@ const char* EnumUtil::ToChars<LogLevel>(LogLevel value) {
 }
 
 template<>
-LogLevel EnumUtil::FromString<LogLevel>(const char *value) {
+LogLevel EnumUtil::FromString<LogLevel>(std::string_view value) {
 	return static_cast<LogLevel>(StringUtil::StringToEnum(GetLogLevelValues(), 6, "LogLevel", value));
 }
 
@@ -3983,7 +4555,7 @@ const char* EnumUtil::ToChars<LogMode>(LogMode value) {
 }
 
 template<>
-LogMode EnumUtil::FromString<LogMode>(const char *value) {
+LogMode EnumUtil::FromString<LogMode>(std::string_view value) {
 	return static_cast<LogMode>(StringUtil::StringToEnum(GetLogModeValues(), 3, "LogMode", value));
 }
 
@@ -4002,7 +4574,7 @@ const char* EnumUtil::ToChars<LoggingTargetTable>(LoggingTargetTable value) {
 }
 
 template<>
-LoggingTargetTable EnumUtil::FromString<LoggingTargetTable>(const char *value) {
+LoggingTargetTable EnumUtil::FromString<LoggingTargetTable>(std::string_view value) {
 	return static_cast<LoggingTargetTable>(StringUtil::StringToEnum(GetLoggingTargetTableValues(), 3, "LoggingTargetTable", value));
 }
 
@@ -4021,7 +4593,7 @@ const char* EnumUtil::ToChars<LogicalOperatorRepeatability>(LogicalOperatorRepea
 }
 
 template<>
-LogicalOperatorRepeatability EnumUtil::FromString<LogicalOperatorRepeatability>(const char *value) {
+LogicalOperatorRepeatability EnumUtil::FromString<LogicalOperatorRepeatability>(std::string_view value) {
 	return static_cast<LogicalOperatorRepeatability>(StringUtil::StringToEnum(GetLogicalOperatorRepeatabilityValues(), 3, "LogicalOperatorRepeatability", value));
 }
 
@@ -4058,6 +4630,7 @@ const StringUtil::EnumStringLiteral *GetLogicalOperatorTypeValues() {
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_POSITIONAL_JOIN), "LOGICAL_POSITIONAL_JOIN" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_ASOF_JOIN), "LOGICAL_ASOF_JOIN" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_DEPENDENT_JOIN), "LOGICAL_DEPENDENT_JOIN" },
+		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_LOOKUP_JOIN), "LOGICAL_LOOKUP_JOIN" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_UNION), "LOGICAL_UNION" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_EXCEPT), "LOGICAL_EXCEPT" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_INTERSECT), "LOGICAL_INTERSECT" },
@@ -4082,6 +4655,13 @@ const StringUtil::EnumStringLiteral *GetLogicalOperatorTypeValues() {
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_ATTACH), "LOGICAL_ATTACH" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_DETACH), "LOGICAL_DETACH" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_CREATE_TRIGGER), "LOGICAL_CREATE_TRIGGER" },
+		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_CREATE_JOB), "LOGICAL_CREATE_JOB" },
+		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_CREATE_ROLE), "LOGICAL_CREATE_ROLE" },
+		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_CREATE_FOREIGN_SERVER), "LOGICAL_CREATE_FOREIGN_SERVER" },
+		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_CREATE_TOKENIZER), "LOGICAL_CREATE_TOKENIZER" },
+		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_CREATE_DATABASE), "LOGICAL_CREATE_DATABASE" },
+		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_CREATE_TABLESPACE), "LOGICAL_CREATE_TABLESPACE" },
+		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_CREATE_SUBSCRIPTION), "LOGICAL_CREATE_SUBSCRIPTION" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_EXPLAIN), "LOGICAL_EXPLAIN" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_PREPARE), "LOGICAL_PREPARE" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_EXPORT), "LOGICAL_EXPORT" },
@@ -4101,12 +4681,12 @@ const StringUtil::EnumStringLiteral *GetLogicalOperatorTypeValues() {
 
 template<>
 const char* EnumUtil::ToChars<LogicalOperatorType>(LogicalOperatorType value) {
-	return StringUtil::EnumToString(GetLogicalOperatorTypeValues(), 68, "LogicalOperatorType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetLogicalOperatorTypeValues(), 76, "LogicalOperatorType", static_cast<uint32_t>(value));
 }
 
 template<>
-LogicalOperatorType EnumUtil::FromString<LogicalOperatorType>(const char *value) {
-	return static_cast<LogicalOperatorType>(StringUtil::StringToEnum(GetLogicalOperatorTypeValues(), 68, "LogicalOperatorType", value));
+LogicalOperatorType EnumUtil::FromString<LogicalOperatorType>(std::string_view value) {
+	return static_cast<LogicalOperatorType>(StringUtil::StringToEnum(GetLogicalOperatorTypeValues(), 76, "LogicalOperatorType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetLogicalPlanVerificationIssueCodeValues() {
@@ -4131,7 +4711,7 @@ const char* EnumUtil::ToChars<LogicalPlanVerificationIssueCode>(LogicalPlanVerif
 }
 
 template<>
-LogicalPlanVerificationIssueCode EnumUtil::FromString<LogicalPlanVerificationIssueCode>(const char *value) {
+LogicalPlanVerificationIssueCode EnumUtil::FromString<LogicalPlanVerificationIssueCode>(std::string_view value) {
 	return static_cast<LogicalPlanVerificationIssueCode>(StringUtil::StringToEnum(GetLogicalPlanVerificationIssueCodeValues(), 10, "LogicalPlanVerificationIssueCode", value));
 }
 
@@ -4150,7 +4730,7 @@ const char* EnumUtil::ToChars<LogicalPlanVerificationPathComponentType>(LogicalP
 }
 
 template<>
-LogicalPlanVerificationPathComponentType EnumUtil::FromString<LogicalPlanVerificationPathComponentType>(const char *value) {
+LogicalPlanVerificationPathComponentType EnumUtil::FromString<LogicalPlanVerificationPathComponentType>(std::string_view value) {
 	return static_cast<LogicalPlanVerificationPathComponentType>(StringUtil::StringToEnum(GetLogicalPlanVerificationPathComponentTypeValues(), 3, "LogicalPlanVerificationPathComponentType", value));
 }
 
@@ -4169,7 +4749,7 @@ const char* EnumUtil::ToChars<LogicalPlanVerificationPhase>(LogicalPlanVerificat
 }
 
 template<>
-LogicalPlanVerificationPhase EnumUtil::FromString<LogicalPlanVerificationPhase>(const char *value) {
+LogicalPlanVerificationPhase EnumUtil::FromString<LogicalPlanVerificationPhase>(std::string_view value) {
 	return static_cast<LogicalPlanVerificationPhase>(StringUtil::StringToEnum(GetLogicalPlanVerificationPhaseValues(), 3, "LogicalPlanVerificationPhase", value));
 }
 
@@ -4240,7 +4820,7 @@ const char* EnumUtil::ToChars<LogicalTypeId>(LogicalTypeId value) {
 }
 
 template<>
-LogicalTypeId EnumUtil::FromString<LogicalTypeId>(const char *value) {
+LogicalTypeId EnumUtil::FromString<LogicalTypeId>(std::string_view value) {
 	return static_cast<LogicalTypeId>(StringUtil::StringToEnum(GetLogicalTypeIdValues(), 55, "LogicalTypeId", value));
 }
 
@@ -4270,7 +4850,7 @@ const char* EnumUtil::ToChars<LogicalTypeInfoType>(LogicalTypeInfoType value) {
 }
 
 template<>
-LogicalTypeInfoType EnumUtil::FromString<LogicalTypeInfoType>(const char *value) {
+LogicalTypeInfoType EnumUtil::FromString<LogicalTypeInfoType>(std::string_view value) {
 	return static_cast<LogicalTypeInfoType>(StringUtil::StringToEnum(GetLogicalTypeInfoTypeValues(), 14, "LogicalTypeInfoType", value));
 }
 
@@ -4289,8 +4869,27 @@ const char* EnumUtil::ToChars<LookupResultType>(LookupResultType value) {
 }
 
 template<>
-LookupResultType EnumUtil::FromString<LookupResultType>(const char *value) {
+LookupResultType EnumUtil::FromString<LookupResultType>(std::string_view value) {
 	return static_cast<LookupResultType>(StringUtil::StringToEnum(GetLookupResultTypeValues(), 3, "LookupResultType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetMacroEvaluationValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(MacroEvaluation::ONCE), "ONCE" },
+		{ static_cast<uint32_t>(MacroEvaluation::PER_ROW), "PER_ROW" },
+		{ static_cast<uint32_t>(MacroEvaluation::AS_CONSTANT), "AS_CONSTANT" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<MacroEvaluation>(MacroEvaluation value) {
+	return StringUtil::EnumToString(GetMacroEvaluationValues(), 3, "MacroEvaluation", static_cast<uint32_t>(value));
+}
+
+template<>
+MacroEvaluation EnumUtil::FromString<MacroEvaluation>(std::string_view value) {
+	return static_cast<MacroEvaluation>(StringUtil::StringToEnum(GetMacroEvaluationValues(), 3, "MacroEvaluation", value));
 }
 
 const StringUtil::EnumStringLiteral *GetMacroTypeValues() {
@@ -4308,7 +4907,7 @@ const char* EnumUtil::ToChars<MacroType>(MacroType value) {
 }
 
 template<>
-MacroType EnumUtil::FromString<MacroType>(const char *value) {
+MacroType EnumUtil::FromString<MacroType>(std::string_view value) {
 	return static_cast<MacroType>(StringUtil::StringToEnum(GetMacroTypeValues(), 3, "MacroType", value));
 }
 
@@ -4329,7 +4928,7 @@ const char* EnumUtil::ToChars<MapInvalidReason>(MapInvalidReason value) {
 }
 
 template<>
-MapInvalidReason EnumUtil::FromString<MapInvalidReason>(const char *value) {
+MapInvalidReason EnumUtil::FromString<MapInvalidReason>(std::string_view value) {
 	return static_cast<MapInvalidReason>(StringUtil::StringToEnum(GetMapInvalidReasonValues(), 5, "MapInvalidReason", value));
 }
 
@@ -4347,7 +4946,7 @@ const char* EnumUtil::ToChars<MatchMode>(MatchMode value) {
 }
 
 template<>
-MatchMode EnumUtil::FromString<MatchMode>(const char *value) {
+MatchMode EnumUtil::FromString<MatchMode>(std::string_view value) {
 	return static_cast<MatchMode>(StringUtil::StringToEnum(GetMatchModeValues(), 2, "MatchMode", value));
 }
 
@@ -4368,7 +4967,7 @@ const char* EnumUtil::ToChars<MatchRecognizeAfterMatch>(MatchRecognizeAfterMatch
 }
 
 template<>
-MatchRecognizeAfterMatch EnumUtil::FromString<MatchRecognizeAfterMatch>(const char *value) {
+MatchRecognizeAfterMatch EnumUtil::FromString<MatchRecognizeAfterMatch>(std::string_view value) {
 	return static_cast<MatchRecognizeAfterMatch>(StringUtil::StringToEnum(GetMatchRecognizeAfterMatchValues(), 5, "MatchRecognizeAfterMatch", value));
 }
 
@@ -4392,7 +4991,7 @@ const char* EnumUtil::ToChars<MatchRecognizeClauseKind>(MatchRecognizeClauseKind
 }
 
 template<>
-MatchRecognizeClauseKind EnumUtil::FromString<MatchRecognizeClauseKind>(const char *value) {
+MatchRecognizeClauseKind EnumUtil::FromString<MatchRecognizeClauseKind>(std::string_view value) {
 	return static_cast<MatchRecognizeClauseKind>(StringUtil::StringToEnum(GetMatchRecognizeClauseKindValues(), 8, "MatchRecognizeClauseKind", value));
 }
 
@@ -4413,7 +5012,7 @@ const char* EnumUtil::ToChars<MatchRecognizePatternType>(MatchRecognizePatternTy
 }
 
 template<>
-MatchRecognizePatternType EnumUtil::FromString<MatchRecognizePatternType>(const char *value) {
+MatchRecognizePatternType EnumUtil::FromString<MatchRecognizePatternType>(std::string_view value) {
 	return static_cast<MatchRecognizePatternType>(StringUtil::StringToEnum(GetMatchRecognizePatternTypeValues(), 5, "MatchRecognizePatternType", value));
 }
 
@@ -4434,7 +5033,7 @@ const char* EnumUtil::ToChars<MatchRecognizeRows>(MatchRecognizeRows value) {
 }
 
 template<>
-MatchRecognizeRows EnumUtil::FromString<MatchRecognizeRows>(const char *value) {
+MatchRecognizeRows EnumUtil::FromString<MatchRecognizeRows>(std::string_view value) {
 	return static_cast<MatchRecognizeRows>(StringUtil::StringToEnum(GetMatchRecognizeRowsValues(), 5, "MatchRecognizeRows", value));
 }
 
@@ -4467,7 +5066,7 @@ const char* EnumUtil::ToChars<MemoryTag>(MemoryTag value) {
 }
 
 template<>
-MemoryTag EnumUtil::FromString<MemoryTag>(const char *value) {
+MemoryTag EnumUtil::FromString<MemoryTag>(std::string_view value) {
 	return static_cast<MemoryTag>(StringUtil::StringToEnum(GetMemoryTagValues(), 17, "MemoryTag", value));
 }
 
@@ -4486,7 +5085,7 @@ const char* EnumUtil::ToChars<MergeActionCondition>(MergeActionCondition value) 
 }
 
 template<>
-MergeActionCondition EnumUtil::FromString<MergeActionCondition>(const char *value) {
+MergeActionCondition EnumUtil::FromString<MergeActionCondition>(std::string_view value) {
 	return static_cast<MergeActionCondition>(StringUtil::StringToEnum(GetMergeActionConditionValues(), 3, "MergeActionCondition", value));
 }
 
@@ -4507,7 +5106,7 @@ const char* EnumUtil::ToChars<MergeActionType>(MergeActionType value) {
 }
 
 template<>
-MergeActionType EnumUtil::FromString<MergeActionType>(const char *value) {
+MergeActionType EnumUtil::FromString<MergeActionType>(std::string_view value) {
 	return static_cast<MergeActionType>(StringUtil::StringToEnum(GetMergeActionTypeValues(), 5, "MergeActionType", value));
 }
 
@@ -4525,7 +5124,7 @@ const char* EnumUtil::ToChars<MetaPipelineType>(MetaPipelineType value) {
 }
 
 template<>
-MetaPipelineType EnumUtil::FromString<MetaPipelineType>(const char *value) {
+MetaPipelineType EnumUtil::FromString<MetaPipelineType>(std::string_view value) {
 	return static_cast<MetaPipelineType>(StringUtil::StringToEnum(GetMetaPipelineTypeValues(), 2, "MetaPipelineType", value));
 }
 
@@ -4547,7 +5146,7 @@ const char* EnumUtil::ToChars<Monotonicity>(Monotonicity value) {
 }
 
 template<>
-Monotonicity EnumUtil::FromString<Monotonicity>(const char *value) {
+Monotonicity EnumUtil::FromString<Monotonicity>(std::string_view value) {
 	return static_cast<Monotonicity>(StringUtil::StringToEnum(GetMonotonicityValues(), 6, "Monotonicity", value));
 }
 
@@ -4566,7 +5165,7 @@ const char* EnumUtil::ToChars<MultiFileClaimResult>(MultiFileClaimResult value) 
 }
 
 template<>
-MultiFileClaimResult EnumUtil::FromString<MultiFileClaimResult>(const char *value) {
+MultiFileClaimResult EnumUtil::FromString<MultiFileClaimResult>(std::string_view value) {
 	return static_cast<MultiFileClaimResult>(StringUtil::StringToEnum(GetMultiFileClaimResultValues(), 3, "MultiFileClaimResult", value));
 }
 
@@ -4584,7 +5183,7 @@ const char* EnumUtil::ToChars<MultiFileColumnMappingMode>(MultiFileColumnMapping
 }
 
 template<>
-MultiFileColumnMappingMode EnumUtil::FromString<MultiFileColumnMappingMode>(const char *value) {
+MultiFileColumnMappingMode EnumUtil::FromString<MultiFileColumnMappingMode>(std::string_view value) {
 	return static_cast<MultiFileColumnMappingMode>(StringUtil::StringToEnum(GetMultiFileColumnMappingModeValues(), 2, "MultiFileColumnMappingMode", value));
 }
 
@@ -4603,7 +5202,7 @@ const char* EnumUtil::ToChars<MultiFileDecodeResult>(MultiFileDecodeResult value
 }
 
 template<>
-MultiFileDecodeResult EnumUtil::FromString<MultiFileDecodeResult>(const char *value) {
+MultiFileDecodeResult EnumUtil::FromString<MultiFileDecodeResult>(std::string_view value) {
 	return static_cast<MultiFileDecodeResult>(StringUtil::StringToEnum(GetMultiFileDecodeResultValues(), 3, "MultiFileDecodeResult", value));
 }
 
@@ -4624,7 +5223,7 @@ const char* EnumUtil::ToChars<MultiFileFileState>(MultiFileFileState value) {
 }
 
 template<>
-MultiFileFileState EnumUtil::FromString<MultiFileFileState>(const char *value) {
+MultiFileFileState EnumUtil::FromString<MultiFileFileState>(std::string_view value) {
 	return static_cast<MultiFileFileState>(StringUtil::StringToEnum(GetMultiFileFileStateValues(), 5, "MultiFileFileState", value));
 }
 
@@ -4644,7 +5243,7 @@ const char* EnumUtil::ToChars<MultiFileJobState>(MultiFileJobState value) {
 }
 
 template<>
-MultiFileJobState EnumUtil::FromString<MultiFileJobState>(const char *value) {
+MultiFileJobState EnumUtil::FromString<MultiFileJobState>(std::string_view value) {
 	return static_cast<MultiFileJobState>(StringUtil::StringToEnum(GetMultiFileJobStateValues(), 4, "MultiFileJobState", value));
 }
 
@@ -4670,7 +5269,7 @@ const char* EnumUtil::ToChars<NType>(NType value) {
 }
 
 template<>
-NType EnumUtil::FromString<NType>(const char *value) {
+NType EnumUtil::FromString<NType>(std::string_view value) {
 	return static_cast<NType>(StringUtil::StringToEnum(GetNTypeValues(), 10, "NType", value));
 }
 
@@ -4690,8 +5289,29 @@ const char* EnumUtil::ToChars<NewLineIdentifier>(NewLineIdentifier value) {
 }
 
 template<>
-NewLineIdentifier EnumUtil::FromString<NewLineIdentifier>(const char *value) {
+NewLineIdentifier EnumUtil::FromString<NewLineIdentifier>(std::string_view value) {
 	return static_cast<NewLineIdentifier>(StringUtil::StringToEnum(GetNewLineIdentifierValues(), 4, "NewLineIdentifier", value));
+}
+
+const StringUtil::EnumStringLiteral *GetObjectContainerValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(ObjectContainer::NONE), "NONE" },
+		{ static_cast<uint32_t>(ObjectContainer::CLUSTER), "CLUSTER" },
+		{ static_cast<uint32_t>(ObjectContainer::DATABASE), "DATABASE" },
+		{ static_cast<uint32_t>(ObjectContainer::SCHEMA), "SCHEMA" },
+		{ static_cast<uint32_t>(ObjectContainer::RELATION), "RELATION" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<ObjectContainer>(ObjectContainer value) {
+	return StringUtil::EnumToString(GetObjectContainerValues(), 5, "ObjectContainer", static_cast<uint32_t>(value));
+}
+
+template<>
+ObjectContainer EnumUtil::FromString<ObjectContainer>(std::string_view value) {
+	return static_cast<ObjectContainer>(StringUtil::StringToEnum(GetObjectContainerValues(), 5, "ObjectContainer", value));
 }
 
 const StringUtil::EnumStringLiteral *GetOnConflictActionValues() {
@@ -4710,7 +5330,7 @@ const char* EnumUtil::ToChars<OnConflictAction>(OnConflictAction value) {
 }
 
 template<>
-OnConflictAction EnumUtil::FromString<OnConflictAction>(const char *value) {
+OnConflictAction EnumUtil::FromString<OnConflictAction>(std::string_view value) {
 	return static_cast<OnConflictAction>(StringUtil::StringToEnum(GetOnConflictActionValues(), 4, "OnConflictAction", value));
 }
 
@@ -4730,7 +5350,7 @@ const char* EnumUtil::ToChars<OnCreateConflict>(OnCreateConflict value) {
 }
 
 template<>
-OnCreateConflict EnumUtil::FromString<OnCreateConflict>(const char *value) {
+OnCreateConflict EnumUtil::FromString<OnCreateConflict>(std::string_view value) {
 	return static_cast<OnCreateConflict>(StringUtil::StringToEnum(GetOnCreateConflictValues(), 4, "OnCreateConflict", value));
 }
 
@@ -4748,7 +5368,7 @@ const char* EnumUtil::ToChars<OnEntryNotFound>(OnEntryNotFound value) {
 }
 
 template<>
-OnEntryNotFound EnumUtil::FromString<OnEntryNotFound>(const char *value) {
+OnEntryNotFound EnumUtil::FromString<OnEntryNotFound>(std::string_view value) {
 	return static_cast<OnEntryNotFound>(StringUtil::StringToEnum(GetOnEntryNotFoundValues(), 2, "OnEntryNotFound", value));
 }
 
@@ -4768,7 +5388,7 @@ const char* EnumUtil::ToChars<OperatorCachingMode>(OperatorCachingMode value) {
 }
 
 template<>
-OperatorCachingMode EnumUtil::FromString<OperatorCachingMode>(const char *value) {
+OperatorCachingMode EnumUtil::FromString<OperatorCachingMode>(std::string_view value) {
 	return static_cast<OperatorCachingMode>(StringUtil::StringToEnum(GetOperatorCachingModeValues(), 4, "OperatorCachingMode", value));
 }
 
@@ -4786,7 +5406,7 @@ const char* EnumUtil::ToChars<OperatorFinalResultType>(OperatorFinalResultType v
 }
 
 template<>
-OperatorFinalResultType EnumUtil::FromString<OperatorFinalResultType>(const char *value) {
+OperatorFinalResultType EnumUtil::FromString<OperatorFinalResultType>(std::string_view value) {
 	return static_cast<OperatorFinalResultType>(StringUtil::StringToEnum(GetOperatorFinalResultTypeValues(), 2, "OperatorFinalResultType", value));
 }
 
@@ -4804,7 +5424,7 @@ const char* EnumUtil::ToChars<OperatorFinalizeResultType>(OperatorFinalizeResult
 }
 
 template<>
-OperatorFinalizeResultType EnumUtil::FromString<OperatorFinalizeResultType>(const char *value) {
+OperatorFinalizeResultType EnumUtil::FromString<OperatorFinalizeResultType>(std::string_view value) {
 	return static_cast<OperatorFinalizeResultType>(StringUtil::StringToEnum(GetOperatorFinalizeResultTypeValues(), 2, "OperatorFinalizeResultType", value));
 }
 
@@ -4822,7 +5442,7 @@ const char* EnumUtil::ToChars<OperatorMatcherMode>(OperatorMatcherMode value) {
 }
 
 template<>
-OperatorMatcherMode EnumUtil::FromString<OperatorMatcherMode>(const char *value) {
+OperatorMatcherMode EnumUtil::FromString<OperatorMatcherMode>(std::string_view value) {
 	return static_cast<OperatorMatcherMode>(StringUtil::StringToEnum(GetOperatorMatcherModeValues(), 2, "OperatorMatcherMode", value));
 }
 
@@ -4842,8 +5462,26 @@ const char* EnumUtil::ToChars<OperatorResultType>(OperatorResultType value) {
 }
 
 template<>
-OperatorResultType EnumUtil::FromString<OperatorResultType>(const char *value) {
+OperatorResultType EnumUtil::FromString<OperatorResultType>(std::string_view value) {
 	return static_cast<OperatorResultType>(StringUtil::StringToEnum(GetOperatorResultTypeValues(), 4, "OperatorResultType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetOptimizerHookPositionValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(OptimizerHookPosition::Before), "Before" },
+		{ static_cast<uint32_t>(OptimizerHookPosition::After), "After" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<OptimizerHookPosition>(OptimizerHookPosition value) {
+	return StringUtil::EnumToString(GetOptimizerHookPositionValues(), 2, "OptimizerHookPosition", static_cast<uint32_t>(value));
+}
+
+template<>
+OptimizerHookPosition EnumUtil::FromString<OptimizerHookPosition>(std::string_view value) {
+	return static_cast<OptimizerHookPosition>(StringUtil::StringToEnum(GetOptimizerHookPositionValues(), 2, "OptimizerHookPosition", value));
 }
 
 const StringUtil::EnumStringLiteral *GetOptimizerTypeValues() {
@@ -4919,26 +5557,8 @@ const char* EnumUtil::ToChars<OptimizerType>(OptimizerType value) {
 }
 
 template<>
-OptimizerType EnumUtil::FromString<OptimizerType>(const char *value) {
+OptimizerType EnumUtil::FromString<OptimizerType>(std::string_view value) {
 	return static_cast<OptimizerType>(StringUtil::StringToEnum(GetOptimizerTypeValues(), 61, "OptimizerType", value));
-}
-
-const StringUtil::EnumStringLiteral *GetOrderByColumnTypeValues() {
-	static constexpr StringUtil::EnumStringLiteral values[] {
-		{ static_cast<uint32_t>(OrderByColumnType::NUMERIC), "NUMERIC" },
-		{ static_cast<uint32_t>(OrderByColumnType::STRING), "STRING" }
-	};
-	return values;
-}
-
-template<>
-const char* EnumUtil::ToChars<OrderByColumnType>(OrderByColumnType value) {
-	return StringUtil::EnumToString(GetOrderByColumnTypeValues(), 2, "OrderByColumnType", static_cast<uint32_t>(value));
-}
-
-template<>
-OrderByColumnType EnumUtil::FromString<OrderByColumnType>(const char *value) {
-	return static_cast<OrderByColumnType>(StringUtil::StringToEnum(GetOrderByColumnTypeValues(), 2, "OrderByColumnType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetOrderByNullTypeValues() {
@@ -4960,7 +5580,7 @@ const char* EnumUtil::ToChars<OrderByNullType>(OrderByNullType value) {
 }
 
 template<>
-OrderByNullType EnumUtil::FromString<OrderByNullType>(const char *value) {
+OrderByNullType EnumUtil::FromString<OrderByNullType>(std::string_view value) {
 	return static_cast<OrderByNullType>(StringUtil::StringToEnum(GetOrderByNullTypeValues(), 7, "OrderByNullType", value));
 }
 
@@ -4978,7 +5598,7 @@ const char* EnumUtil::ToChars<OrderByStatistics>(OrderByStatistics value) {
 }
 
 template<>
-OrderByStatistics EnumUtil::FromString<OrderByStatistics>(const char *value) {
+OrderByStatistics EnumUtil::FromString<OrderByStatistics>(std::string_view value) {
 	return static_cast<OrderByStatistics>(StringUtil::StringToEnum(GetOrderByStatisticsValues(), 2, "OrderByStatistics", value));
 }
 
@@ -4997,7 +5617,7 @@ const char* EnumUtil::ToChars<OrderPreservationType>(OrderPreservationType value
 }
 
 template<>
-OrderPreservationType EnumUtil::FromString<OrderPreservationType>(const char *value) {
+OrderPreservationType EnumUtil::FromString<OrderPreservationType>(std::string_view value) {
 	return static_cast<OrderPreservationType>(StringUtil::StringToEnum(GetOrderPreservationTypeValues(), 3, "OrderPreservationType", value));
 }
 
@@ -5020,7 +5640,7 @@ const char* EnumUtil::ToChars<OrderType>(OrderType value) {
 }
 
 template<>
-OrderType EnumUtil::FromString<OrderType>(const char *value) {
+OrderType EnumUtil::FromString<OrderType>(std::string_view value) {
 	return static_cast<OrderType>(StringUtil::StringToEnum(GetOrderTypeValues(), 7, "OrderType", value));
 }
 
@@ -5038,7 +5658,7 @@ const char* EnumUtil::ToChars<OrdinalityType>(OrdinalityType value) {
 }
 
 template<>
-OrdinalityType EnumUtil::FromString<OrdinalityType>(const char *value) {
+OrdinalityType EnumUtil::FromString<OrdinalityType>(std::string_view value) {
 	return static_cast<OrdinalityType>(StringUtil::StringToEnum(GetOrdinalityTypeValues(), 2, "OrdinalityType", value));
 }
 
@@ -5056,7 +5676,7 @@ const char* EnumUtil::ToChars<OutputStream>(OutputStream value) {
 }
 
 template<>
-OutputStream EnumUtil::FromString<OutputStream>(const char *value) {
+OutputStream EnumUtil::FromString<OutputStream>(std::string_view value) {
 	return static_cast<OutputStream>(StringUtil::StringToEnum(GetOutputStreamValues(), 2, "OutputStream", value));
 }
 
@@ -5091,7 +5711,7 @@ const char* EnumUtil::ToChars<ParseInfoType>(ParseInfoType value) {
 }
 
 template<>
-ParseInfoType EnumUtil::FromString<ParseInfoType>(const char *value) {
+ParseInfoType EnumUtil::FromString<ParseInfoType>(std::string_view value) {
 	return static_cast<ParseInfoType>(StringUtil::StringToEnum(GetParseInfoTypeValues(), 19, "ParseInfoType", value));
 }
 
@@ -5122,27 +5742,8 @@ const char* EnumUtil::ToChars<ParseResultType>(ParseResultType value) {
 }
 
 template<>
-ParseResultType EnumUtil::FromString<ParseResultType>(const char *value) {
+ParseResultType EnumUtil::FromString<ParseResultType>(std::string_view value) {
 	return static_cast<ParseResultType>(StringUtil::StringToEnum(GetParseResultTypeValues(), 15, "ParseResultType", value));
-}
-
-const StringUtil::EnumStringLiteral *GetParserExtensionResultTypeValues() {
-	static constexpr StringUtil::EnumStringLiteral values[] {
-		{ static_cast<uint32_t>(ParserExtensionResultType::PARSE_SUCCESSFUL), "PARSE_SUCCESSFUL" },
-		{ static_cast<uint32_t>(ParserExtensionResultType::DISPLAY_ORIGINAL_ERROR), "DISPLAY_ORIGINAL_ERROR" },
-		{ static_cast<uint32_t>(ParserExtensionResultType::DISPLAY_EXTENSION_ERROR), "DISPLAY_EXTENSION_ERROR" }
-	};
-	return values;
-}
-
-template<>
-const char* EnumUtil::ToChars<ParserExtensionResultType>(ParserExtensionResultType value) {
-	return StringUtil::EnumToString(GetParserExtensionResultTypeValues(), 3, "ParserExtensionResultType", static_cast<uint32_t>(value));
-}
-
-template<>
-ParserExtensionResultType EnumUtil::FromString<ParserExtensionResultType>(const char *value) {
-	return static_cast<ParserExtensionResultType>(StringUtil::StringToEnum(GetParserExtensionResultTypeValues(), 3, "ParserExtensionResultType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetPartitionedColumnDataTypeValues() {
@@ -5160,7 +5761,7 @@ const char* EnumUtil::ToChars<PartitionedColumnDataType>(PartitionedColumnDataTy
 }
 
 template<>
-PartitionedColumnDataType EnumUtil::FromString<PartitionedColumnDataType>(const char *value) {
+PartitionedColumnDataType EnumUtil::FromString<PartitionedColumnDataType>(std::string_view value) {
 	return static_cast<PartitionedColumnDataType>(StringUtil::StringToEnum(GetPartitionedColumnDataTypeValues(), 3, "PartitionedColumnDataType", value));
 }
 
@@ -5179,7 +5780,7 @@ const char* EnumUtil::ToChars<PartitionedTupleDataType>(PartitionedTupleDataType
 }
 
 template<>
-PartitionedTupleDataType EnumUtil::FromString<PartitionedTupleDataType>(const char *value) {
+PartitionedTupleDataType EnumUtil::FromString<PartitionedTupleDataType>(std::string_view value) {
 	return static_cast<PartitionedTupleDataType>(StringUtil::StringToEnum(GetPartitionedTupleDataTypeValues(), 3, "PartitionedTupleDataType", value));
 }
 
@@ -5197,7 +5798,7 @@ const char* EnumUtil::ToChars<PatternMatchType>(PatternMatchType value) {
 }
 
 template<>
-PatternMatchType EnumUtil::FromString<PatternMatchType>(const char *value) {
+PatternMatchType EnumUtil::FromString<PatternMatchType>(std::string_view value) {
 	return static_cast<PatternMatchType>(StringUtil::StringToEnum(GetPatternMatchTypeValues(), 2, "PatternMatchType", value));
 }
 
@@ -5216,7 +5817,7 @@ const char* EnumUtil::ToChars<PatternMemo>(PatternMemo value) {
 }
 
 template<>
-PatternMemo EnumUtil::FromString<PatternMemo>(const char *value) {
+PatternMemo EnumUtil::FromString<PatternMemo>(std::string_view value) {
 	return static_cast<PatternMemo>(StringUtil::StringToEnum(GetPatternMemoValues(), 3, "PatternMemo", value));
 }
 
@@ -5237,7 +5838,7 @@ const char* EnumUtil::ToChars<PatternOp>(PatternOp value) {
 }
 
 template<>
-PatternOp EnumUtil::FromString<PatternOp>(const char *value) {
+PatternOp EnumUtil::FromString<PatternOp>(std::string_view value) {
 	return static_cast<PatternOp>(StringUtil::StringToEnum(GetPatternOpValues(), 5, "PatternOp", value));
 }
 
@@ -5332,19 +5933,27 @@ const StringUtil::EnumStringLiteral *GetPhysicalOperatorTypeValues() {
 		{ static_cast<uint32_t>(PhysicalOperatorType::CREATE_SECRET), "CREATE_SECRET" },
 		{ static_cast<uint32_t>(PhysicalOperatorType::RECURSIVE_KEY_JOIN), "RECURSIVE_KEY_JOIN" },
 		{ static_cast<uint32_t>(PhysicalOperatorType::SECURE_VIEW), "SECURE_VIEW" },
-		{ static_cast<uint32_t>(PhysicalOperatorType::MERGE_ACTION_SOURCE), "MERGE_ACTION_SOURCE" }
+		{ static_cast<uint32_t>(PhysicalOperatorType::MERGE_ACTION_SOURCE), "MERGE_ACTION_SOURCE" },
+		{ static_cast<uint32_t>(PhysicalOperatorType::LOOKUP_JOIN), "LOOKUP_JOIN" },
+		{ static_cast<uint32_t>(PhysicalOperatorType::CREATE_TABLESPACE), "CREATE_TABLESPACE" },
+		{ static_cast<uint32_t>(PhysicalOperatorType::CREATE_SUBSCRIPTION), "CREATE_SUBSCRIPTION" },
+		{ static_cast<uint32_t>(PhysicalOperatorType::CREATE_JOB), "CREATE_JOB" },
+		{ static_cast<uint32_t>(PhysicalOperatorType::CREATE_ROLE), "CREATE_ROLE" },
+		{ static_cast<uint32_t>(PhysicalOperatorType::CREATE_FOREIGN_SERVER), "CREATE_FOREIGN_SERVER" },
+		{ static_cast<uint32_t>(PhysicalOperatorType::CREATE_TOKENIZER), "CREATE_TOKENIZER" },
+		{ static_cast<uint32_t>(PhysicalOperatorType::CREATE_DATABASE), "CREATE_DATABASE" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<PhysicalOperatorType>(PhysicalOperatorType value) {
-	return StringUtil::EnumToString(GetPhysicalOperatorTypeValues(), 90, "PhysicalOperatorType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetPhysicalOperatorTypeValues(), 98, "PhysicalOperatorType", static_cast<uint32_t>(value));
 }
 
 template<>
-PhysicalOperatorType EnumUtil::FromString<PhysicalOperatorType>(const char *value) {
-	return static_cast<PhysicalOperatorType>(StringUtil::StringToEnum(GetPhysicalOperatorTypeValues(), 90, "PhysicalOperatorType", value));
+PhysicalOperatorType EnumUtil::FromString<PhysicalOperatorType>(std::string_view value) {
+	return static_cast<PhysicalOperatorType>(StringUtil::StringToEnum(GetPhysicalOperatorTypeValues(), 98, "PhysicalOperatorType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetPhysicalTableScanExecutionStrategyValues() {
@@ -5363,7 +5972,7 @@ const char* EnumUtil::ToChars<PhysicalTableScanExecutionStrategy>(PhysicalTableS
 }
 
 template<>
-PhysicalTableScanExecutionStrategy EnumUtil::FromString<PhysicalTableScanExecutionStrategy>(const char *value) {
+PhysicalTableScanExecutionStrategy EnumUtil::FromString<PhysicalTableScanExecutionStrategy>(std::string_view value) {
 	return static_cast<PhysicalTableScanExecutionStrategy>(StringUtil::StringToEnum(GetPhysicalTableScanExecutionStrategyValues(), 4, "PhysicalTableScanExecutionStrategy", value));
 }
 
@@ -5400,7 +6009,7 @@ const char* EnumUtil::ToChars<PhysicalType>(PhysicalType value) {
 }
 
 template<>
-PhysicalType EnumUtil::FromString<PhysicalType>(const char *value) {
+PhysicalType EnumUtil::FromString<PhysicalType>(std::string_view value) {
 	return static_cast<PhysicalType>(StringUtil::StringToEnum(GetPhysicalTypeValues(), 21, "PhysicalType", value));
 }
 
@@ -5420,7 +6029,7 @@ const char* EnumUtil::ToChars<PipelineBroadcastExchangeConsumerMode>(PipelineBro
 }
 
 template<>
-PipelineBroadcastExchangeConsumerMode EnumUtil::FromString<PipelineBroadcastExchangeConsumerMode>(const char *value) {
+PipelineBroadcastExchangeConsumerMode EnumUtil::FromString<PipelineBroadcastExchangeConsumerMode>(std::string_view value) {
 	return static_cast<PipelineBroadcastExchangeConsumerMode>(StringUtil::StringToEnum(GetPipelineBroadcastExchangeConsumerModeValues(), 4, "PipelineBroadcastExchangeConsumerMode", value));
 }
 
@@ -5439,7 +6048,7 @@ const char* EnumUtil::ToChars<PipelineBroadcastExchangeOrderMode>(PipelineBroadc
 }
 
 template<>
-PipelineBroadcastExchangeOrderMode EnumUtil::FromString<PipelineBroadcastExchangeOrderMode>(const char *value) {
+PipelineBroadcastExchangeOrderMode EnumUtil::FromString<PipelineBroadcastExchangeOrderMode>(std::string_view value) {
 	return static_cast<PipelineBroadcastExchangeOrderMode>(StringUtil::StringToEnum(GetPipelineBroadcastExchangeOrderModeValues(), 3, "PipelineBroadcastExchangeOrderMode", value));
 }
 
@@ -5457,7 +6066,7 @@ const char* EnumUtil::ToChars<PipelineBroadcastExchangeScanMode>(PipelineBroadca
 }
 
 template<>
-PipelineBroadcastExchangeScanMode EnumUtil::FromString<PipelineBroadcastExchangeScanMode>(const char *value) {
+PipelineBroadcastExchangeScanMode EnumUtil::FromString<PipelineBroadcastExchangeScanMode>(std::string_view value) {
 	return static_cast<PipelineBroadcastExchangeScanMode>(StringUtil::StringToEnum(GetPipelineBroadcastExchangeScanModeValues(), 2, "PipelineBroadcastExchangeScanMode", value));
 }
 
@@ -5476,7 +6085,7 @@ const char* EnumUtil::ToChars<PipelineExecutionOrder>(PipelineExecutionOrder val
 }
 
 template<>
-PipelineExecutionOrder EnumUtil::FromString<PipelineExecutionOrder>(const char *value) {
+PipelineExecutionOrder EnumUtil::FromString<PipelineExecutionOrder>(std::string_view value) {
 	return static_cast<PipelineExecutionOrder>(StringUtil::StringToEnum(GetPipelineExecutionOrderValues(), 3, "PipelineExecutionOrder", value));
 }
 
@@ -5494,7 +6103,7 @@ const char* EnumUtil::ToChars<PipelineInputMode>(PipelineInputMode value) {
 }
 
 template<>
-PipelineInputMode EnumUtil::FromString<PipelineInputMode>(const char *value) {
+PipelineInputMode EnumUtil::FromString<PipelineInputMode>(std::string_view value) {
 	return static_cast<PipelineInputMode>(StringUtil::StringToEnum(GetPipelineInputModeValues(), 2, "PipelineInputMode", value));
 }
 
@@ -5512,7 +6121,7 @@ const char* EnumUtil::ToChars<PipelineScheduleGraph>(PipelineScheduleGraph value
 }
 
 template<>
-PipelineScheduleGraph EnumUtil::FromString<PipelineScheduleGraph>(const char *value) {
+PipelineScheduleGraph EnumUtil::FromString<PipelineScheduleGraph>(std::string_view value) {
 	return static_cast<PipelineScheduleGraph>(StringUtil::StringToEnum(GetPipelineScheduleGraphValues(), 2, "PipelineScheduleGraph", value));
 }
 
@@ -5530,7 +6139,7 @@ const char* EnumUtil::ToChars<PipelineScheduleMode>(PipelineScheduleMode value) 
 }
 
 template<>
-PipelineScheduleMode EnumUtil::FromString<PipelineScheduleMode>(const char *value) {
+PipelineScheduleMode EnumUtil::FromString<PipelineScheduleMode>(std::string_view value) {
 	return static_cast<PipelineScheduleMode>(StringUtil::StringToEnum(GetPipelineScheduleModeValues(), 2, "PipelineScheduleMode", value));
 }
 
@@ -5551,7 +6160,7 @@ const char* EnumUtil::ToChars<PipelineScheduleStageType>(PipelineScheduleStageTy
 }
 
 template<>
-PipelineScheduleStageType EnumUtil::FromString<PipelineScheduleStageType>(const char *value) {
+PipelineScheduleStageType EnumUtil::FromString<PipelineScheduleStageType>(std::string_view value) {
 	return static_cast<PipelineScheduleStageType>(StringUtil::StringToEnum(GetPipelineScheduleStageTypeValues(), 5, "PipelineScheduleStageType", value));
 }
 
@@ -5569,7 +6178,7 @@ const char* EnumUtil::ToChars<PlanningMode>(PlanningMode value) {
 }
 
 template<>
-PlanningMode EnumUtil::FromString<PlanningMode>(const char *value) {
+PlanningMode EnumUtil::FromString<PlanningMode>(std::string_view value) {
 	return static_cast<PlanningMode>(StringUtil::StringToEnum(GetPlanningModeValues(), 2, "PlanningMode", value));
 }
 
@@ -5587,7 +6196,7 @@ const char* EnumUtil::ToChars<PragmaType>(PragmaType value) {
 }
 
 template<>
-PragmaType EnumUtil::FromString<PragmaType>(const char *value) {
+PragmaType EnumUtil::FromString<PragmaType>(std::string_view value) {
 	return static_cast<PragmaType>(StringUtil::StringToEnum(GetPragmaTypeValues(), 2, "PragmaType", value));
 }
 
@@ -5607,7 +6216,7 @@ const char* EnumUtil::ToChars<PreparedParamType>(PreparedParamType value) {
 }
 
 template<>
-PreparedParamType EnumUtil::FromString<PreparedParamType>(const char *value) {
+PreparedParamType EnumUtil::FromString<PreparedParamType>(std::string_view value) {
 	return static_cast<PreparedParamType>(StringUtil::StringToEnum(GetPreparedParamTypeValues(), 4, "PreparedParamType", value));
 }
 
@@ -5625,7 +6234,7 @@ const char* EnumUtil::ToChars<PreparedStatementMode>(PreparedStatementMode value
 }
 
 template<>
-PreparedStatementMode EnumUtil::FromString<PreparedStatementMode>(const char *value) {
+PreparedStatementMode EnumUtil::FromString<PreparedStatementMode>(std::string_view value) {
 	return static_cast<PreparedStatementMode>(StringUtil::StringToEnum(GetPreparedStatementModeValues(), 2, "PreparedStatementMode", value));
 }
 
@@ -5644,7 +6253,7 @@ const char* EnumUtil::ToChars<PreserveOrderType>(PreserveOrderType value) {
 }
 
 template<>
-PreserveOrderType EnumUtil::FromString<PreserveOrderType>(const char *value) {
+PreserveOrderType EnumUtil::FromString<PreserveOrderType>(std::string_view value) {
 	return static_cast<PreserveOrderType>(StringUtil::StringToEnum(GetPreserveOrderTypeValues(), 3, "PreserveOrderType", value));
 }
 
@@ -5662,7 +6271,7 @@ const char* EnumUtil::ToChars<ProfilingCoverage>(ProfilingCoverage value) {
 }
 
 template<>
-ProfilingCoverage EnumUtil::FromString<ProfilingCoverage>(const char *value) {
+ProfilingCoverage EnumUtil::FromString<ProfilingCoverage>(std::string_view value) {
 	return static_cast<ProfilingCoverage>(StringUtil::StringToEnum(GetProfilingCoverageValues(), 2, "ProfilingCoverage", value));
 }
 
@@ -5683,7 +6292,7 @@ const char* EnumUtil::ToChars<ProfilingParameterNames>(ProfilingParameterNames v
 }
 
 template<>
-ProfilingParameterNames EnumUtil::FromString<ProfilingParameterNames>(const char *value) {
+ProfilingParameterNames EnumUtil::FromString<ProfilingParameterNames>(std::string_view value) {
 	return static_cast<ProfilingParameterNames>(StringUtil::StringToEnum(GetProfilingParameterNamesValues(), 5, "ProfilingParameterNames", value));
 }
 
@@ -5707,8 +6316,28 @@ const char* EnumUtil::ToChars<ProgressInvariant>(ProgressInvariant value) {
 }
 
 template<>
-ProgressInvariant EnumUtil::FromString<ProgressInvariant>(const char *value) {
+ProgressInvariant EnumUtil::FromString<ProgressInvariant>(std::string_view value) {
 	return static_cast<ProgressInvariant>(StringUtil::StringToEnum(GetProgressInvariantValues(), 8, "ProgressInvariant", value));
+}
+
+const StringUtil::EnumStringLiteral *GetProtobufWireTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(ProtobufWireType::VARINT), "VARINT" },
+		{ static_cast<uint32_t>(ProtobufWireType::FIXED64), "FIXED64" },
+		{ static_cast<uint32_t>(ProtobufWireType::LENGTH_DELIMITED), "LENGTH_DELIMITED" },
+		{ static_cast<uint32_t>(ProtobufWireType::FIXED32), "FIXED32" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<ProtobufWireType>(ProtobufWireType value) {
+	return StringUtil::EnumToString(GetProtobufWireTypeValues(), 4, "ProtobufWireType", static_cast<uint32_t>(value));
+}
+
+template<>
+ProtobufWireType EnumUtil::FromString<ProtobufWireType>(std::string_view value) {
+	return static_cast<ProtobufWireType>(StringUtil::StringToEnum(GetProtobufWireTypeValues(), 4, "ProtobufWireType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetPushdownExtractSupportValues() {
@@ -5726,7 +6355,7 @@ const char* EnumUtil::ToChars<PushdownExtractSupport>(PushdownExtractSupport val
 }
 
 template<>
-PushdownExtractSupport EnumUtil::FromString<PushdownExtractSupport>(const char *value) {
+PushdownExtractSupport EnumUtil::FromString<PushdownExtractSupport>(std::string_view value) {
 	return static_cast<PushdownExtractSupport>(StringUtil::StringToEnum(GetPushdownExtractSupportValues(), 3, "PushdownExtractSupport", value));
 }
 
@@ -5744,7 +6373,7 @@ const char* EnumUtil::ToChars<QualifiedNameToStringMode>(QualifiedNameToStringMo
 }
 
 template<>
-QualifiedNameToStringMode EnumUtil::FromString<QualifiedNameToStringMode>(const char *value) {
+QualifiedNameToStringMode EnumUtil::FromString<QualifiedNameToStringMode>(std::string_view value) {
 	return static_cast<QualifiedNameToStringMode>(StringUtil::StringToEnum(GetQualifiedNameToStringModeValues(), 2, "QualifiedNameToStringMode", value));
 }
 
@@ -5765,7 +6394,7 @@ const char* EnumUtil::ToChars<QuantileSerializationType>(QuantileSerializationTy
 }
 
 template<>
-QuantileSerializationType EnumUtil::FromString<QuantileSerializationType>(const char *value) {
+QuantileSerializationType EnumUtil::FromString<QuantileSerializationType>(std::string_view value) {
 	return static_cast<QuantileSerializationType>(StringUtil::StringToEnum(GetQuantileSerializationTypeValues(), 5, "QuantileSerializationType", value));
 }
 
@@ -5792,7 +6421,7 @@ const char* EnumUtil::ToChars<QueryNodeType>(QueryNodeType value) {
 }
 
 template<>
-QueryNodeType EnumUtil::FromString<QueryNodeType>(const char *value) {
+QueryNodeType EnumUtil::FromString<QueryNodeType>(std::string_view value) {
 	return static_cast<QueryNodeType>(StringUtil::StringToEnum(GetQueryNodeTypeValues(), 11, "QueryNodeType", value));
 }
 
@@ -5810,7 +6439,7 @@ const char* EnumUtil::ToChars<QueryResultMemoryType>(QueryResultMemoryType value
 }
 
 template<>
-QueryResultMemoryType EnumUtil::FromString<QueryResultMemoryType>(const char *value) {
+QueryResultMemoryType EnumUtil::FromString<QueryResultMemoryType>(std::string_view value) {
 	return static_cast<QueryResultMemoryType>(StringUtil::StringToEnum(GetQueryResultMemoryTypeValues(), 2, "QueryResultMemoryType", value));
 }
 
@@ -5832,7 +6461,7 @@ const char* EnumUtil::ToChars<QueryResultState>(QueryResultState value) {
 }
 
 template<>
-QueryResultState EnumUtil::FromString<QueryResultState>(const char *value) {
+QueryResultState EnumUtil::FromString<QueryResultState>(std::string_view value) {
 	return static_cast<QueryResultState>(StringUtil::StringToEnum(GetQueryResultStateValues(), 6, "QueryResultState", value));
 }
 
@@ -5850,7 +6479,7 @@ const char* EnumUtil::ToChars<RecoveryMode>(RecoveryMode value) {
 }
 
 template<>
-RecoveryMode EnumUtil::FromString<RecoveryMode>(const char *value) {
+RecoveryMode EnumUtil::FromString<RecoveryMode>(std::string_view value) {
 	return static_cast<RecoveryMode>(StringUtil::StringToEnum(GetRecoveryModeValues(), 2, "RecoveryMode", value));
 }
 
@@ -5870,7 +6499,7 @@ const char* EnumUtil::ToChars<RecursiveCTEMode>(RecursiveCTEMode value) {
 }
 
 template<>
-RecursiveCTEMode EnumUtil::FromString<RecursiveCTEMode>(const char *value) {
+RecursiveCTEMode EnumUtil::FromString<RecursiveCTEMode>(std::string_view value) {
 	return static_cast<RecursiveCTEMode>(StringUtil::StringToEnum(GetRecursiveCTEModeValues(), 4, "RecursiveCTEMode", value));
 }
 
@@ -5889,7 +6518,7 @@ const char* EnumUtil::ToChars<RecursiveCTEPipelineMetricType>(RecursiveCTEPipeli
 }
 
 template<>
-RecursiveCTEPipelineMetricType EnumUtil::FromString<RecursiveCTEPipelineMetricType>(const char *value) {
+RecursiveCTEPipelineMetricType EnumUtil::FromString<RecursiveCTEPipelineMetricType>(std::string_view value) {
 	return static_cast<RecursiveCTEPipelineMetricType>(StringUtil::StringToEnum(GetRecursiveCTEPipelineMetricTypeValues(), 3, "RecursiveCTEPipelineMetricType", value));
 }
 
@@ -5911,7 +6540,7 @@ const char* EnumUtil::ToChars<RecursiveCTESourcePhase>(RecursiveCTESourcePhase v
 }
 
 template<>
-RecursiveCTESourcePhase EnumUtil::FromString<RecursiveCTESourcePhase>(const char *value) {
+RecursiveCTESourcePhase EnumUtil::FromString<RecursiveCTESourcePhase>(std::string_view value) {
 	return static_cast<RecursiveCTESourcePhase>(StringUtil::StringToEnum(GetRecursiveCTESourcePhaseValues(), 6, "RecursiveCTESourcePhase", value));
 }
 
@@ -5932,7 +6561,7 @@ const char* EnumUtil::ToChars<RecursiveCTEStageStep>(RecursiveCTEStageStep value
 }
 
 template<>
-RecursiveCTEStageStep EnumUtil::FromString<RecursiveCTEStageStep>(const char *value) {
+RecursiveCTEStageStep EnumUtil::FromString<RecursiveCTEStageStep>(std::string_view value) {
 	return static_cast<RecursiveCTEStageStep>(StringUtil::StringToEnum(GetRecursiveCTEStageStepValues(), 5, "RecursiveCTEStageStep", value));
 }
 
@@ -5950,7 +6579,7 @@ const char* EnumUtil::ToChars<RecursiveEpochResult>(RecursiveEpochResult value) 
 }
 
 template<>
-RecursiveEpochResult EnumUtil::FromString<RecursiveEpochResult>(const char *value) {
+RecursiveEpochResult EnumUtil::FromString<RecursiveEpochResult>(std::string_view value) {
 	return static_cast<RecursiveEpochResult>(StringUtil::StringToEnum(GetRecursiveEpochResultValues(), 2, "RecursiveEpochResult", value));
 }
 
@@ -5969,7 +6598,7 @@ const char* EnumUtil::ToChars<RecursiveProbeSidePreference>(RecursiveProbeSidePr
 }
 
 template<>
-RecursiveProbeSidePreference EnumUtil::FromString<RecursiveProbeSidePreference>(const char *value) {
+RecursiveProbeSidePreference EnumUtil::FromString<RecursiveProbeSidePreference>(std::string_view value) {
 	return static_cast<RecursiveProbeSidePreference>(StringUtil::StringToEnum(GetRecursiveProbeSidePreferenceValues(), 3, "RecursiveProbeSidePreference", value));
 }
 
@@ -5987,7 +6616,7 @@ const char* EnumUtil::ToChars<RegexMatchOperatorSemantics>(RegexMatchOperatorSem
 }
 
 template<>
-RegexMatchOperatorSemantics EnumUtil::FromString<RegexMatchOperatorSemantics>(const char *value) {
+RegexMatchOperatorSemantics EnumUtil::FromString<RegexMatchOperatorSemantics>(std::string_view value) {
 	return static_cast<RegexMatchOperatorSemantics>(StringUtil::StringToEnum(GetRegexMatchOperatorSemanticsValues(), 2, "RegexMatchOperatorSemantics", value));
 }
 
@@ -6007,7 +6636,7 @@ const char* EnumUtil::ToChars<RemoteCapability>(RemoteCapability value) {
 }
 
 template<>
-RemoteCapability EnumUtil::FromString<RemoteCapability>(const char *value) {
+RemoteCapability EnumUtil::FromString<RemoteCapability>(std::string_view value) {
 	return static_cast<RemoteCapability>(StringUtil::StringToEnum(GetRemoteCapabilityValues(), 4, "RemoteCapability", value));
 }
 
@@ -6025,7 +6654,7 @@ const char* EnumUtil::ToChars<RemoveUnusedColumnsMode>(RemoveUnusedColumnsMode v
 }
 
 template<>
-RemoveUnusedColumnsMode EnumUtil::FromString<RemoveUnusedColumnsMode>(const char *value) {
+RemoveUnusedColumnsMode EnumUtil::FromString<RemoveUnusedColumnsMode>(std::string_view value) {
 	return static_cast<RemoveUnusedColumnsMode>(StringUtil::StringToEnum(GetRemoveUnusedColumnsModeValues(), 2, "RemoveUnusedColumnsMode", value));
 }
 
@@ -6043,26 +6672,27 @@ const char* EnumUtil::ToChars<RenderMode>(RenderMode value) {
 }
 
 template<>
-RenderMode EnumUtil::FromString<RenderMode>(const char *value) {
+RenderMode EnumUtil::FromString<RenderMode>(std::string_view value) {
 	return static_cast<RenderMode>(StringUtil::StringToEnum(GetRenderModeValues(), 2, "RenderMode", value));
 }
 
-const StringUtil::EnumStringLiteral *GetRequestSizingValues() {
+const StringUtil::EnumStringLiteral *GetReplicationRoleValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
-		{ static_cast<uint32_t>(RequestSizing::BY_CACHE), "BY_CACHE" },
-		{ static_cast<uint32_t>(RequestSizing::BY_READER), "BY_READER" }
+		{ static_cast<uint32_t>(ReplicationRole::ORIGIN), "ORIGIN" },
+		{ static_cast<uint32_t>(ReplicationRole::REPLICA), "REPLICA" },
+		{ static_cast<uint32_t>(ReplicationRole::LOCAL), "LOCAL" }
 	};
 	return values;
 }
 
 template<>
-const char* EnumUtil::ToChars<RequestSizing>(RequestSizing value) {
-	return StringUtil::EnumToString(GetRequestSizingValues(), 2, "RequestSizing", static_cast<uint32_t>(value));
+const char* EnumUtil::ToChars<ReplicationRole>(ReplicationRole value) {
+	return StringUtil::EnumToString(GetReplicationRoleValues(), 3, "ReplicationRole", static_cast<uint32_t>(value));
 }
 
 template<>
-RequestSizing EnumUtil::FromString<RequestSizing>(const char *value) {
-	return static_cast<RequestSizing>(StringUtil::StringToEnum(GetRequestSizingValues(), 2, "RequestSizing", value));
+ReplicationRole EnumUtil::FromString<ReplicationRole>(std::string_view value) {
+	return static_cast<ReplicationRole>(StringUtil::StringToEnum(GetReplicationRoleValues(), 3, "ReplicationRole", value));
 }
 
 const StringUtil::EnumStringLiteral *GetRequestTypeValues() {
@@ -6072,19 +6702,20 @@ const StringUtil::EnumStringLiteral *GetRequestTypeValues() {
 		{ static_cast<uint32_t>(RequestType::HEAD_REQUEST), "HEAD" },
 		{ static_cast<uint32_t>(RequestType::DELETE_REQUEST), "DELETE" },
 		{ static_cast<uint32_t>(RequestType::POST_REQUEST), "POST" },
-		{ static_cast<uint32_t>(RequestType::OPTIONS_REQUEST), "OPTIONS" }
+		{ static_cast<uint32_t>(RequestType::OPTIONS_REQUEST), "OPTIONS" },
+		{ static_cast<uint32_t>(RequestType::PATCH_REQUEST), "PATCH" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<RequestType>(RequestType value) {
-	return StringUtil::EnumToString(GetRequestTypeValues(), 6, "RequestType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetRequestTypeValues(), 7, "RequestType", static_cast<uint32_t>(value));
 }
 
 template<>
-RequestType EnumUtil::FromString<RequestType>(const char *value) {
-	return static_cast<RequestType>(StringUtil::StringToEnum(GetRequestTypeValues(), 6, "RequestType", value));
+RequestType EnumUtil::FromString<RequestType>(std::string_view value) {
+	return static_cast<RequestType>(StringUtil::StringToEnum(GetRequestTypeValues(), 7, "RequestType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetResultLifetimeValues() {
@@ -6102,7 +6733,7 @@ const char* EnumUtil::ToChars<ResultLifetime>(ResultLifetime value) {
 }
 
 template<>
-ResultLifetime EnumUtil::FromString<ResultLifetime>(const char *value) {
+ResultLifetime EnumUtil::FromString<ResultLifetime>(std::string_view value) {
 	return static_cast<ResultLifetime>(StringUtil::StringToEnum(GetResultLifetimeValues(), 3, "ResultLifetime", value));
 }
 
@@ -6122,7 +6753,7 @@ const char* EnumUtil::ToChars<ResultModifierType>(ResultModifierType value) {
 }
 
 template<>
-ResultModifierType EnumUtil::FromString<ResultModifierType>(const char *value) {
+ResultModifierType EnumUtil::FromString<ResultModifierType>(std::string_view value) {
 	return static_cast<ResultModifierType>(StringUtil::StringToEnum(GetResultModifierTypeValues(), 4, "ResultModifierType", value));
 }
 
@@ -6141,8 +6772,126 @@ const char* EnumUtil::ToChars<ResultOrdering>(ResultOrdering value) {
 }
 
 template<>
-ResultOrdering EnumUtil::FromString<ResultOrdering>(const char *value) {
+ResultOrdering EnumUtil::FromString<ResultOrdering>(std::string_view value) {
 	return static_cast<ResultOrdering>(StringUtil::StringToEnum(GetResultOrderingValues(), 3, "ResultOrdering", value));
+}
+
+const StringUtil::EnumStringLiteral *GetRewriteGuardValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(RewriteGuard::NONE), "NONE" },
+		{ static_cast<uint32_t>(RewriteGuard::SCORED), "SCORED" },
+		{ static_cast<uint32_t>(RewriteGuard::FIXED_CHILDREN), "FIXED_CHILDREN" },
+		{ static_cast<uint32_t>(RewriteGuard::DERIVED), "DERIVED" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<RewriteGuard>(RewriteGuard value) {
+	return StringUtil::EnumToString(GetRewriteGuardValues(), 4, "RewriteGuard", static_cast<uint32_t>(value));
+}
+
+template<>
+RewriteGuard EnumUtil::FromString<RewriteGuard>(std::string_view value) {
+	return static_cast<RewriteGuard>(StringUtil::StringToEnum(GetRewriteGuardValues(), 4, "RewriteGuard", value));
+}
+
+const StringUtil::EnumStringLiteral *GetRoleCapabilityValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(RoleCapability::None), "None" },
+		{ static_cast<uint32_t>(RoleCapability::DatabaseOwner), "DatabaseOwner" },
+		{ static_cast<uint32_t>(RoleCapability::ReadAllData), "ReadAllData" },
+		{ static_cast<uint32_t>(RoleCapability::WriteAllData), "WriteAllData" },
+		{ static_cast<uint32_t>(RoleCapability::Monitor), "Monitor" },
+		{ static_cast<uint32_t>(RoleCapability::ReadAllSettings), "ReadAllSettings" },
+		{ static_cast<uint32_t>(RoleCapability::ReadAllStats), "ReadAllStats" },
+		{ static_cast<uint32_t>(RoleCapability::StatScanTables), "StatScanTables" },
+		{ static_cast<uint32_t>(RoleCapability::ReadServerFiles), "ReadServerFiles" },
+		{ static_cast<uint32_t>(RoleCapability::WriteServerFiles), "WriteServerFiles" },
+		{ static_cast<uint32_t>(RoleCapability::ExecuteServerProgram), "ExecuteServerProgram" },
+		{ static_cast<uint32_t>(RoleCapability::SignalBackend), "SignalBackend" },
+		{ static_cast<uint32_t>(RoleCapability::Checkpoint), "Checkpoint" },
+		{ static_cast<uint32_t>(RoleCapability::Maintain), "Maintain" },
+		{ static_cast<uint32_t>(RoleCapability::UseReservedConnections), "UseReservedConnections" },
+		{ static_cast<uint32_t>(RoleCapability::CreateSubscription), "CreateSubscription" },
+		{ static_cast<uint32_t>(RoleCapability::SignalAutovacuumWorker), "SignalAutovacuumWorker" },
+		{ static_cast<uint32_t>(RoleCapability::Superuser), "Superuser" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<RoleCapability>(RoleCapability value) {
+	return StringUtil::EnumToString(GetRoleCapabilityValues(), 18, "RoleCapability", static_cast<uint32_t>(value));
+}
+
+template<>
+RoleCapability EnumUtil::FromString<RoleCapability>(std::string_view value) {
+	return static_cast<RoleCapability>(StringUtil::StringToEnum(GetRoleCapabilityValues(), 18, "RoleCapability", value));
+}
+
+const StringUtil::EnumStringLiteral *GetRoleOptionValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(RoleOption::None), "None" },
+		{ static_cast<uint32_t>(RoleOption::Superuser), "Superuser" },
+		{ static_cast<uint32_t>(RoleOption::Inherit), "Inherit" },
+		{ static_cast<uint32_t>(RoleOption::CreateRole), "CreateRole" },
+		{ static_cast<uint32_t>(RoleOption::CreateDb), "CreateDb" },
+		{ static_cast<uint32_t>(RoleOption::Login), "Login" },
+		{ static_cast<uint32_t>(RoleOption::Replication), "Replication" },
+		{ static_cast<uint32_t>(RoleOption::BypassRls), "BypassRls" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<RoleOption>(RoleOption value) {
+	return StringUtil::EnumToString(GetRoleOptionValues(), 8, "RoleOption", static_cast<uint32_t>(value));
+}
+
+template<>
+RoleOption EnumUtil::FromString<RoleOption>(std::string_view value) {
+	return static_cast<RoleOption>(StringUtil::StringToEnum(GetRoleOptionValues(), 8, "RoleOption", value));
+}
+
+const StringUtil::EnumStringLiteral *GetRoleSpecTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(RoleSpecType::NAME), "NAME" },
+		{ static_cast<uint32_t>(RoleSpecType::CURRENT_ROLE), "CURRENT_ROLE" },
+		{ static_cast<uint32_t>(RoleSpecType::CURRENT_USER), "CURRENT_USER" },
+		{ static_cast<uint32_t>(RoleSpecType::SESSION_USER), "SESSION_USER" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<RoleSpecType>(RoleSpecType value) {
+	return StringUtil::EnumToString(GetRoleSpecTypeValues(), 4, "RoleSpecType", static_cast<uint32_t>(value));
+}
+
+template<>
+RoleSpecType EnumUtil::FromString<RoleSpecType>(std::string_view value) {
+	return static_cast<RoleSpecType>(StringUtil::StringToEnum(GetRoleSpecTypeValues(), 4, "RoleSpecType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetRoleUseValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(RoleUse::Owner), "Owner" },
+		{ static_cast<uint32_t>(RoleUse::Acl), "Acl" },
+		{ static_cast<uint32_t>(RoleUse::Setting), "Setting" },
+		{ static_cast<uint32_t>(RoleUse::Grantor), "Grantor" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<RoleUse>(RoleUse value) {
+	return StringUtil::EnumToString(GetRoleUseValues(), 4, "RoleUse", static_cast<uint32_t>(value));
+}
+
+template<>
+RoleUse EnumUtil::FromString<RoleUse>(std::string_view value) {
+	return static_cast<RoleUse>(StringUtil::StringToEnum(GetRoleUseValues(), 4, "RoleUse", value));
 }
 
 const StringUtil::EnumStringLiteral *GetRowGroupAppendModeValues() {
@@ -6160,8 +6909,65 @@ const char* EnumUtil::ToChars<RowGroupAppendMode>(RowGroupAppendMode value) {
 }
 
 template<>
-RowGroupAppendMode EnumUtil::FromString<RowGroupAppendMode>(const char *value) {
+RowGroupAppendMode EnumUtil::FromString<RowGroupAppendMode>(std::string_view value) {
 	return static_cast<RowGroupAppendMode>(StringUtil::StringToEnum(GetRowGroupAppendModeValues(), 3, "RowGroupAppendMode", value));
+}
+
+const StringUtil::EnumStringLiteral *GetRowIdHandlingValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(RowIdHandling::ASSUME_UNIQUE), "ASSUME_UNIQUE" },
+		{ static_cast<uint32_t>(RowIdHandling::KEEP_FIRST), "KEEP_FIRST" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<RowIdHandling>(RowIdHandling value) {
+	return StringUtil::EnumToString(GetRowIdHandlingValues(), 2, "RowIdHandling", static_cast<uint32_t>(value));
+}
+
+template<>
+RowIdHandling EnumUtil::FromString<RowIdHandling>(std::string_view value) {
+	return static_cast<RowIdHandling>(StringUtil::StringToEnum(GetRowIdHandlingValues(), 2, "RowIdHandling", value));
+}
+
+const StringUtil::EnumStringLiteral *GetRowQuotingValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(RowQuoting::NONE), "NONE" },
+		{ static_cast<uint32_t>(RowQuoting::FIELD_START), "FIELD_START" },
+		{ static_cast<uint32_t>(RowQuoting::ANYWHERE), "ANYWHERE" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<RowQuoting>(RowQuoting value) {
+	return StringUtil::EnumToString(GetRowQuotingValues(), 3, "RowQuoting", static_cast<uint32_t>(value));
+}
+
+template<>
+RowQuoting EnumUtil::FromString<RowQuoting>(std::string_view value) {
+	return static_cast<RowQuoting>(StringUtil::StringToEnum(GetRowQuotingValues(), 3, "RowQuoting", value));
+}
+
+const StringUtil::EnumStringLiteral *GetRowReadResultValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(RowReadResult::ROWS), "ROWS" },
+		{ static_cast<uint32_t>(RowReadResult::FLUSH), "FLUSH" },
+		{ static_cast<uint32_t>(RowReadResult::COUNTED), "COUNTED" },
+		{ static_cast<uint32_t>(RowReadResult::DONE), "DONE" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<RowReadResult>(RowReadResult value) {
+	return StringUtil::EnumToString(GetRowReadResultValues(), 4, "RowReadResult", static_cast<uint32_t>(value));
+}
+
+template<>
+RowReadResult EnumUtil::FromString<RowReadResult>(std::string_view value) {
+	return static_cast<RowReadResult>(StringUtil::StringToEnum(GetRowReadResultValues(), 4, "RowReadResult", value));
 }
 
 const StringUtil::EnumStringLiteral *GetSampleMethodValues() {
@@ -6180,7 +6986,7 @@ const char* EnumUtil::ToChars<SampleMethod>(SampleMethod value) {
 }
 
 template<>
-SampleMethod EnumUtil::FromString<SampleMethod>(const char *value) {
+SampleMethod EnumUtil::FromString<SampleMethod>(std::string_view value) {
 	return static_cast<SampleMethod>(StringUtil::StringToEnum(GetSampleMethodValues(), 4, "SampleMethod", value));
 }
 
@@ -6199,7 +7005,7 @@ const char* EnumUtil::ToChars<SampleType>(SampleType value) {
 }
 
 template<>
-SampleType EnumUtil::FromString<SampleType>(const char *value) {
+SampleType EnumUtil::FromString<SampleType>(std::string_view value) {
 	return static_cast<SampleType>(StringUtil::StringToEnum(GetSampleTypeValues(), 3, "SampleType", value));
 }
 
@@ -6217,7 +7023,7 @@ const char* EnumUtil::ToChars<SamplingState>(SamplingState value) {
 }
 
 template<>
-SamplingState EnumUtil::FromString<SamplingState>(const char *value) {
+SamplingState EnumUtil::FromString<SamplingState>(std::string_view value) {
 	return static_cast<SamplingState>(StringUtil::StringToEnum(GetSamplingStateValues(), 2, "SamplingState", value));
 }
 
@@ -6236,7 +7042,7 @@ const char* EnumUtil::ToChars<ScanReadAheadAcquire>(ScanReadAheadAcquire value) 
 }
 
 template<>
-ScanReadAheadAcquire EnumUtil::FromString<ScanReadAheadAcquire>(const char *value) {
+ScanReadAheadAcquire EnumUtil::FromString<ScanReadAheadAcquire>(std::string_view value) {
 	return static_cast<ScanReadAheadAcquire>(StringUtil::StringToEnum(GetScanReadAheadAcquireValues(), 3, "ScanReadAheadAcquire", value));
 }
 
@@ -6254,7 +7060,7 @@ const char* EnumUtil::ToChars<ScanReadAheadPolicy>(ScanReadAheadPolicy value) {
 }
 
 template<>
-ScanReadAheadPolicy EnumUtil::FromString<ScanReadAheadPolicy>(const char *value) {
+ScanReadAheadPolicy EnumUtil::FromString<ScanReadAheadPolicy>(std::string_view value) {
 	return static_cast<ScanReadAheadPolicy>(StringUtil::StringToEnum(GetScanReadAheadPolicyValues(), 2, "ScanReadAheadPolicy", value));
 }
 
@@ -6273,7 +7079,7 @@ const char* EnumUtil::ToChars<ScanType>(ScanType value) {
 }
 
 template<>
-ScanType EnumUtil::FromString<ScanType>(const char *value) {
+ScanType EnumUtil::FromString<ScanType>(std::string_view value) {
 	return static_cast<ScanType>(StringUtil::StringToEnum(GetScanTypeValues(), 3, "ScanType", value));
 }
 
@@ -6291,7 +7097,7 @@ const char* EnumUtil::ToChars<SecretDisplayType>(SecretDisplayType value) {
 }
 
 template<>
-SecretDisplayType EnumUtil::FromString<SecretDisplayType>(const char *value) {
+SecretDisplayType EnumUtil::FromString<SecretDisplayType>(std::string_view value) {
 	return static_cast<SecretDisplayType>(StringUtil::StringToEnum(GetSecretDisplayTypeValues(), 2, "SecretDisplayType", value));
 }
 
@@ -6311,7 +7117,7 @@ const char* EnumUtil::ToChars<SecretPersistType>(SecretPersistType value) {
 }
 
 template<>
-SecretPersistType EnumUtil::FromString<SecretPersistType>(const char *value) {
+SecretPersistType EnumUtil::FromString<SecretPersistType>(std::string_view value) {
 	return static_cast<SecretPersistType>(StringUtil::StringToEnum(GetSecretPersistTypeValues(), 4, "SecretPersistType", value));
 }
 
@@ -6329,7 +7135,7 @@ const char* EnumUtil::ToChars<SecretSerializationType>(SecretSerializationType v
 }
 
 template<>
-SecretSerializationType EnumUtil::FromString<SecretSerializationType>(const char *value) {
+SecretSerializationType EnumUtil::FromString<SecretSerializationType>(std::string_view value) {
 	return static_cast<SecretSerializationType>(StringUtil::StringToEnum(GetSecretSerializationTypeValues(), 2, "SecretSerializationType", value));
 }
 
@@ -6347,7 +7153,7 @@ const char* EnumUtil::ToChars<SegmentTreeVerifyMode>(SegmentTreeVerifyMode value
 }
 
 template<>
-SegmentTreeVerifyMode EnumUtil::FromString<SegmentTreeVerifyMode>(const char *value) {
+SegmentTreeVerifyMode EnumUtil::FromString<SegmentTreeVerifyMode>(std::string_view value) {
 	return static_cast<SegmentTreeVerifyMode>(StringUtil::StringToEnum(GetSegmentTreeVerifyModeValues(), 2, "SegmentTreeVerifyMode", value));
 }
 
@@ -6367,7 +7173,7 @@ const char* EnumUtil::ToChars<SelectivityOptionalFilterType>(SelectivityOptional
 }
 
 template<>
-SelectivityOptionalFilterType EnumUtil::FromString<SelectivityOptionalFilterType>(const char *value) {
+SelectivityOptionalFilterType EnumUtil::FromString<SelectivityOptionalFilterType>(std::string_view value) {
 	return static_cast<SelectivityOptionalFilterType>(StringUtil::StringToEnum(GetSelectivityOptionalFilterTypeValues(), 4, "SelectivityOptionalFilterType", value));
 }
 
@@ -6378,68 +7184,20 @@ const StringUtil::EnumStringLiteral *GetSequenceInfoValues() {
 		{ static_cast<uint32_t>(SequenceInfo::SEQ_MIN), "SEQ_MIN" },
 		{ static_cast<uint32_t>(SequenceInfo::SEQ_MAX), "SEQ_MAX" },
 		{ static_cast<uint32_t>(SequenceInfo::SEQ_CYCLE), "SEQ_CYCLE" },
-		{ static_cast<uint32_t>(SequenceInfo::SEQ_OWN), "SEQ_OWN" }
+		{ static_cast<uint32_t>(SequenceInfo::SEQ_OWN), "SEQ_OWN" },
+		{ static_cast<uint32_t>(SequenceInfo::SEQ_CACHE), "SEQ_CACHE" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<SequenceInfo>(SequenceInfo value) {
-	return StringUtil::EnumToString(GetSequenceInfoValues(), 6, "SequenceInfo", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetSequenceInfoValues(), 7, "SequenceInfo", static_cast<uint32_t>(value));
 }
 
 template<>
-SequenceInfo EnumUtil::FromString<SequenceInfo>(const char *value) {
-	return static_cast<SequenceInfo>(StringUtil::StringToEnum(GetSequenceInfoValues(), 6, "SequenceInfo", value));
-}
-
-const StringUtil::EnumStringLiteral *GetSerializationVersionDeprecatedValues() {
-	static constexpr StringUtil::EnumStringLiteral values[] {
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V0_10_0), "V0_10_0" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V0_10_1), "V0_10_1" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V0_10_2), "V0_10_2" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V0_10_3), "V0_10_3" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_0_0), "V1_0_0" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_1_0), "V1_1_0" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_1_1), "V1_1_1" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_1_2), "V1_1_2" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_1_3), "V1_1_3" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_2_0), "V1_2_0" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_2_1), "V1_2_1" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_2_2), "V1_2_2" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_3_0), "V1_3_0" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_3_1), "V1_3_1" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_3_2), "V1_3_2" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_4_0), "V1_4_0" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_4_1), "V1_4_1" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_4_2), "V1_4_2" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_4_3), "V1_4_3" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_4_4), "V1_4_4" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_4_5), "V1_4_5" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_5_0), "V1_5_0" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_5_1), "V1_5_1" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_5_2), "V1_5_2" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_5_3), "V1_5_3" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_5_4), "V1_5_4" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_5_5), "V1_5_5" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V1_5_6), "V1_5_6" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V2_0_0), "V2_0_0" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V2_0_1), "V2_0_1" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::V2_1_0), "V2_1_0" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::LATEST), "LATEST" },
-		{ static_cast<uint32_t>(SerializationVersionDeprecated::INVALID), "INVALID" }
-	};
-	return values;
-}
-
-template<>
-const char* EnumUtil::ToChars<SerializationVersionDeprecated>(SerializationVersionDeprecated value) {
-	return StringUtil::EnumToString(GetSerializationVersionDeprecatedValues(), 33, "SerializationVersionDeprecated", static_cast<uint32_t>(value));
-}
-
-template<>
-SerializationVersionDeprecated EnumUtil::FromString<SerializationVersionDeprecated>(const char *value) {
-	return static_cast<SerializationVersionDeprecated>(StringUtil::StringToEnum(GetSerializationVersionDeprecatedValues(), 33, "SerializationVersionDeprecated", value));
+SequenceInfo EnumUtil::FromString<SequenceInfo>(std::string_view value) {
+	return static_cast<SequenceInfo>(StringUtil::StringToEnum(GetSequenceInfoValues(), 7, "SequenceInfo", value));
 }
 
 const StringUtil::EnumStringLiteral *GetSetOperationTypeValues() {
@@ -6459,7 +7217,7 @@ const char* EnumUtil::ToChars<SetOperationType>(SetOperationType value) {
 }
 
 template<>
-SetOperationType EnumUtil::FromString<SetOperationType>(const char *value) {
+SetOperationType EnumUtil::FromString<SetOperationType>(std::string_view value) {
 	return static_cast<SetOperationType>(StringUtil::StringToEnum(GetSetOperationTypeValues(), 5, "SetOperationType", value));
 }
 
@@ -6480,7 +7238,7 @@ const char* EnumUtil::ToChars<SetScope>(SetScope value) {
 }
 
 template<>
-SetScope EnumUtil::FromString<SetScope>(const char *value) {
+SetScope EnumUtil::FromString<SetScope>(std::string_view value) {
 	return static_cast<SetScope>(StringUtil::StringToEnum(GetSetScopeValues(), 5, "SetScope", value));
 }
 
@@ -6498,8 +7256,27 @@ const char* EnumUtil::ToChars<SetType>(SetType value) {
 }
 
 template<>
-SetType EnumUtil::FromString<SetType>(const char *value) {
+SetType EnumUtil::FromString<SetType>(std::string_view value) {
 	return static_cast<SetType>(StringUtil::StringToEnum(GetSetTypeValues(), 2, "SetType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetSettingContextValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(SettingContext::USER), "USER" },
+		{ static_cast<uint32_t>(SettingContext::SUPERUSER), "SUPERUSER" },
+		{ static_cast<uint32_t>(SettingContext::INTERNAL), "INTERNAL" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<SettingContext>(SettingContext value) {
+	return StringUtil::EnumToString(GetSettingContextValues(), 3, "SettingContext", static_cast<uint32_t>(value));
+}
+
+template<>
+SettingContext EnumUtil::FromString<SettingContext>(std::string_view value) {
+	return static_cast<SettingContext>(StringUtil::StringToEnum(GetSettingContextValues(), 3, "SettingContext", value));
 }
 
 const StringUtil::EnumStringLiteral *GetSettingScopeValues() {
@@ -6518,7 +7295,7 @@ const char* EnumUtil::ToChars<SettingScope>(SettingScope value) {
 }
 
 template<>
-SettingScope EnumUtil::FromString<SettingScope>(const char *value) {
+SettingScope EnumUtil::FromString<SettingScope>(std::string_view value) {
 	return static_cast<SettingScope>(StringUtil::StringToEnum(GetSettingScopeValues(), 4, "SettingScope", value));
 }
 
@@ -6537,7 +7314,7 @@ const char* EnumUtil::ToChars<ShowBehaviorType>(ShowBehaviorType value) {
 }
 
 template<>
-ShowBehaviorType EnumUtil::FromString<ShowBehaviorType>(const char *value) {
+ShowBehaviorType EnumUtil::FromString<ShowBehaviorType>(std::string_view value) {
 	return static_cast<ShowBehaviorType>(StringUtil::StringToEnum(GetShowBehaviorTypeValues(), 3, "ShowBehaviorType", value));
 }
 
@@ -6558,7 +7335,7 @@ const char* EnumUtil::ToChars<ShowType>(ShowType value) {
 }
 
 template<>
-ShowType EnumUtil::FromString<ShowType>(const char *value) {
+ShowType EnumUtil::FromString<ShowType>(std::string_view value) {
 	return static_cast<ShowType>(StringUtil::StringToEnum(GetShowTypeValues(), 5, "ShowType", value));
 }
 
@@ -6583,7 +7360,7 @@ const char* EnumUtil::ToChars<SimplifiedTokenType>(SimplifiedTokenType value) {
 }
 
 template<>
-SimplifiedTokenType EnumUtil::FromString<SimplifiedTokenType>(const char *value) {
+SimplifiedTokenType EnumUtil::FromString<SimplifiedTokenType>(std::string_view value) {
 	return static_cast<SimplifiedTokenType>(StringUtil::StringToEnum(GetSimplifiedTokenTypeValues(), 9, "SimplifiedTokenType", value));
 }
 
@@ -6601,7 +7378,7 @@ const char* EnumUtil::ToChars<SinkCombineResultType>(SinkCombineResultType value
 }
 
 template<>
-SinkCombineResultType EnumUtil::FromString<SinkCombineResultType>(const char *value) {
+SinkCombineResultType EnumUtil::FromString<SinkCombineResultType>(std::string_view value) {
 	return static_cast<SinkCombineResultType>(StringUtil::StringToEnum(GetSinkCombineResultTypeValues(), 2, "SinkCombineResultType", value));
 }
 
@@ -6620,7 +7397,7 @@ const char* EnumUtil::ToChars<SinkFinalizeType>(SinkFinalizeType value) {
 }
 
 template<>
-SinkFinalizeType EnumUtil::FromString<SinkFinalizeType>(const char *value) {
+SinkFinalizeType EnumUtil::FromString<SinkFinalizeType>(std::string_view value) {
 	return static_cast<SinkFinalizeType>(StringUtil::StringToEnum(GetSinkFinalizeTypeValues(), 3, "SinkFinalizeType", value));
 }
 
@@ -6638,7 +7415,7 @@ const char* EnumUtil::ToChars<SinkNextBatchType>(SinkNextBatchType value) {
 }
 
 template<>
-SinkNextBatchType EnumUtil::FromString<SinkNextBatchType>(const char *value) {
+SinkNextBatchType EnumUtil::FromString<SinkNextBatchType>(std::string_view value) {
 	return static_cast<SinkNextBatchType>(StringUtil::StringToEnum(GetSinkNextBatchTypeValues(), 2, "SinkNextBatchType", value));
 }
 
@@ -6657,7 +7434,7 @@ const char* EnumUtil::ToChars<SinkResultType>(SinkResultType value) {
 }
 
 template<>
-SinkResultType EnumUtil::FromString<SinkResultType>(const char *value) {
+SinkResultType EnumUtil::FromString<SinkResultType>(std::string_view value) {
 	return static_cast<SinkResultType>(StringUtil::StringToEnum(GetSinkResultTypeValues(), 3, "SinkResultType", value));
 }
 
@@ -6683,7 +7460,7 @@ const char* EnumUtil::ToChars<SortKeyType>(SortKeyType value) {
 }
 
 template<>
-SortKeyType EnumUtil::FromString<SortKeyType>(const char *value) {
+SortKeyType EnumUtil::FromString<SortKeyType>(std::string_view value) {
 	return static_cast<SortKeyType>(StringUtil::StringToEnum(GetSortKeyTypeValues(), 10, "SortKeyType", value));
 }
 
@@ -6701,7 +7478,7 @@ const char* EnumUtil::ToChars<SourceBatchIndexState>(SourceBatchIndexState value
 }
 
 template<>
-SourceBatchIndexState EnumUtil::FromString<SourceBatchIndexState>(const char *value) {
+SourceBatchIndexState EnumUtil::FromString<SourceBatchIndexState>(std::string_view value) {
 	return static_cast<SourceBatchIndexState>(StringUtil::StringToEnum(GetSourceBatchIndexStateValues(), 2, "SourceBatchIndexState", value));
 }
 
@@ -6720,8 +7497,26 @@ const char* EnumUtil::ToChars<SourceResultType>(SourceResultType value) {
 }
 
 template<>
-SourceResultType EnumUtil::FromString<SourceResultType>(const char *value) {
+SourceResultType EnumUtil::FromString<SourceResultType>(std::string_view value) {
 	return static_cast<SourceResultType>(StringUtil::StringToEnum(GetSourceResultTypeValues(), 3, "SourceResultType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetSqlCompatibilityValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(SqlCompatibility::DUCK), "DUCK" },
+		{ static_cast<uint32_t>(SqlCompatibility::POSTGRES), "POSTGRES" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<SqlCompatibility>(SqlCompatibility value) {
+	return StringUtil::EnumToString(GetSqlCompatibilityValues(), 2, "SqlCompatibility", static_cast<uint32_t>(value));
+}
+
+template<>
+SqlCompatibility EnumUtil::FromString<SqlCompatibility>(std::string_view value) {
+	return static_cast<SqlCompatibility>(StringUtil::StringToEnum(GetSqlCompatibilityValues(), 2, "SqlCompatibility", value));
 }
 
 const StringUtil::EnumStringLiteral *GetStandardByteClassValues() {
@@ -6749,7 +7544,7 @@ const char* EnumUtil::ToChars<StandardByteClass>(StandardByteClass value) {
 }
 
 template<>
-StandardByteClass EnumUtil::FromString<StandardByteClass>(const char *value) {
+StandardByteClass EnumUtil::FromString<StandardByteClass>(std::string_view value) {
 	return static_cast<StandardByteClass>(StringUtil::StringToEnum(GetStandardByteClassValues(), 13, "StandardByteClass", value));
 }
 
@@ -6769,7 +7564,7 @@ const char* EnumUtil::ToChars<StarExpressionType>(StarExpressionType value) {
 }
 
 template<>
-StarExpressionType EnumUtil::FromString<StarExpressionType>(const char *value) {
+StarExpressionType EnumUtil::FromString<StarExpressionType>(std::string_view value) {
 	return static_cast<StarExpressionType>(StringUtil::StringToEnum(GetStarExpressionTypeValues(), 4, "StarExpressionType", value));
 }
 
@@ -6787,7 +7582,7 @@ const char* EnumUtil::ToChars<StateMemoryOwnership>(StateMemoryOwnership value) 
 }
 
 template<>
-StateMemoryOwnership EnumUtil::FromString<StateMemoryOwnership>(const char *value) {
+StateMemoryOwnership EnumUtil::FromString<StateMemoryOwnership>(std::string_view value) {
 	return static_cast<StateMemoryOwnership>(StringUtil::StringToEnum(GetStateMemoryOwnershipValues(), 2, "StateMemoryOwnership", value));
 }
 
@@ -6806,8 +7601,45 @@ const char* EnumUtil::ToChars<StatementReturnType>(StatementReturnType value) {
 }
 
 template<>
-StatementReturnType EnumUtil::FromString<StatementReturnType>(const char *value) {
+StatementReturnType EnumUtil::FromString<StatementReturnType>(std::string_view value) {
 	return static_cast<StatementReturnType>(StringUtil::StringToEnum(GetStatementReturnTypeValues(), 3, "StatementReturnType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetStatementRuleValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(StatementRule::Export), "Export" },
+		{ static_cast<uint32_t>(StatementRule::Load), "Load" },
+		{ static_cast<uint32_t>(StatementRule::UpdateExtensions), "UpdateExtensions" },
+		{ static_cast<uint32_t>(StatementRule::CopyDatabase), "CopyDatabase" },
+		{ static_cast<uint32_t>(StatementRule::Connect), "Connect" },
+		{ static_cast<uint32_t>(StatementRule::ExternalResource), "ExternalResource" },
+		{ static_cast<uint32_t>(StatementRule::Detach), "Detach" },
+		{ static_cast<uint32_t>(StatementRule::Attach), "Attach" },
+		{ static_cast<uint32_t>(StatementRule::CreateSecret), "CreateSecret" },
+		{ static_cast<uint32_t>(StatementRule::DropSecret), "DropSecret" },
+		{ static_cast<uint32_t>(StatementRule::CreateTablespace), "CreateTablespace" },
+		{ static_cast<uint32_t>(StatementRule::CreateDatabase), "CreateDatabase" },
+		{ static_cast<uint32_t>(StatementRule::AlterDatabaseOwner), "AlterDatabaseOwner" },
+		{ static_cast<uint32_t>(StatementRule::CreateSubscription), "CreateSubscription" },
+		{ static_cast<uint32_t>(StatementRule::CreateRole), "CreateRole" },
+		{ static_cast<uint32_t>(StatementRule::CreateSuperuserRole), "CreateSuperuserRole" },
+		{ static_cast<uint32_t>(StatementRule::CreateCreateDbRole), "CreateCreateDbRole" },
+		{ static_cast<uint32_t>(StatementRule::CreateReplicationRole), "CreateReplicationRole" },
+		{ static_cast<uint32_t>(StatementRule::CreateBypassRlsRole), "CreateBypassRlsRole" },
+		{ static_cast<uint32_t>(StatementRule::DropRole), "DropRole" },
+		{ static_cast<uint32_t>(StatementRule::SetSessionAuthorization), "SetSessionAuthorization" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<StatementRule>(StatementRule value) {
+	return StringUtil::EnumToString(GetStatementRuleValues(), 21, "StatementRule", static_cast<uint32_t>(value));
+}
+
+template<>
+StatementRule EnumUtil::FromString<StatementRule>(std::string_view value) {
+	return static_cast<StatementRule>(StringUtil::StringToEnum(GetStatementRuleValues(), 21, "StatementRule", value));
 }
 
 const StringUtil::EnumStringLiteral *GetStatementTypeValues() {
@@ -6835,7 +7667,6 @@ const StringUtil::EnumStringLiteral *GetStatementTypeValues() {
 		{ static_cast<uint32_t>(StatementType::SET_STATEMENT), "SET_STATEMENT" },
 		{ static_cast<uint32_t>(StatementType::LOAD_STATEMENT), "LOAD_STATEMENT" },
 		{ static_cast<uint32_t>(StatementType::RELATION_STATEMENT), "RELATION_STATEMENT" },
-		{ static_cast<uint32_t>(StatementType::EXTENSION_STATEMENT), "EXTENSION_STATEMENT" },
 		{ static_cast<uint32_t>(StatementType::LOGICAL_PLAN_STATEMENT), "LOGICAL_PLAN_STATEMENT" },
 		{ static_cast<uint32_t>(StatementType::ATTACH_STATEMENT), "ATTACH_STATEMENT" },
 		{ static_cast<uint32_t>(StatementType::DETACH_STATEMENT), "DETACH_STATEMENT" },
@@ -6858,7 +7689,7 @@ const char* EnumUtil::ToChars<StatementType>(StatementType value) {
 }
 
 template<>
-StatementType EnumUtil::FromString<StatementType>(const char *value) {
+StatementType EnumUtil::FromString<StatementType>(std::string_view value) {
 	return static_cast<StatementType>(StringUtil::StringToEnum(GetStatementTypeValues(), static_cast<uint32_t>(StatementType::ENUM_SIZE), "StatementType", value));
 }
 
@@ -6876,7 +7707,7 @@ const char* EnumUtil::ToChars<StatisticsPropagationMode>(StatisticsPropagationMo
 }
 
 template<>
-StatisticsPropagationMode EnumUtil::FromString<StatisticsPropagationMode>(const char *value) {
+StatisticsPropagationMode EnumUtil::FromString<StatisticsPropagationMode>(std::string_view value) {
 	return static_cast<StatisticsPropagationMode>(StringUtil::StringToEnum(GetStatisticsPropagationModeValues(), 2, "StatisticsPropagationMode", value));
 }
 
@@ -6901,7 +7732,7 @@ const char* EnumUtil::ToChars<StatisticsType>(StatisticsType value) {
 }
 
 template<>
-StatisticsType EnumUtil::FromString<StatisticsType>(const char *value) {
+StatisticsType EnumUtil::FromString<StatisticsType>(std::string_view value) {
 	return static_cast<StatisticsType>(StringUtil::StringToEnum(GetStatisticsTypeValues(), 9, "StatisticsType", value));
 }
 
@@ -6922,7 +7753,7 @@ const char* EnumUtil::ToChars<StatsInfo>(StatsInfo value) {
 }
 
 template<>
-StatsInfo EnumUtil::FromString<StatsInfo>(const char *value) {
+StatsInfo EnumUtil::FromString<StatsInfo>(std::string_view value) {
 	return static_cast<StatsInfo>(StringUtil::StringToEnum(GetStatsInfoValues(), 5, "StatsInfo", value));
 }
 
@@ -6942,7 +7773,7 @@ const char* EnumUtil::ToChars<StorageBlockPrefetch>(StorageBlockPrefetch value) 
 }
 
 template<>
-StorageBlockPrefetch EnumUtil::FromString<StorageBlockPrefetch>(const char *value) {
+StorageBlockPrefetch EnumUtil::FromString<StorageBlockPrefetch>(std::string_view value) {
 	return static_cast<StorageBlockPrefetch>(StringUtil::StringToEnum(GetStorageBlockPrefetchValues(), 4, "StorageBlockPrefetch", value));
 }
 
@@ -6960,97 +7791,8 @@ const char* EnumUtil::ToChars<StorageIndexType>(StorageIndexType value) {
 }
 
 template<>
-StorageIndexType EnumUtil::FromString<StorageIndexType>(const char *value) {
+StorageIndexType EnumUtil::FromString<StorageIndexType>(std::string_view value) {
 	return static_cast<StorageIndexType>(StringUtil::StringToEnum(GetStorageIndexTypeValues(), 2, "StorageIndexType", value));
-}
-
-const StringUtil::EnumStringLiteral *GetStorageVersionValues() {
-	static constexpr StringUtil::EnumStringLiteral values[] {
-		{ static_cast<uint32_t>(StorageVersion::V0_0_4), "V0_0_4" },
-		{ static_cast<uint32_t>(StorageVersion::V0_1_0), "V0_1_0" },
-		{ static_cast<uint32_t>(StorageVersion::V0_1_1), "V0_1_1" },
-		{ static_cast<uint32_t>(StorageVersion::V0_1_2), "V0_1_2" },
-		{ static_cast<uint32_t>(StorageVersion::V0_1_3), "V0_1_3" },
-		{ static_cast<uint32_t>(StorageVersion::V0_1_4), "V0_1_4" },
-		{ static_cast<uint32_t>(StorageVersion::V0_1_5), "V0_1_5" },
-		{ static_cast<uint32_t>(StorageVersion::V0_1_6), "V0_1_6" },
-		{ static_cast<uint32_t>(StorageVersion::V0_1_7), "V0_1_7" },
-		{ static_cast<uint32_t>(StorageVersion::V0_1_8), "V0_1_8" },
-		{ static_cast<uint32_t>(StorageVersion::V0_1_9), "V0_1_9" },
-		{ static_cast<uint32_t>(StorageVersion::V0_2_0), "V0_2_0" },
-		{ static_cast<uint32_t>(StorageVersion::V0_2_1), "V0_2_1" },
-		{ static_cast<uint32_t>(StorageVersion::V0_2_2), "V0_2_2" },
-		{ static_cast<uint32_t>(StorageVersion::V0_2_3), "V0_2_3" },
-		{ static_cast<uint32_t>(StorageVersion::V0_2_4), "V0_2_4" },
-		{ static_cast<uint32_t>(StorageVersion::V0_2_5), "V0_2_5" },
-		{ static_cast<uint32_t>(StorageVersion::V0_2_6), "V0_2_6" },
-		{ static_cast<uint32_t>(StorageVersion::V0_2_7), "V0_2_7" },
-		{ static_cast<uint32_t>(StorageVersion::V0_2_8), "V0_2_8" },
-		{ static_cast<uint32_t>(StorageVersion::V0_2_9), "V0_2_9" },
-		{ static_cast<uint32_t>(StorageVersion::V0_3_0), "V0_3_0" },
-		{ static_cast<uint32_t>(StorageVersion::V0_3_1), "V0_3_1" },
-		{ static_cast<uint32_t>(StorageVersion::V0_3_2), "V0_3_2" },
-		{ static_cast<uint32_t>(StorageVersion::V0_3_3), "V0_3_3" },
-		{ static_cast<uint32_t>(StorageVersion::V0_3_4), "V0_3_4" },
-		{ static_cast<uint32_t>(StorageVersion::V0_3_5), "V0_3_5" },
-		{ static_cast<uint32_t>(StorageVersion::V0_4_0), "V0_4_0" },
-		{ static_cast<uint32_t>(StorageVersion::V0_5_0), "V0_5_0" },
-		{ static_cast<uint32_t>(StorageVersion::V0_5_1), "V0_5_1" },
-		{ static_cast<uint32_t>(StorageVersion::V0_6_0), "V0_6_0" },
-		{ static_cast<uint32_t>(StorageVersion::V0_6_1), "V0_6_1" },
-		{ static_cast<uint32_t>(StorageVersion::V0_7_0), "V0_7_0" },
-		{ static_cast<uint32_t>(StorageVersion::V0_7_1), "V0_7_1" },
-		{ static_cast<uint32_t>(StorageVersion::V0_8_0), "V0_8_0" },
-		{ static_cast<uint32_t>(StorageVersion::V0_8_1), "V0_8_1" },
-		{ static_cast<uint32_t>(StorageVersion::V0_9_0), "V0_9_0" },
-		{ static_cast<uint32_t>(StorageVersion::V0_9_1), "V0_9_1" },
-		{ static_cast<uint32_t>(StorageVersion::V0_9_2), "V0_9_2" },
-		{ static_cast<uint32_t>(StorageVersion::V0_10_0), "V0_10_0" },
-		{ static_cast<uint32_t>(StorageVersion::V0_10_1), "V0_10_1" },
-		{ static_cast<uint32_t>(StorageVersion::V0_10_2), "V0_10_2" },
-		{ static_cast<uint32_t>(StorageVersion::V0_10_3), "V0_10_3" },
-		{ static_cast<uint32_t>(StorageVersion::V1_0_0), "V1_0_0" },
-		{ static_cast<uint32_t>(StorageVersion::V1_1_0), "V1_1_0" },
-		{ static_cast<uint32_t>(StorageVersion::V1_1_1), "V1_1_1" },
-		{ static_cast<uint32_t>(StorageVersion::V1_1_2), "V1_1_2" },
-		{ static_cast<uint32_t>(StorageVersion::V1_1_3), "V1_1_3" },
-		{ static_cast<uint32_t>(StorageVersion::V1_2_0), "V1_2_0" },
-		{ static_cast<uint32_t>(StorageVersion::V1_2_1), "V1_2_1" },
-		{ static_cast<uint32_t>(StorageVersion::V1_2_2), "V1_2_2" },
-		{ static_cast<uint32_t>(StorageVersion::V1_3_0), "V1_3_0" },
-		{ static_cast<uint32_t>(StorageVersion::V1_3_1), "V1_3_1" },
-		{ static_cast<uint32_t>(StorageVersion::V1_3_2), "V1_3_2" },
-		{ static_cast<uint32_t>(StorageVersion::V1_4_0), "V1_4_0" },
-		{ static_cast<uint32_t>(StorageVersion::V1_4_1), "V1_4_1" },
-		{ static_cast<uint32_t>(StorageVersion::V1_4_2), "V1_4_2" },
-		{ static_cast<uint32_t>(StorageVersion::V1_4_3), "V1_4_3" },
-		{ static_cast<uint32_t>(StorageVersion::V1_4_4), "V1_4_4" },
-		{ static_cast<uint32_t>(StorageVersion::V1_4_5), "V1_4_5" },
-		{ static_cast<uint32_t>(StorageVersion::V1_5_0), "V1_5_0" },
-		{ static_cast<uint32_t>(StorageVersion::V1_5_1), "V1_5_1" },
-		{ static_cast<uint32_t>(StorageVersion::V1_5_2), "V1_5_2" },
-		{ static_cast<uint32_t>(StorageVersion::V1_5_3), "V1_5_3" },
-		{ static_cast<uint32_t>(StorageVersion::V1_5_4), "V1_5_4" },
-		{ static_cast<uint32_t>(StorageVersion::V1_5_5), "V1_5_5" },
-		{ static_cast<uint32_t>(StorageVersion::V1_5_6), "V1_5_6" },
-		{ static_cast<uint32_t>(StorageVersion::V2_0_0), "V2_0_0" },
-		{ static_cast<uint32_t>(StorageVersion::V2_0_1), "V2_0_1" },
-		{ static_cast<uint32_t>(StorageVersion::V2_1_0), "V2_1_0" },
-		{ static_cast<uint32_t>(StorageVersion::LATEST), "LATEST" },
-		{ static_cast<uint32_t>(StorageVersion::DEPRECATED), "DEPRECATED" },
-		{ static_cast<uint32_t>(StorageVersion::INVALID), "INVALID" }
-	};
-	return values;
-}
-
-template<>
-const char* EnumUtil::ToChars<StorageVersion>(StorageVersion value) {
-	return StringUtil::EnumToString(GetStorageVersionValues(), 73, "StorageVersion", static_cast<uint32_t>(value));
-}
-
-template<>
-StorageVersion EnumUtil::FromString<StorageVersion>(const char *value) {
-	return static_cast<StorageVersion>(StringUtil::StringToEnum(GetStorageVersionValues(), 73, "StorageVersion", value));
 }
 
 const StringUtil::EnumStringLiteral *GetStrTimeSpecifierValues() {
@@ -7101,7 +7843,7 @@ const char* EnumUtil::ToChars<StrTimeSpecifier>(StrTimeSpecifier value) {
 }
 
 template<>
-StrTimeSpecifier EnumUtil::FromString<StrTimeSpecifier>(const char *value) {
+StrTimeSpecifier EnumUtil::FromString<StrTimeSpecifier>(std::string_view value) {
 	return static_cast<StrTimeSpecifier>(StringUtil::StringToEnum(GetStrTimeSpecifierValues(), 36, "StrTimeSpecifier", value));
 }
 
@@ -7122,7 +7864,7 @@ const char* EnumUtil::ToChars<SubqueryLateralType>(SubqueryLateralType value) {
 }
 
 template<>
-SubqueryLateralType EnumUtil::FromString<SubqueryLateralType>(const char *value) {
+SubqueryLateralType EnumUtil::FromString<SubqueryLateralType>(std::string_view value) {
 	return static_cast<SubqueryLateralType>(StringUtil::StringToEnum(GetSubqueryLateralTypeValues(), 5, "SubqueryLateralType", value));
 }
 
@@ -7143,7 +7885,7 @@ const char* EnumUtil::ToChars<SubqueryType>(SubqueryType value) {
 }
 
 template<>
-SubqueryType EnumUtil::FromString<SubqueryType>(const char *value) {
+SubqueryType EnumUtil::FromString<SubqueryType>(std::string_view value) {
 	return static_cast<SubqueryType>(StringUtil::StringToEnum(GetSubqueryTypeValues(), 5, "SubqueryType", value));
 }
 
@@ -7174,7 +7916,7 @@ const char* EnumUtil::ToChars<SuggestionState>(SuggestionState value) {
 }
 
 template<>
-SuggestionState EnumUtil::FromString<SuggestionState>(const char *value) {
+SuggestionState EnumUtil::FromString<SuggestionState>(std::string_view value) {
 	return static_cast<SuggestionState>(StringUtil::StringToEnum(GetSuggestionStateValues(), 15, "SuggestionState", value));
 }
 
@@ -7198,54 +7940,64 @@ const char* EnumUtil::ToChars<SystemFile>(SystemFile value) {
 }
 
 template<>
-SystemFile EnumUtil::FromString<SystemFile>(const char *value) {
+SystemFile EnumUtil::FromString<SystemFile>(std::string_view value) {
 	return static_cast<SystemFile>(StringUtil::StringToEnum(GetSystemFileValues(), 8, "SystemFile", value));
 }
 
 const StringUtil::EnumStringLiteral *GetTableColumnTypeValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(TableColumnType::STANDARD), "STANDARD" },
-		{ static_cast<uint32_t>(TableColumnType::GENERATED), "GENERATED" }
+		{ static_cast<uint32_t>(TableColumnType::GENERATED_VIRTUAL), "GENERATED_VIRTUAL" },
+		{ static_cast<uint32_t>(TableColumnType::GENERATED_STORED), "GENERATED_STORED" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<TableColumnType>(TableColumnType value) {
-	return StringUtil::EnumToString(GetTableColumnTypeValues(), 2, "TableColumnType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetTableColumnTypeValues(), 3, "TableColumnType", static_cast<uint32_t>(value));
 }
 
 template<>
-TableColumnType EnumUtil::FromString<TableColumnType>(const char *value) {
-	return static_cast<TableColumnType>(StringUtil::StringToEnum(GetTableColumnTypeValues(), 2, "TableColumnType", value));
+TableColumnType EnumUtil::FromString<TableColumnType>(std::string_view value) {
+	return static_cast<TableColumnType>(StringUtil::StringToEnum(GetTableColumnTypeValues(), 3, "TableColumnType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetTableFilterPushdownValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(TableFilterPushdown::BeforeLimit), "BeforeLimit" },
+		{ static_cast<uint32_t>(TableFilterPushdown::AfterLimit), "AfterLimit" },
+		{ static_cast<uint32_t>(TableFilterPushdown::Reject), "Reject" },
+		{ static_cast<uint32_t>(TableFilterPushdown::Drop), "Drop" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<TableFilterPushdown>(TableFilterPushdown value) {
+	return StringUtil::EnumToString(GetTableFilterPushdownValues(), 4, "TableFilterPushdown", static_cast<uint32_t>(value));
+}
+
+template<>
+TableFilterPushdown EnumUtil::FromString<TableFilterPushdown>(std::string_view value) {
+	return static_cast<TableFilterPushdown>(StringUtil::StringToEnum(GetTableFilterPushdownValues(), 4, "TableFilterPushdown", value));
 }
 
 const StringUtil::EnumStringLiteral *GetTableFilterTypeValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
-		{ static_cast<uint32_t>(TableFilterType::LEGACY_CONSTANT_COMPARISON), "LEGACY_CONSTANT_COMPARISON" },
-		{ static_cast<uint32_t>(TableFilterType::LEGACY_IS_NULL), "LEGACY_IS_NULL" },
-		{ static_cast<uint32_t>(TableFilterType::LEGACY_IS_NOT_NULL), "LEGACY_IS_NOT_NULL" },
-		{ static_cast<uint32_t>(TableFilterType::LEGACY_CONJUNCTION_OR), "LEGACY_CONJUNCTION_OR" },
-		{ static_cast<uint32_t>(TableFilterType::LEGACY_CONJUNCTION_AND), "LEGACY_CONJUNCTION_AND" },
-		{ static_cast<uint32_t>(TableFilterType::LEGACY_STRUCT_EXTRACT), "LEGACY_STRUCT_EXTRACT" },
-		{ static_cast<uint32_t>(TableFilterType::LEGACY_OPTIONAL_FILTER), "LEGACY_OPTIONAL_FILTER" },
-		{ static_cast<uint32_t>(TableFilterType::LEGACY_IN_FILTER), "LEGACY_IN_FILTER" },
-		{ static_cast<uint32_t>(TableFilterType::LEGACY_DYNAMIC_FILTER), "LEGACY_DYNAMIC_FILTER" },
-		{ static_cast<uint32_t>(TableFilterType::EXPRESSION_FILTER), "EXPRESSION_FILTER" },
-		{ static_cast<uint32_t>(TableFilterType::LEGACY_BLOOM_FILTER), "LEGACY_BLOOM_FILTER" },
-		{ static_cast<uint32_t>(TableFilterType::LEGACY_PREFIX_RANGE_FILTER), "LEGACY_PREFIX_RANGE_FILTER" }
+		{ static_cast<uint32_t>(TableFilterType::EXPRESSION_FILTER), "EXPRESSION_FILTER" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<TableFilterType>(TableFilterType value) {
-	return StringUtil::EnumToString(GetTableFilterTypeValues(), 12, "TableFilterType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetTableFilterTypeValues(), 1, "TableFilterType", static_cast<uint32_t>(value));
 }
 
 template<>
-TableFilterType EnumUtil::FromString<TableFilterType>(const char *value) {
-	return static_cast<TableFilterType>(StringUtil::StringToEnum(GetTableFilterTypeValues(), 12, "TableFilterType", value));
+TableFilterType EnumUtil::FromString<TableFilterType>(std::string_view value) {
+	return static_cast<TableFilterType>(StringUtil::StringToEnum(GetTableFilterTypeValues(), 1, "TableFilterType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetTableFunctionIdentifierConversionValues() {
@@ -7263,7 +8015,7 @@ const char* EnumUtil::ToChars<TableFunctionIdentifierConversion>(TableFunctionId
 }
 
 template<>
-TableFunctionIdentifierConversion EnumUtil::FromString<TableFunctionIdentifierConversion>(const char *value) {
+TableFunctionIdentifierConversion EnumUtil::FromString<TableFunctionIdentifierConversion>(std::string_view value) {
 	return static_cast<TableFunctionIdentifierConversion>(StringUtil::StringToEnum(GetTableFunctionIdentifierConversionValues(), 3, "TableFunctionIdentifierConversion", value));
 }
 
@@ -7282,7 +8034,7 @@ const char* EnumUtil::ToChars<TableFunctionParallelism>(TableFunctionParallelism
 }
 
 template<>
-TableFunctionParallelism EnumUtil::FromString<TableFunctionParallelism>(const char *value) {
+TableFunctionParallelism EnumUtil::FromString<TableFunctionParallelism>(std::string_view value) {
 	return static_cast<TableFunctionParallelism>(StringUtil::StringToEnum(GetTableFunctionParallelismValues(), 3, "TableFunctionParallelism", value));
 }
 
@@ -7302,8 +8054,27 @@ const char* EnumUtil::ToChars<TablePartitionInfo>(TablePartitionInfo value) {
 }
 
 template<>
-TablePartitionInfo EnumUtil::FromString<TablePartitionInfo>(const char *value) {
+TablePartitionInfo EnumUtil::FromString<TablePartitionInfo>(std::string_view value) {
 	return static_cast<TablePartitionInfo>(StringUtil::StringToEnum(GetTablePartitionInfoValues(), 4, "TablePartitionInfo", value));
+}
+
+const StringUtil::EnumStringLiteral *GetTableRefUseValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(TableRefUse::READ), "READ" },
+		{ static_cast<uint32_t>(TableRefUse::DML_TARGET), "DML_TARGET" },
+		{ static_cast<uint32_t>(TableRefUse::UTILITY_TARGET), "UTILITY_TARGET" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<TableRefUse>(TableRefUse value) {
+	return StringUtil::EnumToString(GetTableRefUseValues(), 3, "TableRefUse", static_cast<uint32_t>(value));
+}
+
+template<>
+TableRefUse EnumUtil::FromString<TableRefUse>(std::string_view value) {
+	return static_cast<TableRefUse>(StringUtil::StringToEnum(GetTableRefUseValues(), 3, "TableRefUse", value));
 }
 
 const StringUtil::EnumStringLiteral *GetTableReferenceTypeValues() {
@@ -7332,7 +8103,7 @@ const char* EnumUtil::ToChars<TableReferenceType>(TableReferenceType value) {
 }
 
 template<>
-TableReferenceType EnumUtil::FromString<TableReferenceType>(const char *value) {
+TableReferenceType EnumUtil::FromString<TableReferenceType>(std::string_view value) {
 	return static_cast<TableReferenceType>(StringUtil::StringToEnum(GetTableReferenceTypeValues(), 14, "TableReferenceType", value));
 }
 
@@ -7350,7 +8121,7 @@ const char* EnumUtil::ToChars<TaskExecutionMode>(TaskExecutionMode value) {
 }
 
 template<>
-TaskExecutionMode EnumUtil::FromString<TaskExecutionMode>(const char *value) {
+TaskExecutionMode EnumUtil::FromString<TaskExecutionMode>(std::string_view value) {
 	return static_cast<TaskExecutionMode>(StringUtil::StringToEnum(GetTaskExecutionModeValues(), 2, "TaskExecutionMode", value));
 }
 
@@ -7370,7 +8141,7 @@ const char* EnumUtil::ToChars<TaskExecutionResult>(TaskExecutionResult value) {
 }
 
 template<>
-TaskExecutionResult EnumUtil::FromString<TaskExecutionResult>(const char *value) {
+TaskExecutionResult EnumUtil::FromString<TaskExecutionResult>(std::string_view value) {
 	return static_cast<TaskExecutionResult>(StringUtil::StringToEnum(GetTaskExecutionResultValues(), 4, "TaskExecutionResult", value));
 }
 
@@ -7389,7 +8160,7 @@ const char* EnumUtil::ToChars<TaskSchedulerType>(TaskSchedulerType value) {
 }
 
 template<>
-TaskSchedulerType EnumUtil::FromString<TaskSchedulerType>(const char *value) {
+TaskSchedulerType EnumUtil::FromString<TaskSchedulerType>(std::string_view value) {
 	return static_cast<TaskSchedulerType>(StringUtil::StringToEnum(GetTaskSchedulerTypeValues(), static_cast<uint32_t>(TaskSchedulerType::ENUM_SIZE), "TaskSchedulerType", value));
 }
 
@@ -7414,7 +8185,7 @@ const char* EnumUtil::ToChars<TemporaryBufferSize>(TemporaryBufferSize value) {
 }
 
 template<>
-TemporaryBufferSize EnumUtil::FromString<TemporaryBufferSize>(const char *value) {
+TemporaryBufferSize EnumUtil::FromString<TemporaryBufferSize>(std::string_view value) {
 	return static_cast<TemporaryBufferSize>(StringUtil::StringToEnum(GetTemporaryBufferSizeValues(), 9, "TemporaryBufferSize", value));
 }
 
@@ -7437,8 +8208,54 @@ const char* EnumUtil::ToChars<TemporaryCompressionLevel>(TemporaryCompressionLev
 }
 
 template<>
-TemporaryCompressionLevel EnumUtil::FromString<TemporaryCompressionLevel>(const char *value) {
+TemporaryCompressionLevel EnumUtil::FromString<TemporaryCompressionLevel>(std::string_view value) {
 	return static_cast<TemporaryCompressionLevel>(StringUtil::StringToEnum(GetTemporaryCompressionLevelValues(), 7, "TemporaryCompressionLevel", value));
+}
+
+const StringUtil::EnumStringLiteral *GetTextFailureValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(TextFailure::NONE), "NONE" },
+		{ static_cast<uint32_t>(TextFailure::SYNTAX), "SYNTAX" },
+		{ static_cast<uint32_t>(TextFailure::RANGE), "RANGE" },
+		{ static_cast<uint32_t>(TextFailure::MONTH), "MONTH" },
+		{ static_cast<uint32_t>(TextFailure::OFFSET), "OFFSET" },
+		{ static_cast<uint32_t>(TextFailure::HEX_DIGIT), "HEX_DIGIT" },
+		{ static_cast<uint32_t>(TextFailure::ODD_DIGITS), "ODD_DIGITS" },
+		{ static_cast<uint32_t>(TextFailure::ESCAPE), "ESCAPE" },
+		{ static_cast<uint32_t>(TextFailure::UNTERMINATED), "UNTERMINATED" },
+		{ static_cast<uint32_t>(TextFailure::NON_ASCII), "NON_ASCII" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<TextFailure>(TextFailure value) {
+	return StringUtil::EnumToString(GetTextFailureValues(), 10, "TextFailure", static_cast<uint32_t>(value));
+}
+
+template<>
+TextFailure EnumUtil::FromString<TextFailure>(std::string_view value) {
+	return static_cast<TextFailure>(StringUtil::StringToEnum(GetTextFailureValues(), 10, "TextFailure", value));
+}
+
+const StringUtil::EnumStringLiteral *GetTextQuotingValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(TextQuoting::None), "None" },
+		{ static_cast<uint32_t>(TextQuoting::Array), "Array" },
+		{ static_cast<uint32_t>(TextQuoting::Record), "Record" },
+		{ static_cast<uint32_t>(TextQuoting::Csv), "Csv" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<TextQuoting>(TextQuoting value) {
+	return StringUtil::EnumToString(GetTextQuotingValues(), 4, "TextQuoting", static_cast<uint32_t>(value));
+}
+
+template<>
+TextQuoting EnumUtil::FromString<TextQuoting>(std::string_view value) {
+	return static_cast<TextQuoting>(StringUtil::StringToEnum(GetTextQuotingValues(), 4, "TextQuoting", value));
 }
 
 const StringUtil::EnumStringLiteral *GetThreadPinModeValues() {
@@ -7456,7 +8273,7 @@ const char* EnumUtil::ToChars<ThreadPinMode>(ThreadPinMode value) {
 }
 
 template<>
-ThreadPinMode EnumUtil::FromString<ThreadPinMode>(const char *value) {
+ThreadPinMode EnumUtil::FromString<ThreadPinMode>(std::string_view value) {
 	return static_cast<ThreadPinMode>(StringUtil::StringToEnum(GetThreadPinModeValues(), 3, "ThreadPinMode", value));
 }
 
@@ -7477,8 +8294,64 @@ const char* EnumUtil::ToChars<TimestampCastResult>(TimestampCastResult value) {
 }
 
 template<>
-TimestampCastResult EnumUtil::FromString<TimestampCastResult>(const char *value) {
+TimestampCastResult EnumUtil::FromString<TimestampCastResult>(std::string_view value) {
 	return static_cast<TimestampCastResult>(StringUtil::StringToEnum(GetTimestampCastResultValues(), 5, "TimestampCastResult", value));
+}
+
+const StringUtil::EnumStringLiteral *GetTokenTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(TokenType::INVALID), "INVALID" },
+		{ static_cast<uint32_t>(TokenType::KEYWORD), "KEYWORD" },
+		{ static_cast<uint32_t>(TokenType::STRING_LITERAL), "STRING_LITERAL" },
+		{ static_cast<uint32_t>(TokenType::NUMBER_LITERAL), "NUMBER_LITERAL" },
+		{ static_cast<uint32_t>(TokenType::OPERATOR), "OPERATOR" },
+		{ static_cast<uint32_t>(TokenType::IDENTIFIER), "IDENTIFIER" },
+		{ static_cast<uint32_t>(TokenType::COMMENT), "COMMENT" },
+		{ static_cast<uint32_t>(TokenType::TERMINATOR), "TERMINATOR" },
+		{ static_cast<uint32_t>(TokenType::CATALOG_NAME), "CATALOG_NAME" },
+		{ static_cast<uint32_t>(TokenType::SCHEMA_NAME), "SCHEMA_NAME" },
+		{ static_cast<uint32_t>(TokenType::TABLE_NAME), "TABLE_NAME" },
+		{ static_cast<uint32_t>(TokenType::TYPE_NAME), "TYPE_NAME" },
+		{ static_cast<uint32_t>(TokenType::COLUMN_NAME), "COLUMN_NAME" },
+		{ static_cast<uint32_t>(TokenType::SCALAR_FUNCTION), "SCALAR_FUNCTION" },
+		{ static_cast<uint32_t>(TokenType::TABLE_FUNCTION), "TABLE_FUNCTION" },
+		{ static_cast<uint32_t>(TokenType::PRAGMA_FUNCTION), "PRAGMA_FUNCTION" },
+		{ static_cast<uint32_t>(TokenType::SETTING_NAME), "SETTING_NAME" },
+		{ static_cast<uint32_t>(TokenType::TOKEN_ERROR), "TOKEN_ERROR" },
+		{ static_cast<uint32_t>(TokenType::END_OF_INPUT), "END_OF_INPUT" },
+		{ static_cast<uint32_t>(TokenType::END_OF_INPUT_AUTOCOMPLETE), "END_OF_INPUT_AUTOCOMPLETE" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<TokenType>(TokenType value) {
+	return StringUtil::EnumToString(GetTokenTypeValues(), 20, "TokenType", static_cast<uint32_t>(value));
+}
+
+template<>
+TokenType EnumUtil::FromString<TokenType>(std::string_view value) {
+	return static_cast<TokenType>(StringUtil::StringToEnum(GetTokenTypeValues(), 20, "TokenType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetTopKeyFilterModeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(TopKeyFilterMode::BOUND), "BOUND" },
+		{ static_cast<uint32_t>(TopKeyFilterMode::CHECK), "CHECK" },
+		{ static_cast<uint32_t>(TopKeyFilterMode::ADMIT), "ADMIT" },
+		{ static_cast<uint32_t>(TopKeyFilterMode::ORDERED_ADMIT), "ORDERED_ADMIT" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<TopKeyFilterMode>(TopKeyFilterMode value) {
+	return StringUtil::EnumToString(GetTopKeyFilterModeValues(), 4, "TopKeyFilterMode", static_cast<uint32_t>(value));
+}
+
+template<>
+TopKeyFilterMode EnumUtil::FromString<TopKeyFilterMode>(std::string_view value) {
+	return static_cast<TopKeyFilterMode>(StringUtil::StringToEnum(GetTopKeyFilterModeValues(), 4, "TopKeyFilterMode", value));
 }
 
 const StringUtil::EnumStringLiteral *GetTopNBoundaryRowOrderValues() {
@@ -7495,7 +8368,7 @@ const char* EnumUtil::ToChars<TopNBoundaryRowOrder>(TopNBoundaryRowOrder value) 
 }
 
 template<>
-TopNBoundaryRowOrder EnumUtil::FromString<TopNBoundaryRowOrder>(const char *value) {
+TopNBoundaryRowOrder EnumUtil::FromString<TopNBoundaryRowOrder>(std::string_view value) {
 	return static_cast<TopNBoundaryRowOrder>(StringUtil::StringToEnum(GetTopNBoundaryRowOrderValues(), 2, "TopNBoundaryRowOrder", value));
 }
 
@@ -7513,7 +8386,7 @@ const char* EnumUtil::ToChars<TopNBoundaryTies>(TopNBoundaryTies value) {
 }
 
 template<>
-TopNBoundaryTies EnumUtil::FromString<TopNBoundaryTies>(const char *value) {
+TopNBoundaryTies EnumUtil::FromString<TopNBoundaryTies>(std::string_view value) {
 	return static_cast<TopNBoundaryTies>(StringUtil::StringToEnum(GetTopNBoundaryTiesValues(), 2, "TopNBoundaryTies", value));
 }
 
@@ -7532,8 +8405,29 @@ const char* EnumUtil::ToChars<TransactionInvalidationPolicy>(TransactionInvalida
 }
 
 template<>
-TransactionInvalidationPolicy EnumUtil::FromString<TransactionInvalidationPolicy>(const char *value) {
+TransactionInvalidationPolicy EnumUtil::FromString<TransactionInvalidationPolicy>(std::string_view value) {
 	return static_cast<TransactionInvalidationPolicy>(StringUtil::StringToEnum(GetTransactionInvalidationPolicyValues(), 3, "TransactionInvalidationPolicy", value));
+}
+
+const StringUtil::EnumStringLiteral *GetTransactionIsolationLevelValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(TransactionIsolationLevel::TRANSACTION_DEFAULT_ISOLATION), "TRANSACTION_DEFAULT_ISOLATION" },
+		{ static_cast<uint32_t>(TransactionIsolationLevel::READ_UNCOMMITTED), "read uncommitted" },
+		{ static_cast<uint32_t>(TransactionIsolationLevel::READ_COMMITTED), "read committed" },
+		{ static_cast<uint32_t>(TransactionIsolationLevel::REPEATABLE_READ), "repeatable read" },
+		{ static_cast<uint32_t>(TransactionIsolationLevel::SERIALIZABLE), "serializable" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<TransactionIsolationLevel>(TransactionIsolationLevel value) {
+	return StringUtil::EnumToString(GetTransactionIsolationLevelValues(), 5, "TransactionIsolationLevel", static_cast<uint32_t>(value));
+}
+
+template<>
+TransactionIsolationLevel EnumUtil::FromString<TransactionIsolationLevel>(std::string_view value) {
+	return static_cast<TransactionIsolationLevel>(StringUtil::StringToEnum(GetTransactionIsolationLevelValues(), 5, "TransactionIsolationLevel", value));
 }
 
 const StringUtil::EnumStringLiteral *GetTransactionModifierTypeValues() {
@@ -7551,7 +8445,7 @@ const char* EnumUtil::ToChars<TransactionModifierType>(TransactionModifierType v
 }
 
 template<>
-TransactionModifierType EnumUtil::FromString<TransactionModifierType>(const char *value) {
+TransactionModifierType EnumUtil::FromString<TransactionModifierType>(std::string_view value) {
 	return static_cast<TransactionModifierType>(StringUtil::StringToEnum(GetTransactionModifierTypeValues(), 3, "TransactionModifierType", value));
 }
 
@@ -7572,7 +8466,7 @@ const char* EnumUtil::ToChars<TransactionType>(TransactionType value) {
 }
 
 template<>
-TransactionType EnumUtil::FromString<TransactionType>(const char *value) {
+TransactionType EnumUtil::FromString<TransactionType>(std::string_view value) {
 	return static_cast<TransactionType>(StringUtil::StringToEnum(GetTransactionTypeValues(), 5, "TransactionType", value));
 }
 
@@ -7594,7 +8488,7 @@ const char* EnumUtil::ToChars<TransformChildKind>(TransformChildKind value) {
 }
 
 template<>
-TransformChildKind EnumUtil::FromString<TransformChildKind>(const char *value) {
+TransformChildKind EnumUtil::FromString<TransformChildKind>(std::string_view value) {
 	return static_cast<TransformChildKind>(StringUtil::StringToEnum(GetTransformChildKindValues(), 6, "TransformChildKind", value));
 }
 
@@ -7613,8 +8507,28 @@ const char* EnumUtil::ToChars<TriggerEventType>(TriggerEventType value) {
 }
 
 template<>
-TriggerEventType EnumUtil::FromString<TriggerEventType>(const char *value) {
+TriggerEventType EnumUtil::FromString<TriggerEventType>(std::string_view value) {
 	return static_cast<TriggerEventType>(StringUtil::StringToEnum(GetTriggerEventTypeValues(), 3, "TriggerEventType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetTriggerFiringValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(TriggerFiring::ORIGIN), "ORIGIN" },
+		{ static_cast<uint32_t>(TriggerFiring::DISABLED), "DISABLED" },
+		{ static_cast<uint32_t>(TriggerFiring::REPLICA), "REPLICA" },
+		{ static_cast<uint32_t>(TriggerFiring::ALWAYS), "ALWAYS" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<TriggerFiring>(TriggerFiring value) {
+	return StringUtil::EnumToString(GetTriggerFiringValues(), 4, "TriggerFiring", static_cast<uint32_t>(value));
+}
+
+template<>
+TriggerFiring EnumUtil::FromString<TriggerFiring>(std::string_view value) {
+	return static_cast<TriggerFiring>(StringUtil::StringToEnum(GetTriggerFiringValues(), 4, "TriggerFiring", value));
 }
 
 const StringUtil::EnumStringLiteral *GetTriggerForEachValues() {
@@ -7631,7 +8545,7 @@ const char* EnumUtil::ToChars<TriggerForEach>(TriggerForEach value) {
 }
 
 template<>
-TriggerForEach EnumUtil::FromString<TriggerForEach>(const char *value) {
+TriggerForEach EnumUtil::FromString<TriggerForEach>(std::string_view value) {
 	return static_cast<TriggerForEach>(StringUtil::StringToEnum(GetTriggerForEachValues(), 2, "TriggerForEach", value));
 }
 
@@ -7650,7 +8564,7 @@ const char* EnumUtil::ToChars<TriggerTiming>(TriggerTiming value) {
 }
 
 template<>
-TriggerTiming EnumUtil::FromString<TriggerTiming>(const char *value) {
+TriggerTiming EnumUtil::FromString<TriggerTiming>(std::string_view value) {
 	return static_cast<TriggerTiming>(StringUtil::StringToEnum(GetTriggerTimingValues(), 3, "TriggerTiming", value));
 }
 
@@ -7668,7 +8582,7 @@ const char* EnumUtil::ToChars<TupleDataNestednessType>(TupleDataNestednessType v
 }
 
 template<>
-TupleDataNestednessType EnumUtil::FromString<TupleDataNestednessType>(const char *value) {
+TupleDataNestednessType EnumUtil::FromString<TupleDataNestednessType>(std::string_view value) {
 	return static_cast<TupleDataNestednessType>(StringUtil::StringToEnum(GetTupleDataNestednessTypeValues(), 2, "TupleDataNestednessType", value));
 }
 
@@ -7689,7 +8603,7 @@ const char* EnumUtil::ToChars<TupleDataPinProperties>(TupleDataPinProperties val
 }
 
 template<>
-TupleDataPinProperties EnumUtil::FromString<TupleDataPinProperties>(const char *value) {
+TupleDataPinProperties EnumUtil::FromString<TupleDataPinProperties>(std::string_view value) {
 	return static_cast<TupleDataPinProperties>(StringUtil::StringToEnum(GetTupleDataPinPropertiesValues(), 5, "TupleDataPinProperties", value));
 }
 
@@ -7707,7 +8621,7 @@ const char* EnumUtil::ToChars<TupleDataValidityType>(TupleDataValidityType value
 }
 
 template<>
-TupleDataValidityType EnumUtil::FromString<TupleDataValidityType>(const char *value) {
+TupleDataValidityType EnumUtil::FromString<TupleDataValidityType>(std::string_view value) {
 	return static_cast<TupleDataValidityType>(StringUtil::StringToEnum(GetTupleDataValidityTypeValues(), 2, "TupleDataValidityType", value));
 }
 
@@ -7731,7 +8645,7 @@ const char* EnumUtil::ToChars<UndoFlags>(UndoFlags value) {
 }
 
 template<>
-UndoFlags EnumUtil::FromString<UndoFlags>(const char *value) {
+UndoFlags EnumUtil::FromString<UndoFlags>(std::string_view value) {
 	return static_cast<UndoFlags>(StringUtil::StringToEnum(GetUndoFlagsValues(), 8, "UndoFlags", value));
 }
 
@@ -7753,8 +8667,46 @@ const char* EnumUtil::ToChars<UnionInvalidReason>(UnionInvalidReason value) {
 }
 
 template<>
-UnionInvalidReason EnumUtil::FromString<UnionInvalidReason>(const char *value) {
+UnionInvalidReason EnumUtil::FromString<UnionInvalidReason>(std::string_view value) {
 	return static_cast<UnionInvalidReason>(StringUtil::StringToEnum(GetUnionInvalidReasonValues(), 6, "UnionInvalidReason", value));
+}
+
+const StringUtil::EnumStringLiteral *GetUtf8CheckedValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(Utf8Checked::VALID), "VALID" },
+		{ static_cast<uint32_t>(Utf8Checked::REPAIRED), "REPAIRED" },
+		{ static_cast<uint32_t>(Utf8Checked::INVALID), "INVALID" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<Utf8Checked>(Utf8Checked value) {
+	return StringUtil::EnumToString(GetUtf8CheckedValues(), 3, "Utf8Checked", static_cast<uint32_t>(value));
+}
+
+template<>
+Utf8Checked EnumUtil::FromString<Utf8Checked>(std::string_view value) {
+	return static_cast<Utf8Checked>(StringUtil::StringToEnum(GetUtf8CheckedValues(), 3, "Utf8Checked", value));
+}
+
+const StringUtil::EnumStringLiteral *GetUtf8ValidationValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(Utf8Validation::STRICT_UTF8), "STRICT" },
+		{ static_cast<uint32_t>(Utf8Validation::REPLACE_UTF8), "REPLACE" },
+		{ static_cast<uint32_t>(Utf8Validation::IGNORE_UTF8), "IGNORE" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<Utf8Validation>(Utf8Validation value) {
+	return StringUtil::EnumToString(GetUtf8ValidationValues(), 3, "Utf8Validation", static_cast<uint32_t>(value));
+}
+
+template<>
+Utf8Validation EnumUtil::FromString<Utf8Validation>(std::string_view value) {
+	return static_cast<Utf8Validation>(StringUtil::StringToEnum(GetUtf8ValidationValues(), 3, "Utf8Validation", value));
 }
 
 const StringUtil::EnumStringLiteral *GetVacuumIndexStrategyValues() {
@@ -7773,8 +8725,45 @@ const char* EnumUtil::ToChars<VacuumIndexStrategy>(VacuumIndexStrategy value) {
 }
 
 template<>
-VacuumIndexStrategy EnumUtil::FromString<VacuumIndexStrategy>(const char *value) {
+VacuumIndexStrategy EnumUtil::FromString<VacuumIndexStrategy>(std::string_view value) {
 	return static_cast<VacuumIndexStrategy>(StringUtil::StringToEnum(GetVacuumIndexStrategyValues(), 4, "VacuumIndexStrategy", value));
+}
+
+const StringUtil::EnumStringLiteral *GetValueRenderingValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(ValueRendering::NATIVE), "NATIVE" },
+		{ static_cast<uint32_t>(ValueRendering::POSTGRES), "POSTGRES" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<ValueRendering>(ValueRendering value) {
+	return StringUtil::EnumToString(GetValueRenderingValues(), 2, "ValueRendering", static_cast<uint32_t>(value));
+}
+
+template<>
+ValueRendering EnumUtil::FromString<ValueRendering>(std::string_view value) {
+	return static_cast<ValueRendering>(StringUtil::StringToEnum(GetValueRenderingValues(), 2, "ValueRendering", value));
+}
+
+const StringUtil::EnumStringLiteral *GetValueTextSourceValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(ValueTextSource::STRING), "STRING" },
+		{ static_cast<uint32_t>(ValueTextSource::VALUE), "VALUE" },
+		{ static_cast<uint32_t>(ValueTextSource::CAST), "CAST" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<ValueTextSource>(ValueTextSource value) {
+	return StringUtil::EnumToString(GetValueTextSourceValues(), 3, "ValueTextSource", static_cast<uint32_t>(value));
+}
+
+template<>
+ValueTextSource EnumUtil::FromString<ValueTextSource>(std::string_view value) {
+	return static_cast<ValueTextSource>(StringUtil::StringToEnum(GetValueTextSourceValues(), 3, "ValueTextSource", value));
 }
 
 const StringUtil::EnumStringLiteral *GetVariantChildLookupModeValues() {
@@ -7792,7 +8781,7 @@ const char* EnumUtil::ToChars<VariantChildLookupMode>(VariantChildLookupMode val
 }
 
 template<>
-VariantChildLookupMode EnumUtil::FromString<VariantChildLookupMode>(const char *value) {
+VariantChildLookupMode EnumUtil::FromString<VariantChildLookupMode>(std::string_view value) {
 	return static_cast<VariantChildLookupMode>(StringUtil::StringToEnum(GetVariantChildLookupModeValues(), 3, "VariantChildLookupMode", value));
 }
 
@@ -7825,7 +8814,7 @@ const char* EnumUtil::ToChars<VariantComparisonType>(VariantComparisonType value
 }
 
 template<>
-VariantComparisonType EnumUtil::FromString<VariantComparisonType>(const char *value) {
+VariantComparisonType EnumUtil::FromString<VariantComparisonType>(std::string_view value) {
 	return static_cast<VariantComparisonType>(StringUtil::StringToEnum(GetVariantComparisonTypeValues(), 17, "VariantComparisonType", value));
 }
 
@@ -7878,7 +8867,7 @@ const char* EnumUtil::ToChars<VariantLogicalType>(VariantLogicalType value) {
 }
 
 template<>
-VariantLogicalType EnumUtil::FromString<VariantLogicalType>(const char *value) {
+VariantLogicalType EnumUtil::FromString<VariantLogicalType>(std::string_view value) {
 	return static_cast<VariantLogicalType>(StringUtil::StringToEnum(GetVariantLogicalTypeValues(), static_cast<uint32_t>(VariantLogicalType::ENUM_SIZE), "VariantLogicalType", value));
 }
 
@@ -7898,7 +8887,7 @@ const char* EnumUtil::ToChars<VariantStatsShreddingState>(VariantStatsShreddingS
 }
 
 template<>
-VariantStatsShreddingState EnumUtil::FromString<VariantStatsShreddingState>(const char *value) {
+VariantStatsShreddingState EnumUtil::FromString<VariantStatsShreddingState>(std::string_view value) {
 	return static_cast<VariantStatsShreddingState>(StringUtil::StringToEnum(GetVariantStatsShreddingStateValues(), 4, "VariantStatsShreddingState", value));
 }
 
@@ -7924,7 +8913,7 @@ const char* EnumUtil::ToChars<VectorBufferType>(VectorBufferType value) {
 }
 
 template<>
-VectorBufferType EnumUtil::FromString<VectorBufferType>(const char *value) {
+VectorBufferType EnumUtil::FromString<VectorBufferType>(std::string_view value) {
 	return static_cast<VectorBufferType>(StringUtil::StringToEnum(GetVectorBufferTypeValues(), 10, "VectorBufferType", value));
 }
 
@@ -7943,7 +8932,7 @@ const char* EnumUtil::ToChars<VectorPrepareState>(VectorPrepareState value) {
 }
 
 template<>
-VectorPrepareState EnumUtil::FromString<VectorPrepareState>(const char *value) {
+VectorPrepareState EnumUtil::FromString<VectorPrepareState>(std::string_view value) {
 	return static_cast<VectorPrepareState>(StringUtil::StringToEnum(GetVectorPrepareStateValues(), 3, "VectorPrepareState", value));
 }
 
@@ -7965,7 +8954,7 @@ const char* EnumUtil::ToChars<VectorType>(VectorType value) {
 }
 
 template<>
-VectorType EnumUtil::FromString<VectorType>(const char *value) {
+VectorType EnumUtil::FromString<VectorType>(std::string_view value) {
 	return static_cast<VectorType>(StringUtil::StringToEnum(GetVectorTypeValues(), 6, "VectorType", value));
 }
 
@@ -7984,7 +8973,7 @@ const char* EnumUtil::ToChars<VerifyExistenceType>(VerifyExistenceType value) {
 }
 
 template<>
-VerifyExistenceType EnumUtil::FromString<VerifyExistenceType>(const char *value) {
+VerifyExistenceType EnumUtil::FromString<VerifyExistenceType>(std::string_view value) {
 	return static_cast<VerifyExistenceType>(StringUtil::StringToEnum(GetVerifyExistenceTypeValues(), 3, "VerifyExistenceType", value));
 }
 
@@ -8003,7 +8992,7 @@ const char* EnumUtil::ToChars<VersionCompressionResult>(VersionCompressionResult
 }
 
 template<>
-VersionCompressionResult EnumUtil::FromString<VersionCompressionResult>(const char *value) {
+VersionCompressionResult EnumUtil::FromString<VersionCompressionResult>(std::string_view value) {
 	return static_cast<VersionCompressionResult>(StringUtil::StringToEnum(GetVersionCompressionResultValues(), 3, "VersionCompressionResult", value));
 }
 
@@ -8023,7 +9012,7 @@ const char* EnumUtil::ToChars<VertexType>(VertexType value) {
 }
 
 template<>
-VertexType EnumUtil::FromString<VertexType>(const char *value) {
+VertexType EnumUtil::FromString<VertexType>(std::string_view value) {
 	return static_cast<VertexType>(StringUtil::StringToEnum(GetVertexTypeValues(), 4, "VertexType", value));
 }
 
@@ -8041,7 +9030,7 @@ const char* EnumUtil::ToChars<ViewSecurityType>(ViewSecurityType value) {
 }
 
 template<>
-ViewSecurityType EnumUtil::FromString<ViewSecurityType>(const char *value) {
+ViewSecurityType EnumUtil::FromString<ViewSecurityType>(std::string_view value) {
 	return static_cast<ViewSecurityType>(StringUtil::StringToEnum(GetViewSecurityTypeValues(), 2, "ViewSecurityType", value));
 }
 
@@ -8086,7 +9075,7 @@ const char* EnumUtil::ToChars<WALType>(WALType value) {
 }
 
 template<>
-WALType EnumUtil::FromString<WALType>(const char *value) {
+WALType EnumUtil::FromString<WALType>(std::string_view value) {
 	return static_cast<WALType>(StringUtil::StringToEnum(GetWALTypeValues(), 29, "WALType", value));
 }
 
@@ -8105,7 +9094,7 @@ const char* EnumUtil::ToChars<WindowAggregationMode>(WindowAggregationMode value
 }
 
 template<>
-WindowAggregationMode EnumUtil::FromString<WindowAggregationMode>(const char *value) {
+WindowAggregationMode EnumUtil::FromString<WindowAggregationMode>(std::string_view value) {
 	return static_cast<WindowAggregationMode>(StringUtil::StringToEnum(GetWindowAggregationModeValues(), 3, "WindowAggregationMode", value));
 }
 
@@ -8133,7 +9122,7 @@ const char* EnumUtil::ToChars<WindowBoundary>(WindowBoundary value) {
 }
 
 template<>
-WindowBoundary EnumUtil::FromString<WindowBoundary>(const char *value) {
+WindowBoundary EnumUtil::FromString<WindowBoundary>(std::string_view value) {
 	return static_cast<WindowBoundary>(StringUtil::StringToEnum(GetWindowBoundaryValues(), 12, "WindowBoundary", value));
 }
 
@@ -8153,7 +9142,7 @@ const char* EnumUtil::ToChars<WindowExcludeMode>(WindowExcludeMode value) {
 }
 
 template<>
-WindowExcludeMode EnumUtil::FromString<WindowExcludeMode>(const char *value) {
+WindowExcludeMode EnumUtil::FromString<WindowExcludeMode>(std::string_view value) {
 	return static_cast<WindowExcludeMode>(StringUtil::StringToEnum(GetWindowExcludeModeValues(), 4, "WindowExcludeMode", value));
 }
 
@@ -8175,7 +9164,7 @@ const char* EnumUtil::ToChars<WindowMergeSortStage>(WindowMergeSortStage value) 
 }
 
 template<>
-WindowMergeSortStage EnumUtil::FromString<WindowMergeSortStage>(const char *value) {
+WindowMergeSortStage EnumUtil::FromString<WindowMergeSortStage>(std::string_view value) {
 	return static_cast<WindowMergeSortStage>(StringUtil::StringToEnum(GetWindowMergeSortStageValues(), 6, "WindowMergeSortStage", value));
 }
 

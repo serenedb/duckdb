@@ -106,6 +106,10 @@ void DeleteQueryNode::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<unique_ptr<TableRef>>(201, "table", table);
 	serializer.WritePropertyWithDefault<vector<unique_ptr<TableRef>>>(202, "using_clauses", using_clauses);
 	serializer.WritePropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(203, "returning_list", returning_list);
+	serializer.WritePropertyWithDefault<bool>(16584, "is_truncate", is_truncate);
+	serializer.WritePropertyWithDefault<bool>(16585, "truncate_cascade", truncate_cascade);
+	serializer.WritePropertyWithDefault<bool>(16586, "truncate_restart_identity", truncate_restart_identity);
+	serializer.WritePropertyWithDefault<vector<unique_ptr<TableRef>>>(16587, "truncate_group", truncate_group);
 }
 
 unique_ptr<QueryNode> DeleteQueryNode::Deserialize(Deserializer &deserializer) {
@@ -114,6 +118,10 @@ unique_ptr<QueryNode> DeleteQueryNode::Deserialize(Deserializer &deserializer) {
 	deserializer.ReadPropertyWithDefault<unique_ptr<TableRef>>(201, "table", result->table);
 	deserializer.ReadPropertyWithDefault<vector<unique_ptr<TableRef>>>(202, "using_clauses", result->using_clauses);
 	deserializer.ReadPropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(203, "returning_list", result->returning_list);
+	deserializer.ReadPropertyWithDefault<bool>(16584, "is_truncate", result->is_truncate);
+	deserializer.ReadPropertyWithDefault<bool>(16585, "truncate_cascade", result->truncate_cascade);
+	deserializer.ReadPropertyWithDefault<bool>(16586, "truncate_restart_identity", result->truncate_restart_identity);
+	deserializer.ReadPropertyWithDefault<vector<unique_ptr<TableRef>>>(16587, "truncate_group", result->truncate_group);
 	return std::move(result);
 }
 
@@ -132,6 +140,8 @@ void InsertQueryNode::Serialize(Serializer &serializer) const {
 	if (serializer.ShouldSerialize(StorageVersion::V2_0_0) || (qualified_name.Path().size() > 3)) {
 		serializer.WriteProperty<QualifiedName>(210, "qualified_name", qualified_name);
 	}
+	serializer.WritePropertyWithDefault<bool>(16595, "overwrite", overwrite, false);
+	serializer.WritePropertyWithDefault<vector<InsertPartitionEntry>>(16596, "partition_entries", partition_entries);
 }
 
 unique_ptr<QueryNode> InsertQueryNode::Deserialize(Deserializer &deserializer) {
@@ -147,6 +157,8 @@ unique_ptr<QueryNode> InsertQueryNode::Deserialize(Deserializer &deserializer) {
 	deserializer.ReadPropertyWithExplicitDefault<bool>(208, "default_values", result->default_values, false);
 	deserializer.ReadPropertyWithExplicitDefault<InsertColumnOrder>(209, "column_order", result->column_order, InsertColumnOrder::INSERT_BY_POSITION);
 	auto qualified_name = deserializer.ReadPropertyWithExplicitDefault<QualifiedName>(210, "qualified_name", QualifiedName());
+	deserializer.ReadPropertyWithExplicitDefault<bool>(16595, "overwrite", result->overwrite, false);
+	deserializer.ReadPropertyWithDefault<vector<InsertPartitionEntry>>(16596, "partition_entries", result->partition_entries);
 	result->SetQualifiedName(std::move(catalog), std::move(schema), std::move(table));
 	if (!qualified_name.Path().empty()) {
 		result->qualified_name = std::move(qualified_name);

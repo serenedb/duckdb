@@ -53,10 +53,22 @@ unique_ptr<LogicalOperator> LogicalOperator::Deserialize(Deserializer &deseriali
 	case LogicalOperatorType::LOGICAL_COPY_TO_FILE:
 		result = LogicalCopyToFile::Deserialize(deserializer);
 		break;
+	case LogicalOperatorType::LOGICAL_CREATE_DATABASE:
+		result = LogicalCreate::Deserialize(deserializer);
+		break;
+	case LogicalOperatorType::LOGICAL_CREATE_FOREIGN_SERVER:
+		result = LogicalCreate::Deserialize(deserializer);
+		break;
 	case LogicalOperatorType::LOGICAL_CREATE_INDEX:
 		result = LogicalCreateIndex::Deserialize(deserializer);
 		break;
+	case LogicalOperatorType::LOGICAL_CREATE_JOB:
+		result = LogicalCreate::Deserialize(deserializer);
+		break;
 	case LogicalOperatorType::LOGICAL_CREATE_MACRO:
+		result = LogicalCreate::Deserialize(deserializer);
+		break;
+	case LogicalOperatorType::LOGICAL_CREATE_ROLE:
 		result = LogicalCreate::Deserialize(deserializer);
 		break;
 	case LogicalOperatorType::LOGICAL_CREATE_SCHEMA:
@@ -65,8 +77,17 @@ unique_ptr<LogicalOperator> LogicalOperator::Deserialize(Deserializer &deseriali
 	case LogicalOperatorType::LOGICAL_CREATE_SEQUENCE:
 		result = LogicalCreate::Deserialize(deserializer);
 		break;
+	case LogicalOperatorType::LOGICAL_CREATE_SUBSCRIPTION:
+		result = LogicalCreate::Deserialize(deserializer);
+		break;
 	case LogicalOperatorType::LOGICAL_CREATE_TABLE:
 		result = LogicalCreateTable::Deserialize(deserializer);
+		break;
+	case LogicalOperatorType::LOGICAL_CREATE_TABLESPACE:
+		result = LogicalCreate::Deserialize(deserializer);
+		break;
+	case LogicalOperatorType::LOGICAL_CREATE_TOKENIZER:
+		result = LogicalCreate::Deserialize(deserializer);
 		break;
 	case LogicalOperatorType::LOGICAL_CREATE_TRIGGER:
 		result = LogicalCreate::Deserialize(deserializer);
@@ -146,6 +167,9 @@ unique_ptr<LogicalOperator> LogicalOperator::Deserialize(Deserializer &deseriali
 	case LogicalOperatorType::LOGICAL_LOAD:
 		result = LogicalLoad::Deserialize(deserializer);
 		break;
+	case LogicalOperatorType::LOGICAL_LOOKUP_JOIN:
+		result = LogicalLookupJoin::Deserialize(deserializer);
+		break;
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		result = LogicalMaterializedCTE::Deserialize(deserializer);
 		break;
@@ -219,12 +243,13 @@ void BoundMergeIntoAction::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<unique_ptr<Expression>>(201, "condition", condition);
 	serializer.WritePropertyWithDefault<vector<PhysicalIndex>>(202, "columns", columns);
 	serializer.WritePropertyWithDefault<vector<unique_ptr<Expression>>>(203, "expressions", expressions);
-	if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
-		serializer.WritePropertyWithDefault<IndexVector<idx_t, PhysicalIndex>>(204, "column_index_map", column_index_map, IndexVector<idx_t, PhysicalIndex>());
-	} else {
-		serializer.WriteProperty<IndexVector<idx_t, PhysicalIndex>>(204, "column_index_map", column_index_map);
-	}
 	serializer.WritePropertyWithDefault<bool>(205, "update_is_del_and_insert", update_is_del_and_insert);
+	serializer.WritePropertyWithDefault<idx_t>(16584, "update_column_count", update_column_count);
+	serializer.WritePropertyWithDefault<vector<idx_t>>(16585, "old_value_positions", old_value_positions);
+	serializer.WritePropertyWithDefault<vector<idx_t>>(16586, "old_value_inputs", old_value_inputs);
+	serializer.WritePropertyWithDefault<bool>(16587, "in_place_unchanged_rows", in_place_unchanged_rows);
+	serializer.WritePropertyWithDefault<bool>(16588, "on_conflict_update", on_conflict_update, false);
+	serializer.WritePropertyWithDefault<vector<vector<unique_ptr<Expression>>>>(16589, "stages", stages);
 }
 
 unique_ptr<BoundMergeIntoAction> BoundMergeIntoAction::Deserialize(Deserializer &deserializer) {
@@ -233,8 +258,13 @@ unique_ptr<BoundMergeIntoAction> BoundMergeIntoAction::Deserialize(Deserializer 
 	deserializer.ReadPropertyWithDefault<unique_ptr<Expression>>(201, "condition", result->condition);
 	deserializer.ReadPropertyWithDefault<vector<PhysicalIndex>>(202, "columns", result->columns);
 	deserializer.ReadPropertyWithDefault<vector<unique_ptr<Expression>>>(203, "expressions", result->expressions);
-	deserializer.ReadPropertyWithExplicitDefault<IndexVector<idx_t, PhysicalIndex>>(204, "column_index_map", result->column_index_map, IndexVector<idx_t, PhysicalIndex>());
 	deserializer.ReadPropertyWithDefault<bool>(205, "update_is_del_and_insert", result->update_is_del_and_insert);
+	deserializer.ReadPropertyWithDefault<idx_t>(16584, "update_column_count", result->update_column_count);
+	deserializer.ReadPropertyWithDefault<vector<idx_t>>(16585, "old_value_positions", result->old_value_positions);
+	deserializer.ReadPropertyWithDefault<vector<idx_t>>(16586, "old_value_inputs", result->old_value_inputs);
+	deserializer.ReadPropertyWithDefault<bool>(16587, "in_place_unchanged_rows", result->in_place_unchanged_rows);
+	deserializer.ReadPropertyWithExplicitDefault<bool>(16588, "on_conflict_update", result->on_conflict_update, false);
+	deserializer.ReadPropertyWithDefault<vector<vector<unique_ptr<Expression>>>>(16589, "stages", result->stages);
 	return result;
 }
 
@@ -340,7 +370,6 @@ void LogicalCTERef::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<TableIndex>(201, "cte_index", cte_index);
 	serializer.WritePropertyWithDefault<vector<LogicalType>>(202, "chunk_types", chunk_types);
 	serializer.WritePropertyWithDefault<vector<Identifier>>(203, "bound_columns", bound_columns);
-	/* [Deleted] (CTEMaterialize) "materialized_cte" */
 	serializer.WritePropertyWithDefault<bool>(205, "is_recurring", is_recurring);
 }
 
@@ -350,7 +379,6 @@ unique_ptr<LogicalOperator> LogicalCTERef::Deserialize(Deserializer &deserialize
 	auto chunk_types = deserializer.ReadPropertyWithDefault<vector<LogicalType>>(202, "chunk_types");
 	auto bound_columns = deserializer.ReadPropertyWithDefault<vector<Identifier>>(203, "bound_columns");
 	auto result = duckdb::unique_ptr<LogicalCTERef>(new LogicalCTERef(table_index, cte_index, std::move(chunk_types), std::move(bound_columns)));
-	deserializer.ReadDeletedProperty<CTEMaterialize>(204, "materialized_cte");
 	deserializer.ReadPropertyWithDefault<bool>(205, "is_recurring", result->is_recurring);
 	return std::move(result);
 }
@@ -365,7 +393,6 @@ void LogicalComparisonJoin::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<vector<LogicalType>>(205, "mark_types", mark_types);
 	serializer.WritePropertyWithDefault<vector<unique_ptr<Expression>>>(206, "duplicate_eliminated_columns", duplicate_eliminated_columns);
 	serializer.WritePropertyWithDefault<bool>(207, "delim_flipped", delim_flipped, false);
-	/* [Deleted] (unique_ptr<Expression>) "predicate" */
 }
 
 unique_ptr<LogicalOperator> LogicalComparisonJoin::Deserialize(Deserializer &deserializer) {
@@ -378,10 +405,6 @@ unique_ptr<LogicalOperator> LogicalComparisonJoin::Deserialize(Deserializer &des
 	deserializer.ReadPropertyWithDefault<vector<LogicalType>>(205, "mark_types", result->mark_types);
 	deserializer.ReadPropertyWithDefault<vector<unique_ptr<Expression>>>(206, "duplicate_eliminated_columns", result->duplicate_eliminated_columns);
 	deserializer.ReadPropertyWithExplicitDefault<bool>(207, "delim_flipped", result->delim_flipped, false);
-	auto predicate = deserializer.ReadPropertyWithDefault<unique_ptr<Expression>>(208, "predicate");
-	if (predicate) {
-		result->conditions.emplace_back(std::move(predicate));
-	}
 	return std::move(result);
 }
 
@@ -460,6 +483,10 @@ void LogicalDelete::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<bool>(202, "return_chunk", return_chunk);
 	serializer.WritePropertyWithDefault<vector<unique_ptr<Expression>>>(203, "expressions", expressions);
 	serializer.WritePropertyWithDefault<vector<idx_t>>(204, "return_columns", return_columns);
+	serializer.WritePropertyWithDefault<bool>(16584, "is_truncate", is_truncate);
+	serializer.WritePropertyWithDefault<vector<idx_t>>(16585, "truncate_group", truncate_group);
+	serializer.WritePropertyWithDefault<RowIdHandling>(16586, "row_id_handling", row_id_handling, RowIdHandling::ASSUME_UNIQUE);
+	serializer.WritePropertyWithDefault<vector<column_t>>(16587, "returning_virtual_columns", returning_virtual_columns);
 }
 
 unique_ptr<LogicalOperator> LogicalDelete::Deserialize(Deserializer &deserializer) {
@@ -469,6 +496,10 @@ unique_ptr<LogicalOperator> LogicalDelete::Deserialize(Deserializer &deserialize
 	deserializer.ReadPropertyWithDefault<bool>(202, "return_chunk", result->return_chunk);
 	deserializer.ReadPropertyWithDefault<vector<unique_ptr<Expression>>>(203, "expressions", result->expressions);
 	deserializer.ReadPropertyWithDefault<vector<idx_t>>(204, "return_columns", result->return_columns);
+	deserializer.ReadPropertyWithDefault<bool>(16584, "is_truncate", result->is_truncate);
+	deserializer.ReadPropertyWithDefault<vector<idx_t>>(16585, "truncate_group", result->truncate_group);
+	deserializer.ReadPropertyWithExplicitDefault<RowIdHandling>(16586, "row_id_handling", result->row_id_handling, RowIdHandling::ASSUME_UNIQUE);
+	deserializer.ReadPropertyWithDefault<vector<column_t>>(16587, "returning_virtual_columns", result->returning_virtual_columns);
 	return std::move(result);
 }
 
@@ -632,50 +663,28 @@ void LogicalInsert::Serialize(Serializer &serializer) const {
 	LogicalOperator::Serialize(serializer);
 	serializer.WritePropertyWithDefault<unique_ptr<CreateInfo>>(200, "table_info", table.GetInfo());
 	serializer.WritePropertyWithDefault<vector<vector<unique_ptr<Expression>>>>(201, "insert_values", insert_values);
-	if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
-		serializer.WritePropertyWithDefault<IndexVector<idx_t, PhysicalIndex>>(202, "column_index_map", column_index_map, IndexVector<idx_t, PhysicalIndex>());
-	} else {
-		serializer.WriteProperty<IndexVector<idx_t, PhysicalIndex>>(202, "column_index_map", column_index_map);
-	}
 	serializer.WritePropertyWithDefault<vector<LogicalType>>(203, "expected_types", expected_types);
 	serializer.WritePropertyWithDefault<TableIndex>(204, "table_index", table_index);
 	serializer.WritePropertyWithDefault<bool>(205, "return_chunk", return_chunk);
 	serializer.WritePropertyWithDefault<vector<unique_ptr<Expression>>>(206, "bound_defaults", bound_defaults);
-	serializer.WriteProperty<OnConflictAction>(207, "action_type", on_conflict_info.action_type);
-	serializer.WritePropertyWithDefault<vector<LogicalType>>(208, "expected_set_types", on_conflict_info.expected_set_types);
-	serializer.WritePropertyWithDefault<unordered_set<idx_t>>(209, "on_conflict_filter", on_conflict_info.on_conflict_filter);
-	serializer.WritePropertyWithDefault<unique_ptr<Expression>>(210, "on_conflict_condition", on_conflict_info.on_conflict_condition);
-	serializer.WritePropertyWithDefault<unique_ptr<Expression>>(211, "do_update_condition", on_conflict_info.do_update_condition);
-	serializer.WritePropertyWithDefault<vector<PhysicalIndex>>(212, "set_columns", on_conflict_info.set_columns);
-	serializer.WritePropertyWithDefault<vector<LogicalType>>(213, "set_types", on_conflict_info.set_types);
-	serializer.WritePropertyWithDefault<TableIndex>(214, "excluded_table_index", on_conflict_info.excluded_table_index);
-	serializer.WritePropertyWithDefault<vector<column_t>>(215, "columns_to_fetch", on_conflict_info.columns_to_fetch);
-	serializer.WritePropertyWithDefault<vector<column_t>>(216, "source_columns", on_conflict_info.source_columns);
-	serializer.WritePropertyWithDefault<vector<unique_ptr<Expression>>>(217, "expressions", expressions);
-	serializer.WritePropertyWithDefault<bool>(218, "update_is_del_and_insert", on_conflict_info.update_is_del_and_insert, false);
+	serializer.WritePropertyWithDefault<OnConflictAction>(207, "action_type", action_type, OnConflictAction::THROW);
+	serializer.WritePropertyWithDefault<unordered_set<idx_t>>(209, "on_conflict_filter", on_conflict_filter);
+	serializer.WritePropertyWithDefault<vector<PhysicalIndex>>(212, "set_columns", set_columns);
+	serializer.WritePropertyWithDefault<bool>(16603, "replace_in_place", replace_in_place, false);
 }
 
 unique_ptr<LogicalOperator> LogicalInsert::Deserialize(Deserializer &deserializer) {
 	auto table_info = deserializer.ReadPropertyWithDefault<unique_ptr<CreateInfo>>(200, "table_info");
 	auto result = duckdb::unique_ptr<LogicalInsert>(new LogicalInsert(deserializer.Get<ClientContext &>(), std::move(table_info)));
 	deserializer.ReadPropertyWithDefault<vector<vector<unique_ptr<Expression>>>>(201, "insert_values", result->insert_values);
-	deserializer.ReadPropertyWithExplicitDefault<IndexVector<idx_t, PhysicalIndex>>(202, "column_index_map", result->column_index_map, IndexVector<idx_t, PhysicalIndex>());
 	deserializer.ReadPropertyWithDefault<vector<LogicalType>>(203, "expected_types", result->expected_types);
 	deserializer.ReadPropertyWithDefault<TableIndex>(204, "table_index", result->table_index);
 	deserializer.ReadPropertyWithDefault<bool>(205, "return_chunk", result->return_chunk);
 	deserializer.ReadPropertyWithDefault<vector<unique_ptr<Expression>>>(206, "bound_defaults", result->bound_defaults);
-	deserializer.ReadProperty<OnConflictAction>(207, "action_type", result->on_conflict_info.action_type);
-	deserializer.ReadPropertyWithDefault<vector<LogicalType>>(208, "expected_set_types", result->on_conflict_info.expected_set_types);
-	deserializer.ReadPropertyWithDefault<unordered_set<idx_t>>(209, "on_conflict_filter", result->on_conflict_info.on_conflict_filter);
-	deserializer.ReadPropertyWithDefault<unique_ptr<Expression>>(210, "on_conflict_condition", result->on_conflict_info.on_conflict_condition);
-	deserializer.ReadPropertyWithDefault<unique_ptr<Expression>>(211, "do_update_condition", result->on_conflict_info.do_update_condition);
-	deserializer.ReadPropertyWithDefault<vector<PhysicalIndex>>(212, "set_columns", result->on_conflict_info.set_columns);
-	deserializer.ReadPropertyWithDefault<vector<LogicalType>>(213, "set_types", result->on_conflict_info.set_types);
-	deserializer.ReadPropertyWithDefault<TableIndex>(214, "excluded_table_index", result->on_conflict_info.excluded_table_index);
-	deserializer.ReadPropertyWithDefault<vector<column_t>>(215, "columns_to_fetch", result->on_conflict_info.columns_to_fetch);
-	deserializer.ReadPropertyWithDefault<vector<column_t>>(216, "source_columns", result->on_conflict_info.source_columns);
-	deserializer.ReadPropertyWithDefault<vector<unique_ptr<Expression>>>(217, "expressions", result->expressions);
-	deserializer.ReadPropertyWithExplicitDefault<bool>(218, "update_is_del_and_insert", result->on_conflict_info.update_is_del_and_insert, false);
+	deserializer.ReadPropertyWithExplicitDefault<OnConflictAction>(207, "action_type", result->action_type, OnConflictAction::THROW);
+	deserializer.ReadPropertyWithDefault<unordered_set<idx_t>>(209, "on_conflict_filter", result->on_conflict_filter);
+	deserializer.ReadPropertyWithDefault<vector<PhysicalIndex>>(212, "set_columns", result->set_columns);
+	deserializer.ReadPropertyWithExplicitDefault<bool>(16603, "replace_in_place", result->replace_in_place, false);
 	return std::move(result);
 }
 
@@ -702,6 +711,17 @@ void LogicalLoad::Serialize(Serializer &serializer) const {
 unique_ptr<LogicalOperator> LogicalLoad::Deserialize(Deserializer &deserializer) {
 	auto info = deserializer.ReadPropertyWithDefault<unique_ptr<ParseInfo>>(200, "info");
 	auto result = duckdb::unique_ptr<LogicalLoad>(new LogicalLoad(std::move(info)));
+	return std::move(result);
+}
+
+void LogicalLookupJoin::Serialize(Serializer &serializer) const {
+	LogicalOperator::Serialize(serializer);
+	serializer.WritePropertyWithDefault<vector<unique_ptr<Expression>>>(200, "expressions", expressions);
+}
+
+unique_ptr<LogicalOperator> LogicalLookupJoin::Deserialize(Deserializer &deserializer) {
+	auto result = duckdb::unique_ptr<LogicalLookupJoin>(new LogicalLookupJoin());
+	deserializer.ReadPropertyWithDefault<vector<unique_ptr<Expression>>>(200, "expressions", result->expressions);
 	return std::move(result);
 }
 
@@ -915,12 +935,14 @@ void LogicalTopKeyFilter::Serialize(Serializer &serializer) const {
 	LogicalOperator::Serialize(serializer);
 	serializer.WritePropertyWithDefault<vector<BoundOrderByNode>>(200, "orders", orders);
 	serializer.WritePropertyWithDefault<idx_t>(201, "limit", limit);
+	serializer.WritePropertyWithDefault<TopKeyFilterMode>(16586, "mode", mode, TopKeyFilterMode::BOUND);
 }
 
 unique_ptr<LogicalOperator> LogicalTopKeyFilter::Deserialize(Deserializer &deserializer) {
 	auto orders = deserializer.ReadPropertyWithDefault<vector<BoundOrderByNode>>(200, "orders");
 	auto limit = deserializer.ReadPropertyWithDefault<idx_t>(201, "limit");
-	auto result = duckdb::unique_ptr<LogicalTopKeyFilter>(new LogicalTopKeyFilter(std::move(orders), limit));
+	auto mode = deserializer.ReadPropertyWithExplicitDefault<TopKeyFilterMode>(16586, "mode", TopKeyFilterMode::BOUND);
+	auto result = duckdb::unique_ptr<LogicalTopKeyFilter>(new LogicalTopKeyFilter(std::move(orders), limit, mode));
 	return std::move(result);
 }
 
@@ -930,6 +952,7 @@ void LogicalTopN::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<idx_t>(201, "limit", limit);
 	serializer.WritePropertyWithDefault<idx_t>(202, "offset", offset);
 	serializer.WritePropertyWithDefault<optional_idx>(203, "unpruned_offset", unpruned_offset, optional_idx());
+	serializer.WritePropertyWithDefault<vector<ProjectionIndex>>(16588, "projections", projection_map);
 }
 
 unique_ptr<LogicalOperator> LogicalTopN::Deserialize(Deserializer &deserializer) {
@@ -938,6 +961,7 @@ unique_ptr<LogicalOperator> LogicalTopN::Deserialize(Deserializer &deserializer)
 	auto offset = deserializer.ReadPropertyWithDefault<idx_t>(202, "offset");
 	auto result = duckdb::unique_ptr<LogicalTopN>(new LogicalTopN(std::move(orders), limit, offset));
 	deserializer.ReadPropertyWithExplicitDefault<optional_idx>(203, "unpruned_offset", result->unpruned_offset, optional_idx());
+	deserializer.ReadPropertyWithDefault<vector<ProjectionIndex>>(16588, "projections", result->projection_map);
 	return std::move(result);
 }
 
@@ -976,6 +1000,11 @@ void LogicalUpdate::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<bool>(206, "update_is_del_and_insert", update_is_del_and_insert);
 	serializer.WritePropertyWithDefault<bool>(207, "capture_old_rows", capture_old_rows, false);
 	serializer.WritePropertyWithDefault<vector<idx_t>>(208, "old_row_columns", old_row_columns);
+	serializer.WritePropertyWithDefault<idx_t>(16584, "update_column_count", update_column_count);
+	serializer.WritePropertyWithDefault<vector<idx_t>>(16585, "old_value_positions", old_value_positions);
+	serializer.WritePropertyWithDefault<vector<idx_t>>(16586, "old_value_inputs", old_value_inputs);
+	serializer.WritePropertyWithDefault<bool>(16587, "in_place_unchanged_rows", in_place_unchanged_rows);
+	serializer.WritePropertyWithDefault<RowIdHandling>(16588, "row_id_handling", row_id_handling, RowIdHandling::ASSUME_UNIQUE);
 }
 
 unique_ptr<LogicalOperator> LogicalUpdate::Deserialize(Deserializer &deserializer) {
@@ -989,6 +1018,11 @@ unique_ptr<LogicalOperator> LogicalUpdate::Deserialize(Deserializer &deserialize
 	deserializer.ReadPropertyWithDefault<bool>(206, "update_is_del_and_insert", result->update_is_del_and_insert);
 	deserializer.ReadPropertyWithExplicitDefault<bool>(207, "capture_old_rows", result->capture_old_rows, false);
 	deserializer.ReadPropertyWithDefault<vector<idx_t>>(208, "old_row_columns", result->old_row_columns);
+	deserializer.ReadPropertyWithDefault<idx_t>(16584, "update_column_count", result->update_column_count);
+	deserializer.ReadPropertyWithDefault<vector<idx_t>>(16585, "old_value_positions", result->old_value_positions);
+	deserializer.ReadPropertyWithDefault<vector<idx_t>>(16586, "old_value_inputs", result->old_value_inputs);
+	deserializer.ReadPropertyWithDefault<bool>(16587, "in_place_unchanged_rows", result->in_place_unchanged_rows);
+	deserializer.ReadPropertyWithExplicitDefault<RowIdHandling>(16588, "row_id_handling", result->row_id_handling, RowIdHandling::ASSUME_UNIQUE);
 	return std::move(result);
 }
 

@@ -104,6 +104,7 @@ void BetweenExpression::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(200, "input", input);
 	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(201, "lower", lower);
 	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(202, "upper", upper);
+	serializer.WritePropertyWithDefault<bool>(16587, "symmetric", symmetric);
 }
 
 unique_ptr<ParsedExpression> BetweenExpression::Deserialize(Deserializer &deserializer) {
@@ -111,6 +112,7 @@ unique_ptr<ParsedExpression> BetweenExpression::Deserialize(Deserializer &deseri
 	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(200, "input", result->input);
 	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(201, "lower", result->lower);
 	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(202, "upper", result->upper);
+	deserializer.ReadPropertyWithDefault<bool>(16587, "symmetric", result->symmetric);
 	return std::move(result);
 }
 
@@ -321,6 +323,9 @@ void TypeExpression::Serialize(Serializer &serializer) const {
 	if (serializer.ShouldSerialize(StorageVersion::V2_0_0) || (qualified_name.Path().size() > 3)) {
 		serializer.WriteProperty<QualifiedName>(204, "qualified_name", qualified_name);
 	}
+	if (serializer.ShouldSerialize(StorageVersion::SDB_V1)) {
+		serializer.WritePropertyWithDefault<LogicalType>(16584, "bound_type", bound_type, LogicalType::INVALID);
+	}
 }
 
 unique_ptr<ParsedExpression> TypeExpression::Deserialize(Deserializer &deserializer) {
@@ -330,6 +335,7 @@ unique_ptr<ParsedExpression> TypeExpression::Deserialize(Deserializer &deseriali
 	auto type_name = deserializer.ReadPropertyWithDefault<Identifier>(202, "type_name");
 	deserializer.ReadPropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(203, "children", result->children);
 	auto qualified_name = deserializer.ReadPropertyWithExplicitDefault<QualifiedName>(204, "qualified_name", QualifiedName());
+	deserializer.ReadPropertyWithExplicitDefault<LogicalType>(16584, "bound_type", result->bound_type, LogicalType::INVALID);
 	result->SetQualifiedName(std::move(catalog), std::move(schema), std::move(type_name));
 	if (!qualified_name.Path().empty()) {
 		result->SetQualifiedName(std::move(qualified_name));
