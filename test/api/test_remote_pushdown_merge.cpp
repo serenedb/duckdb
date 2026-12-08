@@ -285,19 +285,20 @@ TEST_CASE("A statement is pushed into a remote catalog only for a role that may 
 	auto executed = con.Query("EXECUTE p");
 	REQUIRE(CHECK_COLUMN(executed, 0, {"pushed"}));
 
-	require_denied("SELECT count(*) FROM s.hidden", "permission denied for table hidden");
+	const string missing = "Table with name hidden does not exist";
+	require_denied("SELECT count(*) FROM s.hidden", missing);
 	require_denied("SELECT max(j) FROM s.by_column", "permission denied for table by_column");
-	require_denied("SELECT count(*) FROM s.granted JOIN s.hidden USING (i)", "permission denied for table hidden");
-	require_denied("SELECT (SELECT count(*) FROM s.hidden) FROM s.granted", "permission denied for table hidden");
-	require_denied("INSERT INTO s.granted SELECT * FROM s.hidden", "permission denied for table hidden");
-	require_denied("INSERT INTO t SELECT i FROM s.hidden", "permission denied for table hidden");
+	require_denied("SELECT count(*) FROM s.granted JOIN s.hidden USING (i)", missing);
+	require_denied("SELECT (SELECT count(*) FROM s.hidden) FROM s.granted", missing);
+	require_denied("INSERT INTO s.granted SELECT * FROM s.hidden", missing);
+	require_denied("INSERT INTO t SELECT i FROM s.hidden", missing);
 	require_denied("INSERT OVERWRITE s.granted VALUES (3, 4)", "permission denied for table granted");
 	require_denied("DELETE FROM s.granted", "permission denied for table granted");
 	require_denied("UPDATE s.granted SET i = 1", "permission denied for table granted");
 	require_denied("CREATE TABLE s.made(i INTEGER)", "permission denied for schema main");
 	require_denied("DROP TABLE s.granted", "must be owner of table granted");
 	require_denied("ALTER TABLE s.granted ADD COLUMN k INTEGER", "must be owner of table granted");
-	require_denied("EXPLAIN SELECT count(*) FROM s.hidden", "permission denied for table hidden");
+	require_denied("EXPLAIN SELECT count(*) FROM s.hidden", missing);
 
 	require_denied("SELECT * FROM test_remote_query()", "permission denied for function test_remote_query");
 	require_denied("SELECT * FROM s.granted, test_remote_query()", "permission denied for function test_remote_query");
