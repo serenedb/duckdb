@@ -175,3 +175,96 @@ SELECT * FROM matches ORDER BY id
 1	true	true	true
 2	false	false	false
 3	NULL	NULL	NULL
+
+# a column is matched against each pattern
+query II
+EXPLAIN SELECT id FROM users WHERE name LIKE ANY (ARRAY['a%', 'b%'])
+----
+physical_plan	<!REGEX>:.*list_reduce.*
+
+query II
+EXPLAIN SELECT users.name AS name FROM users WHERE name LIKE ANY (ARRAY['a%', 'b%'])
+----
+physical_plan	<!REGEX>:.*list_reduce.*
+
+# a name that stands for an expression evaluates it once, not once per pattern
+query II
+EXPLAIN SELECT name || '!4242' AS tagged FROM users WHERE tagged LIKE ANY (ARRAY['a%', 'b%', 'c%'])
+----
+physical_plan	<!REGEX>:.*4242.*4242.*4242.*
+
+query I
+SELECT name || '!4242' AS tagged FROM users WHERE tagged LIKE ANY (ARRAY['a%', 'b%', 'c%']) ORDER BY tagged
+----
+alice!4242
+bob!4242
+
+query II
+EXPLAIN SELECT name || '!4242' AS tagged, tagged AS again FROM users WHERE again LIKE ANY (ARRAY['a%', 'b%', 'c%'])
+----
+physical_plan	<!REGEX>:.*4242.*4242.*4242.*
+
+query II
+EXPLAIN SELECT name || '!4242' AS tagged, count(*) OVER w FROM users WINDOW w AS (PARTITION BY tagged LIKE ANY (ARRAY['a%', 'b%', 'c%']))
+----
+physical_plan	<!REGEX>:.*4242.*4242.*4242.*
+
+query II
+SELECT name || '!4242' AS tagged, count(*) OVER w FROM users WINDOW w AS (PARTITION BY tagged LIKE ANY (ARRAY['a%', 'b%', 'c%'])) ORDER BY tagged
+----
+alice!4242	2
+bob!4242	2
+NULL	1
+
+query II
+EXPLAIN SELECT COLUMNS('^(name)$') || '!4242' AS '\1_tagged' FROM users WHERE name_tagged LIKE ANY (ARRAY['a%', 'b%', 'c%'])
+----
+physical_plan	<!REGEX>:.*4242.*4242.*4242.*
+
+query I
+SELECT COLUMNS('^(name)$') || '!4242' AS '\1_tagged' FROM users WHERE name_tagged LIKE ANY (ARRAY['a%', 'b%', 'c%']) ORDER BY 1
+----
+alice!4242
+bob!4242
+
+query I
+SELECT id FROM (SELECT * REPLACE (name || '!4242' AS name) FROM users) WHERE name LIKE ANY (ARRAY['%!4242', 'x%']) ORDER BY id
+----
+1
+2
+
+query I
+SELECT id FROM (SELECT * RENAME (name AS tagged) FROM users) WHERE tagged LIKE ANY (ARRAY['a%', 'b%']) ORDER BY id
+----
+1
+2
+
+query I
+SELECT tagged FROM (SELECT (struct_pack(tagged := name || '!4242')).* FROM users) WHERE tagged LIKE ANY (ARRAY['a%', 'b%', 'c%']) ORDER BY 1
+----
+alice!4242
+bob!4242
+
+statement ok
+CREATE MACRO tagged_like(s) AS s LIKE ANY (ARRAY['a%', 'b%', 'c%'])
+
+query II
+EXPLAIN SELECT id FROM users WHERE tagged_like(name || '!4242')
+----
+physical_plan	<!REGEX>:.*4242.*4242.*4242.*
+
+query I
+SELECT id FROM users WHERE tagged_like(name || '!4242') ORDER BY id
+----
+1
+2
+
+statement ok
+CREATE FUNCTION tagged_like_sql(s VARCHAR) RETURNS BOOLEAN LANGUAGE sql AS 'SELECT s LIKE ANY (ARRAY[''a%'', ''b%'', ''c%''])'
+
+query II
+SELECT id, tagged_like_sql(name || '!4242') FROM users ORDER BY id
+----
+1	true
+2	true
+3	NULL

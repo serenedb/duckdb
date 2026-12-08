@@ -337,6 +337,8 @@ unique_ptr<MacroFunction> PEGTransformerFactory::TransformMacroDefinition(PEGTra
 	// FunctionDecorator* (Repeat).
 	auto &body_pr = list_pr.Child<ListParseResult>(2);
 	auto &body_choice = body_pr.Child<ChoiceParseResult>(0);
+	const auto outer_function_body = transformer.options.function_body;
+	transformer.options.function_body = true;
 	auto macro_function = transformer.Transform<unique_ptr<MacroFunction>>(body_choice.GetResult());
 	auto &parameters_pr = ExtractResultFromParens(list_pr.Child<ListParseResult>(0)).Cast<OptionalParseResult>();
 	// Collect parameters up front but defer applying them; bare `TYPE` params need to know whether LANGUAGE was
@@ -521,6 +523,7 @@ unique_ptr<MacroFunction> PEGTransformerFactory::TransformMacroDefinition(PEGTra
 	}
 
 	WrapStrictBody(*macro_function);
+	transformer.options.function_body = outer_function_body;
 	return macro_function;
 }
 
