@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/statistics_propagator.hpp"
 
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/arg_properties.hpp"
 #include "duckdb/function/lambda_functions.hpp"
@@ -9,6 +10,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 
@@ -287,7 +289,9 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundFuncti
 	if (has_all_null_argument && func.GetReturnType().id() == LogicalTypeId::BOOLEAN &&
 	    !BoundCastExpression::IsCast(func) &&
 	    func.Function().GetNullHandling() == FunctionNullHandling::DEFAULT_NULL_HANDLING &&
-	    !func.Function().HasBindLambdaCallback() && IsRemovable(func)) {
+	    !func.Function().HasBindLambdaCallback() && !func.IsVolatile() && !ExpressionBarrier::Contains(func) &&
+	    std::none_of(func.GetChildren().begin(), func.GetChildren().end(),
+	                 [](const unique_ptr<Expression> &child) { return child->CanThrow(); })) {
 		// a predicate with default NULL handling (LIKE, contains, ...) is NULL for every row when an argument holds
 		// only NULLs
 		expr_ptr = make_uniq<BoundConstantExpression>(Value(LogicalType::BOOLEAN));

@@ -85,6 +85,21 @@ EXPLAIN SELECT count(*) FROM t JOIN u USING (id) WHERE contains(v, s);
 ----
 physical_plan	<REGEX>:.*EMPTY_RESULT.*
 
+query II
+EXPLAIN SELECT count(*) FROM t JOIN u USING (id) WHERE regexp_matches(s, v);
+----
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
+
+query II
+EXPLAIN SELECT count(*) FROM t JOIN u USING (id) WHERE regexp_matches(v, s);
+----
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
+
+query I
+SELECT count(*) FROM t JOIN u USING (id) WHERE regexp_matches(s, v) OR regexp_matches(v, s);
+----
+0
+
 query I
 SELECT count(*) FROM t JOIN u USING (id) WHERE n BETWEEN d AND dn OR n IN (d, dn) OR n NOT IN (d, dn) OR s LIKE v OR v NOT LIKE s OR contains(v, s);
 ----
@@ -562,6 +577,29 @@ query II
 EXPLAIN SELECT count(*) FROM tbad WHERE (n IN (1, CAST(v AS DOUBLE))) IS NULL;
 ----
 physical_plan	<REGEX>:.*CAST\(v AS DOUBLE\).*
+
+statement ok
+CREATE TABLE sbad AS SELECT s, id::VARCHAR || 'x' AS v FROM t;
+
+query II
+EXPLAIN SELECT count(*) FROM sbad WHERE s LIKE CAST(CAST(v AS INTEGER) AS VARCHAR);
+----
+physical_plan	<REGEX>:.*CAST\(v AS INTEGER\).*SEQ_SCAN.*
+
+statement error
+SELECT count(*) FROM sbad WHERE s LIKE CAST(CAST(v AS INTEGER) AS VARCHAR);
+----
+<REGEX>:Conversion Error.*
+
+query II
+EXPLAIN SELECT count(*) FROM sbad WHERE regexp_matches(CAST(CAST(v AS INTEGER) AS VARCHAR), s);
+----
+physical_plan	<REGEX>:.*CAST\(v AS INTEGER\).*SEQ_SCAN.*
+
+statement error
+SELECT count(*) FROM sbad WHERE regexp_matches(CAST(CAST(v AS INTEGER) AS VARCHAR), s);
+----
+<REGEX>:Conversion Error.*
 
 statement ok
 CREATE TABLE bad AS SELECT * FROM u UNION ALL SELECT 10000, 10000, 10000, '10000x';
