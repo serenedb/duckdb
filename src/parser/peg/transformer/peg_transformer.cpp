@@ -83,12 +83,17 @@ TransformInput TransformInput::Unwrap() const {
 
 GeneratedTransformProcess::GeneratedTransformProcess(PEGTransformer &transformer_p, TransformInput input,
                                                      const TransformFrameOps &info_p)
-    : parse_result(input.parse_result), info(info_p), child_results(transformer_p.process_allocator),
-      transformer(transformer_p), pending_children(transformer_p.process_allocator) {
+    : parse_result(input.parse_result), info(info_p), transformer(transformer_p) {
 	if (!info.initialize || !info.finalize) {
 		throw InternalException("Incomplete transformer process for rule '%s'", info.name);
 	}
 	info.initialize(transformer, *this);
+}
+
+GeneratedTransformProcess::~GeneratedTransformProcess() {
+	for (idx_t i = 0; i < child_results.count; i++) {
+		std::destroy_at(child_results.slots + i);
+	}
 }
 
 void GeneratedTransformProcess::ThrowMissingResult(idx_t slot) const {
@@ -99,10 +104,33 @@ void GeneratedTransformProcess::ThrowUnexpectedResultType(idx_t slot) const {
 	throw InternalException("Unexpected transformer result type for slot %llu in rule '%s'", slot, info.name);
 }
 
-void GeneratedTransformProcess::ReserveChildSlots(idx_t count) {
-	child_results.resize(count);
-	// a rule pushes at most one child per slot, so the pending list never has to grow either
-	pending_children.reserve(count);
+void GeneratedTransformProcess::ThrowInvalidChildSlot(idx_t slot) const {
+	throw InternalException("Invalid transformer child slot %llu for rule '%s'", slot, info.name);
+}
+
+void GeneratedTransformProcess::ResizeChildSlots(idx_t count) {
+	auto capacity = MaxValue(count, pending_count);
+	auto data = transformer.process_allocator.AllocateAligned(count * sizeof(arena_ptr<TransformResultValue>) +
+	                                                          capacity * sizeof(PendingChild));
+	auto slots = reinterpret_cast<arena_ptr<TransformResultValue> *>(data);
+	auto pending = reinterpret_cast<PendingChild *>(data + count * sizeof(arena_ptr<TransformResultValue>));
+	for (idx_t i = 0; i < count; i++) {
+		if (i < child_results.count) {
+			new (slots + i) arena_ptr<TransformResultValue>(std::move(child_results.slots[i]));
+		} else {
+			new (slots + i) arena_ptr<TransformResultValue>();
+		}
+	}
+	for (idx_t i = 0; i < child_results.count; i++) {
+		std::destroy_at(child_results.slots + i);
+	}
+	for (idx_t i = 0; i < pending_count; i++) {
+		new (pending + i) PendingChild(pending_children[i]);
+	}
+	child_results.slots = slots;
+	child_results.count = count;
+	pending_children = pending;
+	pending_capacity = capacity;
 }
 
 void GeneratedTransformProcess::SetChildResult(idx_t slot, arena_ptr<TransformResultValue> result) {
@@ -118,17 +146,9 @@ void GeneratedTransformProcess::SetChildResult(idx_t slot, arena_ptr<TransformRe
 	child_results[slot] = std::move(result);
 }
 
-void GeneratedTransformProcess::PushChild(TransformInput input, idx_t slot) {
-	if (slot >= child_results.size()) {
-		throw InternalException("Invalid transformer child slot %llu for rule '%s'", slot, info.name);
-	}
-	pending_children.push_back({input, slot});
-}
-
 TransformStep GeneratedTransformProcess::NextStep() {
-	if (!pending_children.empty()) {
-		auto child = pending_children.back();
-		pending_children.pop_back();
+	if (pending_count > 0) {
+		auto &child = pending_children[--pending_count];
 		child_result_slot = child.slot;
 		return TransformStep::Child(child.input);
 	}
@@ -137,7 +157,7 @@ TransformStep GeneratedTransformProcess::NextStep() {
 		completed = true;
 		return TransformStep::Complete(std::move(result));
 	}
-	if (pending_children.empty()) {
+	if (pending_count == 0) {
 		throw InternalException("Transformer process for rule '%s' returned nullptr without requesting a child",
 		                        info.name);
 	}

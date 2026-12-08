@@ -418,6 +418,7 @@ public:
 class GeneratedTransformProcess final : public TransformProcess {
 public:
 	GeneratedTransformProcess(PEGTransformer &transformer, TransformInput input, const TransformFrameOps &info);
+	~GeneratedTransformProcess() override;
 
 	void ReserveChildSlots(idx_t count);
 	void SetChildResult(idx_t slot, arena_ptr<TransformResultValue> result);
@@ -459,10 +460,22 @@ public:
 	[[noreturn]] void ThrowMissingResult(idx_t slot) const;
 	[[noreturn]] void ThrowUnexpectedResultType(idx_t slot) const;
 
+	struct ChildResultSlots {
+		arena_ptr<TransformResultValue> &operator[](idx_t index) {
+			return slots[index];
+		}
+		idx_t size() const {
+			return count;
+		}
+
+		arena_ptr<TransformResultValue> *slots = nullptr;
+		idx_t count = 0;
+	};
+
 	ParseResult &parse_result;
 	const TransformFrameOps &info;
 	idx_t manual_state = 0;
-	arena_vector<arena_ptr<TransformResultValue>> child_results;
+	ChildResultSlots child_results;
 
 private:
 	struct PendingChild {
@@ -471,10 +484,14 @@ private:
 	};
 
 	TransformStep NextStep();
+	void ResizeChildSlots(idx_t count);
+	[[noreturn]] void ThrowInvalidChildSlot(idx_t slot) const;
 
 private:
 	PEGTransformer &transformer;
-	arena_vector<PendingChild> pending_children;
+	PendingChild *pending_children = nullptr;
+	idx_t pending_count = 0;
+	idx_t pending_capacity = 0;
 	optional_idx child_result_slot;
 	bool completed = false;
 };
@@ -720,6 +737,34 @@ private:
 	friend class FinalizeTransformProcess;
 	friend class TransformStack;
 };
+
+inline void GeneratedTransformProcess::ReserveChildSlots(idx_t count) {
+	if (child_results.count != 0 || pending_count != 0) {
+		ResizeChildSlots(count);
+		return;
+	}
+	if (count == 0) {
+		return;
+	}
+	// a rule pushes at most one child per slot, so the pending list never has to grow either
+	auto data = transformer.process_allocator.AllocateAligned(
+	    count * (sizeof(arena_ptr<TransformResultValue>) + sizeof(PendingChild)));
+	auto slots = reinterpret_cast<arena_ptr<TransformResultValue> *>(data);
+	for (idx_t i = 0; i < count; i++) {
+		new (slots + i) arena_ptr<TransformResultValue>();
+	}
+	child_results.slots = slots;
+	child_results.count = count;
+	pending_children = reinterpret_cast<PendingChild *>(data + count * sizeof(arena_ptr<TransformResultValue>));
+	pending_capacity = count;
+}
+
+inline void GeneratedTransformProcess::PushChild(TransformInput input, idx_t slot) {
+	if (slot >= child_results.count || pending_count >= pending_capacity) {
+		ThrowInvalidChildSlot(slot);
+	}
+	new (pending_children + pending_count++) PendingChild {input, slot};
+}
 
 template <typename T>
 inline unique_ptr<TypedTransformResult<T>> TryBridgeTransformResultValue(TransformResultValue &base_result) {
