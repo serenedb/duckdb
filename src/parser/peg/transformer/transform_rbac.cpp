@@ -1,6 +1,7 @@
 #include <absl/algorithm/container.h>
 #include <absl/container/flat_hash_set.h>
 
+#include <span>
 #include <string_view>
 
 #include "duckdb/catalog/catalog_search_path.hpp"
@@ -318,9 +319,10 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformCreateRoleStatement(PEG
 	};
 
 	auto &clauses_opt = list_pr.Child<OptionalParseResult>(4);
-	unsafe_array_ptr<reference<ParseResult>> clauses(nullptr, 0);
+	std::span<const reference<ParseResult>> clauses;
 	if (clauses_opt.HasResult()) {
-		clauses = clauses_opt.GetResult().Cast<RepeatParseResult>().GetChildren();
+		const auto children = clauses_opt.GetResult().Cast<RepeatParseResult>().GetChildren();
+		clauses = {children.data(), children.size()};
 	}
 	for (auto &clause_ref : clauses) {
 		// CreateRoleClause -> CHOICE -> RoleOption|RoleMembershipClause, each of
