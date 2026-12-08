@@ -473,7 +473,7 @@ unique_ptr<LogicalOperator> Binder::BindAlter(unique_ptr<AlterInfo> &info) {
 		RequireUserSchema(*target, entry->name);
 	}
 	if (info->type == AlterType::CHANGE_OWNERSHIP) {
-		BindOwnedBy(info->Cast<ChangeOwnershipInfo>().owner_path, entry->ParentCatalog(), entry->ParentSchemaPath());
+		BindOwnedBy(info->Cast<ChangeOwnershipInfo>().owner_path, entry->ParentSchema(context));
 	}
 	auto &catalog = entry->ParentCatalog();
 

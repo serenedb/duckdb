@@ -1,0 +1,60 @@
+# name: test/sql/catalog/nested_schema/nested_sequence_owner.test
+# description: A sequence in a nested schema belongs to the table its OWNED BY names, also when a top-level schema has the nested schema's name, and keeps it through WAL replay
+# group: [nested_schema]
+
+load {TEST_DIR}/nested_sequence_owner.db readwrite v2.0.0
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+PRAGMA wal_autocheckpoint='1TB'
+
+statement ok
+CREATE SCHEMA a
+
+statement ok
+CREATE SCHEMA a.b
+
+statement ok
+CREATE SCHEMA b
+
+statement ok
+CREATE TABLE b.t (id INTEGER)
+
+statement ok
+CREATE TABLE a.b.t (id INTEGER)
+
+statement ok
+CREATE SEQUENCE a.b.by_create OWNED BY b.t
+
+statement ok
+CREATE SEQUENCE a.b.by_alter
+
+statement ok
+ALTER SEQUENCE a.b.by_alter OWNED BY b.t
+
+statement ok
+CREATE SEQUENCE a.b.by_own OWNED BY a.b.t
+
+statement ok
+CREATE SEQUENCE a.b.by_catalog OWNED BY nested_sequence_owner.a.b.t
+
+restart
+
+statement ok
+DROP TABLE a.b.t
+
+query I
+SELECT sequence_name FROM duckdb_sequences() ORDER BY sequence_name
+----
+by_alter
+by_create
+
+statement ok
+DROP TABLE b.t
+
+query I
+SELECT count(*) FROM duckdb_sequences()
+----
+0

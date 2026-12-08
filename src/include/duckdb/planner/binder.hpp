@@ -553,7 +553,7 @@ public:
 	optional_ptr<CatalogEntry> BindRoutine(const QualifiedName &name, RoutineReference &routine, AclMode use,
 	                                       OnEntryNotFound if_not_found, CatalogType type = CatalogType::MACRO_ENTRY,
 	                                       bool every_overload = false, bool named_by_statement = false);
-	void BindOwnedBy(const vector<Identifier> &path, const Catalog &catalog, const vector<Identifier> &schema_path);
+	void BindOwnedBy(const vector<Identifier> &path, SchemaCatalogEntry &schema);
 	optional_ptr<RoleEntry> BindRole(const RoleSpec &role,
 	                                 OnEntryNotFound if_not_found = OnEntryNotFound::THROW_EXCEPTION);
 	string RoleName(idx_t role);
