@@ -193,7 +193,6 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 
 		ExportedTableInfo table_info(table, std::move(exported_data), not_null_columns);
 		exported_tables->data.push_back(table_info);
-		id++;
 
 		// generate the copy statement and bind it
 		CopyStatement copy_stmt;
