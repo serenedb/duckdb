@@ -1,5 +1,6 @@
 #include "duckdb/parser/peg/matcher_stack.hpp"
 #include "duckdb/common/no_destructor.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/parser/peg/matcher/list_matcher.hpp"
 #include "duckdb/parser/peg/matcher/choice_matcher.hpp"
 #include "duckdb/parser/peg/matcher/optional_matcher.hpp"
@@ -397,6 +398,24 @@ public:
 		}
 	}
 
+	bool Step(optional<MatcherResult> &child_result, optional<MatchInput> &next, MatcherResult &completed, bool &) {
+		D_ASSERT(awaiting_child == child_result.has_value());
+		auto step = ListStep::RESUME;
+		while (step == ListStep::RESUME) {
+			step = first_choice ? StepFirstChoice(child_result, next, completed) : ListStep::CHILDREN;
+			if (step == ListStep::CHILDREN) {
+				step = StepChildren(child_result, next, completed);
+			}
+			if (step == ListStep::COMPLETE && choice_regions) {
+				// the alternative of a leading choice completed: the list continues with the choice's result
+				ResumeChoiceList();
+				child_result = completed;
+				step = ListStep::RESUME;
+			}
+		}
+		return step == ListStep::DISPATCH_CHILD;
+	}
+
 	void AppendResult(ParseResult &result) {
 		if (!results) {
 			results = state.context.allocator.AllocateChildren(matcher.get().matchers.size()).data();
@@ -506,6 +525,34 @@ public:
 		}
 	}
 
+	bool Step(optional<MatcherResult> &child_result, optional<MatchInput> &next, MatcherResult &completed, bool &) {
+		D_ASSERT(awaiting_child == child_result.has_value());
+		if (child_result) {
+			awaiting_child = false;
+			if (!child_state) {
+				throw InternalException("Choice matcher child state is missing");
+			}
+			if (child_result->IsSuccess()) {
+				state.token_iterator.SetPosition(child_state->token_iterator);
+				completed = MakeChoiceResult(matcher, state, *child_result, child_index, start_offset);
+				return false;
+			}
+			if (single_child) {
+				return false;
+			}
+			child_index++;
+			child_state.reset();
+		}
+		child_index = FindChoiceChild(matcher, state, child_index, single_child);
+		if (child_index >= matcher.matchers.size()) {
+			return false;
+		}
+		child_state.emplace(state);
+		awaiting_child = true;
+		next.emplace(MatchInput {matcher.matchers[child_index].get(), *child_state});
+		return true;
+	}
+
 public:
 	const ChoiceMatcher &matcher;
 	optional<MatchState> child_state;
@@ -523,6 +570,30 @@ public:
 		if (auto current = child_state.token_iterator.Current()) {
 			start_offset = optional_idx(current->offset);
 		}
+	}
+
+	bool Step(optional<MatcherResult> &child_result, optional<MatchInput> &next, MatcherResult &completed,
+	          bool &child_checked) {
+		D_ASSERT(awaiting_child == child_result.has_value());
+		if (!child_result) {
+			awaiting_child = true;
+			next.emplace(MatchInput {matcher.GetChildMatcher(), child_state});
+			// the optional's fast-empty test already tested the child's FIRST set
+			child_checked = true;
+			return true;
+		}
+		awaiting_child = false;
+		if (!child_result->IsSuccess()) {
+			completed = MakeEmptyOptionalResult(state);
+			return false;
+		}
+		state.token_iterator.SetPosition(child_state.token_iterator);
+		if (child_result->HasParseResult()) {
+			completed = state.AllocateParseResult<OptionalParseResult>(child_result->GetParseResult(), start_offset);
+		} else {
+			completed = MatcherResult::Success();
+		}
+		return false;
 	}
 
 public:
@@ -569,6 +640,34 @@ public:
 	//! The result when the first repetition does not match
 	MatcherResult NoMatch() {
 		return optional_wrapper ? MakeEmptyOptionalResult(state) : MatcherResult::Failure();
+	}
+
+	bool Step(optional<MatcherResult> &child_result, optional<MatchInput> &next, MatcherResult &completed,
+	          bool &child_checked) {
+		D_ASSERT(awaiting_child == child_result.has_value());
+		if (child_result) {
+			awaiting_child = false;
+			if (!child_result->IsSuccess()) {
+				completed = matched_once ? CreateResult() : NoMatch();
+				return false;
+			}
+			matched_once = true;
+			if (child_result->HasParseResult()) {
+				results.emplace_back(*child_result->GetParseResult());
+			}
+			state.token_iterator.SetPosition(repeat_state.token_iterator);
+			auto current = repeat_state.token_iterator.Current();
+			if (current && current->type == TokenType::END_OF_INPUT_AUTOCOMPLETE) {
+				matcher.GetChildMatcher().AddSuggestion(state);
+				completed = CreateResult();
+				return false;
+			}
+		}
+		awaiting_child = true;
+		next.emplace(MatchInput {matcher.GetChildMatcher(), repeat_state});
+		// the repetition's own test covers the first iteration
+		child_checked = !matched_once;
+		return true;
 	}
 
 public:
@@ -643,6 +742,103 @@ MatcherResult MatchStack::ExecuteAtomicMatcher(MatchInput input) {
 	return result;
 }
 
+static bool RunsAsOptionalRepeat(const OptionalMatcher &optional) {
+	auto &child = optional.GetChildMatcher();
+	return child.Type() == MatcherType::REPEAT && !child.IsPackratMemoized() && !child.GetRule() && !optional.GetRule();
+}
+
+[[noreturn]] static void ThrowNotComposite(const Matcher &matcher) {
+	throw InternalException("Matcher %s is neither atomic nor a list, choice, optional or repetition",
+	                        matcher.GetPrintName());
+}
+
+optional<MatcherResult> MatchStack::MatchWithoutFrame(MatchInput child, bool checked) {
+	if (child.matcher.IsAtomic()) {
+		return ExecuteAtomicMatcher(child);
+	}
+	if (child.state.BuildParseResult() && !checked) {
+		if (child.matcher.Type() == MatcherType::OPTIONAL &&
+		    !child.matcher.Cast<OptionalMatcher>().GetChildMatcher().first_set.MightMatch(child.state)) {
+			child.state.rule = child.matcher.GetRule();
+			return MakeEmptyOptionalResult(child.state);
+		}
+		if (!child.matcher.first_set.MightMatch(child.state)) {
+			return MatcherResult::Failure();
+		}
+	}
+	return nullopt;
+}
+
+template <class FRAME>
+MatcherResult MatchStack::RunFrame(FRAME &frame, idx_t depth) {
+	optional<MatcherResult> child_result;
+	bool child_checked = false;
+	while (true) {
+		optional<MatchInput> next;
+		auto completed = MatcherResult::Failure();
+		if (!frame.Step(child_result, next, completed, child_checked)) {
+			return completed;
+		}
+		auto checked = child_checked;
+		child_checked = false;
+		auto decided = MatchWithoutFrame(*next, checked);
+		child_result = decided ? *decided : Match(*next, depth + 1);
+	}
+}
+
+MatcherResult MatchStack::Match(MatchInput input, idx_t depth) {
+	if (depth >= MAX_RECURSION_DEPTH || StackDepth::Exceeded()) {
+		MatchStack stack;
+		return stack.ExecuteOnHeap(input);
+	}
+	auto &state = input.state;
+	state.rule = input.matcher.GetRule();
+	PackratMatchState packrat;
+	if (PackratMatchState::IsEnabled(input.matcher, state)) {
+		auto cached = packrat.TryLoadCachedResult(input.matcher, state);
+		if (cached) {
+			return *cached;
+		}
+	}
+	auto &arena = state.context.process_allocator;
+	auto mark = arena.GetPosition();
+	auto result = MatcherResult::Failure();
+	switch (input.matcher.Type()) {
+	case MatcherType::LIST: {
+		ListMatchFrame frame(input.matcher.Cast<ListMatcher>(), state, mark, packrat);
+		frame.InitializeFirstChoice();
+		result = RunFrame(frame, depth);
+		break;
+	}
+	case MatcherType::CHOICE: {
+		ChoiceMatchFrame frame(input.matcher.Cast<ChoiceMatcher>(), state, mark, packrat);
+		result = RunFrame(frame, depth);
+		break;
+	}
+	case MatcherType::OPTIONAL: {
+		auto &optional = input.matcher.Cast<OptionalMatcher>();
+		if (RunsAsOptionalRepeat(optional)) {
+			RepeatMatchFrame frame(optional, optional.GetChildMatcher().Cast<RepeatMatcher>(), state, mark, packrat);
+			result = RunFrame(frame, depth);
+		} else {
+			OptionalMatchFrame frame(optional, state, mark, packrat);
+			result = RunFrame(frame, depth);
+		}
+		break;
+	}
+	case MatcherType::REPEAT: {
+		RepeatMatchFrame frame(input.matcher.Cast<RepeatMatcher>(), state, mark, packrat);
+		result = RunFrame(frame, depth);
+		break;
+	}
+	default:
+		ThrowNotComposite(input.matcher);
+	}
+	packrat.StoreResult(input.matcher, state, result);
+	arena.Rewind(mark);
+	return result;
+}
+
 optional<MatcherResult> MatchStack::PushFrame(MatchInput input) {
 	input.state.rule = input.matcher.GetRule();
 	PackratMatchState packrat;
@@ -668,10 +864,9 @@ optional<MatcherResult> MatchStack::PushFrame(MatchInput input) {
 			break;
 		case MatcherType::OPTIONAL: {
 			auto &optional = input.matcher.Cast<OptionalMatcher>();
-			auto &child = optional.GetChildMatcher();
-			if (child.Type() == MatcherType::REPEAT && !child.IsPackratMemoized() && !child.GetRule() &&
-			    !optional.GetRule()) {
-				frame = arena.Make<RepeatMatchFrame>(optional, child.Cast<RepeatMatcher>(), input.state, mark, packrat);
+			if (RunsAsOptionalRepeat(optional)) {
+				frame = arena.Make<RepeatMatchFrame>(optional, optional.GetChildMatcher().Cast<RepeatMatcher>(),
+				                                     input.state, mark, packrat);
 			} else {
 				frame = arena.Make<OptionalMatchFrame>(optional, input.state, mark, packrat);
 			}
@@ -681,8 +876,7 @@ optional<MatcherResult> MatchStack::PushFrame(MatchInput input) {
 			frame = arena.Make<RepeatMatchFrame>(input.matcher.Cast<RepeatMatcher>(), input.state, mark, packrat);
 			break;
 		default:
-			throw InternalException("Matcher %s is neither atomic nor a list, choice, optional or repetition",
-			                        input.matcher.GetPrintName());
+			ThrowNotComposite(input.matcher);
 		}
 	} catch (...) {
 		if (frame) {
@@ -706,7 +900,7 @@ void MatchStack::DestroyTopFrame() {
 	arena.Rewind(mark);
 }
 
-// Each frame kind sets `has_child` and either `next` (a child to match) or `completed` (its result).
+// Each frame's Step returns whether it set `next` (a child to match) rather than `completed` (its result).
 MatcherResult MatchStack::ExecuteFrames() {
 	optional<MatcherResult> child_result;
 	// the next child was covered by a lookahead test of its parent already
@@ -715,135 +909,29 @@ MatcherResult MatchStack::ExecuteFrames() {
 		auto &frame = *top;
 		optional<MatchInput> next;
 		auto completed = MatcherResult::Failure();
-		bool has_child = false;
+		bool has_child;
 		switch (frame.kind) {
-		case MatcherType::LIST: {
-			auto &f = static_cast<ListMatchFrame &>(frame);
-			D_ASSERT(f.awaiting_child == child_result.has_value());
-			auto step = ListStep::RESUME;
-			while (step == ListStep::RESUME) {
-				step = f.first_choice ? f.StepFirstChoice(child_result, next, completed) : ListStep::CHILDREN;
-				if (step == ListStep::CHILDREN) {
-					step = f.StepChildren(child_result, next, completed);
-				}
-				if (step == ListStep::COMPLETE && f.choice_regions) {
-					// the alternative of a leading choice completed: the list continues with the choice's result
-					f.ResumeChoiceList();
-					child_result = completed;
-					step = ListStep::RESUME;
-				}
-			}
-			has_child = step == ListStep::DISPATCH_CHILD;
+		case MatcherType::LIST:
+			has_child = static_cast<ListMatchFrame &>(frame).Step(child_result, next, completed, child_checked);
 			break;
-		}
-		case MatcherType::CHOICE: {
-			auto &f = static_cast<ChoiceMatchFrame &>(frame);
-			D_ASSERT(f.awaiting_child == child_result.has_value());
-			if (child_result) {
-				f.awaiting_child = false;
-				if (!f.child_state) {
-					throw InternalException("Choice matcher child state is missing");
-				}
-				if (child_result->IsSuccess()) {
-					f.state.token_iterator.SetPosition(f.child_state->token_iterator);
-					completed = MakeChoiceResult(f.matcher, f.state, *child_result, f.child_index, f.start_offset);
-					break;
-				}
-				if (f.single_child) {
-					break;
-				}
-				f.child_index++;
-				f.child_state.reset();
-			}
-			f.child_index = FindChoiceChild(f.matcher, f.state, f.child_index, f.single_child);
-			if (f.child_index >= f.matcher.matchers.size()) {
-				break;
-			}
-			f.child_state.emplace(f.state);
-			f.awaiting_child = true;
-			next.emplace(MatchInput {f.matcher.matchers[f.child_index].get(), *f.child_state});
-			has_child = true;
+		case MatcherType::CHOICE:
+			has_child = static_cast<ChoiceMatchFrame &>(frame).Step(child_result, next, completed, child_checked);
 			break;
-		}
-		case MatcherType::OPTIONAL: {
-			auto &f = static_cast<OptionalMatchFrame &>(frame);
-			D_ASSERT(f.awaiting_child == child_result.has_value());
-			if (!child_result) {
-				f.awaiting_child = true;
-				next.emplace(MatchInput {f.matcher.GetChildMatcher(), f.child_state});
-				has_child = true;
-				// the optional's fast-empty test already tested the child's FIRST set
-				child_checked = true;
-				break;
-			}
-			f.awaiting_child = false;
-			if (!child_result->IsSuccess()) {
-				completed = MakeEmptyOptionalResult(f.state);
-				break;
-			}
-			f.state.token_iterator.SetPosition(f.child_state.token_iterator);
-			if (child_result->HasParseResult()) {
-				completed =
-				    f.state.AllocateParseResult<OptionalParseResult>(child_result->GetParseResult(), f.start_offset);
-			} else {
-				completed = MatcherResult::Success();
-			}
+		case MatcherType::OPTIONAL:
+			has_child = static_cast<OptionalMatchFrame &>(frame).Step(child_result, next, completed, child_checked);
 			break;
-		}
-		case MatcherType::REPEAT: {
-			auto &f = static_cast<RepeatMatchFrame &>(frame);
-			D_ASSERT(f.awaiting_child == child_result.has_value());
-			if (child_result) {
-				f.awaiting_child = false;
-				if (!child_result->IsSuccess()) {
-					completed = f.matched_once ? f.CreateResult() : f.NoMatch();
-					break;
-				}
-				f.matched_once = true;
-				if (child_result->HasParseResult()) {
-					f.results.emplace_back(*child_result->GetParseResult());
-				}
-				f.state.token_iterator.SetPosition(f.repeat_state.token_iterator);
-				auto current = f.repeat_state.token_iterator.Current();
-				if (current && current->type == TokenType::END_OF_INPUT_AUTOCOMPLETE) {
-					f.matcher.GetChildMatcher().AddSuggestion(f.state);
-					completed = f.CreateResult();
-					break;
-				}
-			}
-			f.awaiting_child = true;
-			next.emplace(MatchInput {f.matcher.GetChildMatcher(), f.repeat_state});
-			has_child = true;
-			// the repetition's own test covers the first iteration
-			child_checked = !f.matched_once;
+		case MatcherType::REPEAT:
+			has_child = static_cast<RepeatMatchFrame &>(frame).Step(child_result, next, completed, child_checked);
 			break;
-		}
 		default:
 			throw InternalException("Unsupported matcher frame");
 		}
-		D_ASSERT(!has_child || next);
-		if (has_child && next) {
-			auto &child = *next;
+		if (has_child) {
 			auto checked = child_checked;
 			child_checked = false;
-			if (child.matcher.IsAtomic()) {
-				child_result = ExecuteAtomicMatcher(child);
-				continue;
-			}
-			if (child.state.BuildParseResult() && !checked) {
-				if (child.matcher.Type() == MatcherType::OPTIONAL &&
-				    !child.matcher.Cast<OptionalMatcher>().GetChildMatcher().first_set.MightMatch(child.state)) {
-					child.state.rule = child.matcher.GetRule();
-					child_result = MakeEmptyOptionalResult(child.state);
-					continue;
-				}
-				if (!child.matcher.first_set.MightMatch(child.state)) {
-					child_result = MatcherResult::Failure();
-					continue;
-				}
-			}
+			auto decided = MatchWithoutFrame(*next, checked);
 			// PushFrame returns the cached result when the packrat cache already holds it
-			child_result = PushFrame(child);
+			child_result = decided ? decided : PushFrame(*next);
 			continue;
 		}
 		frame.packrat.StoreResult(frame.input_matcher, frame.state, completed);
@@ -874,6 +962,18 @@ MatcherResult MatchStack::Execute(MatchInput input) {
 	if (input.matcher.IsAtomic()) {
 		return ExecuteAtomicMatcher(input);
 	}
+	auto &arena = input.state.context.process_allocator;
+	auto mark = arena.GetPosition();
+	try {
+		return Match(input, 0);
+	} catch (...) {
+		arena.Rewind(mark);
+		throw;
+	}
+}
+
+MatcherResult MatchStack::ExecuteOnHeap(MatchInput input) {
+	D_ASSERT(!top);
 	auto immediate = PushFrame(input);
 	if (immediate) {
 		return *immediate;
