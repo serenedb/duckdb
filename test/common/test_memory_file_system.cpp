@@ -88,6 +88,29 @@ TEST_CASE("Memory files read back what was written", "[memory_file_system]") {
 	REQUIRE(ReadsBack(vfs, "memory://registered/data.bin", 3 * MEMORY_BLOCK + 7));
 }
 
+TEST_CASE("A memory file system copies and moves its files inside itself", "[memory_file_system]") {
+	DuckDB db(nullptr);
+	auto &context = db.instance->GetContext();
+	auto &vfs = FileSystem::GetFileSystem(*db.instance);
+	MemoryFileSystem blocks_fs(*db.instance);
+	MemoryFileSystem heap_fs;
+	BoundFileSystem blocks(blocks_fs, context);
+	BoundFileSystem heap(heap_fs, context);
+	const auto size = 3 * MEMORY_BLOCK + 7;
+	for (auto fs : {&blocks, &heap}) {
+		WriteFile(*fs, "memory://own/a", size);
+		fs->CopyFile("memory://own/a", "memory://own/b");
+		fs->MoveFile("memory://own/a", "memory://own/c");
+		REQUIRE(!vfs.FileExists("memory://own/b"));
+		REQUIRE(!vfs.FileExists("memory://own/c"));
+		REQUIRE(!fs->FileExists("memory://own/a"));
+		REQUIRE(ReadsBack(*fs, "memory://own/b", size));
+		REQUIRE(ReadsBack(*fs, "memory://own/c", size));
+		fs->RemoveFile("memory://own/b");
+		fs->RemoveFile("memory://own/c");
+	}
+}
+
 TEST_CASE("Memory files are written through a writer only", "[memory_file_system]") {
 	DuckDB db(nullptr);
 	MemoryFileSystem memory(*db.instance);
