@@ -131,8 +131,7 @@ void ScanReadAhead::CancelAndDrain() {
 }
 
 unique_ptr<ScanReadAhead> ScanReadAhead::Create(ClientContext &context) {
-	if (TaskScheduler::QueryAsyncThreads(context) == 0) {
-		// read-ahead schedules its I/O on the async pool, without async threads there is nothing to gain
+	if (!TaskScheduler::GetScheduler(context).HasWorkers() || TaskScheduler::QueryAsyncThreads(context) == 0) {
 		return nullptr;
 	}
 	const auto configured_depth = Settings::Get<ReadAheadDepthSetting>(context);
