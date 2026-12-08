@@ -280,8 +280,7 @@ bool FileSystem::ListFiles(const string &directory, const std::function<void(Ope
 }
 
 vector<OpenFileInfo> FileSystem::Glob(const string &path) {
-	VerifyCanAccessFile(path, RoleCapability::ReadServerFiles);
-	return FindFileSystem(path).Glob(GetContext(), path);
+	return Glob(path, FileGlobOptions::ALLOW_EMPTY)->GetAllFiles();
 }
 
 unique_ptr<MultiFileList> FileSystem::Glob(const string &path, const FileGlobInput &input) {
