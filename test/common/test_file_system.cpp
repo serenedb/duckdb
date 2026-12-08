@@ -445,6 +445,36 @@ TEST_CASE("Extended directory operations forward the context", "[file_system]") 
 	fs.RemoveDirectory(FsTestContext(), home_directory);
 }
 
+TEST_CASE("A glob uses the file system's extended glob where it has one", "[file_system]") {
+	class ExtendedGlobFileSystem : public BaseFileSystem {
+	public:
+		string GetName() const override {
+			return "ExtendedGlobFileSystem";
+		}
+		bool CanHandleFile(const string &path) override {
+			return StringUtil::StartsWith(path, "extglob://");
+		}
+		vector<OpenFileInfo> Glob(Context &, const string &) override {
+			throw InvalidInputException("the plain glob of a file system with an extended glob");
+		}
+		bool SupportsGlobExtended() const override {
+			return true;
+		}
+		duckdb::unique_ptr<MultiFileList> GlobFilesExtended(Context &, const string &, const FileGlobInput &) override {
+			vector<OpenFileInfo> files {OpenFileInfo("extglob://bucket/a.json")};
+			return make_uniq<SimpleMultiFileList>(std::move(files));
+		}
+	};
+	DuckDB db(nullptr);
+	Connection con(db);
+	VirtualFileSystem vfs;
+	vfs.RegisterSubSystem(make_uniq<ExtendedGlobFileSystem>());
+	TestContextFileSystem fs(vfs, con.context->GetContext());
+	auto files = fs.Glob("extglob://bucket/*.json");
+	REQUIRE(files.size() == 1);
+	REQUIRE(files[0].path == "extglob://bucket/a.json");
+}
+
 TEST_CASE("Recursive directory creation checks access for every ancestor", "[file_system]") {
 	DuckDB db(nullptr);
 	Connection con(db);
