@@ -98,6 +98,36 @@ SELECT TRY(a || 'x') AS b FROM (SELECT v::VARCHAR AS a, w FROM sp) WHERE w = 1 O
 100x
 103x
 
+# partial aggregate pushdown keeps the projections between an aggregate that captures errors and its join
+statement error
+SELECT w, sum(TRY(a + 1)) AS s FROM (SELECT sp.w, ('x' || sp.v)::INTEGER AS a FROM sp JOIN sp AS other ON sp.v = other.v) GROUP BY w
+----
+Conversion Error
+
+statement error
+SELECT w, sum(b) AS s FROM (SELECT w, TRY(a + 1) AS b FROM (SELECT sp.w, ('x' || sp.v)::INTEGER AS a FROM sp JOIN sp AS other ON sp.v = other.v)) GROUP BY w
+----
+Conversion Error
+
+# a filter that captures errors keeps a column or group that can throw below it, a barred one too
+statement error
+SELECT count(*) FROM (SELECT ('x' || v)::INTEGER AS a FROM sp) WHERE TRY(a) IS NOT NULL
+----
+Conversion Error
+
+statement error
+SELECT count(*) FROM (SELECT ('x' || v)::INTEGER AS g FROM sp GROUP BY 1) WHERE TRY(g) IS NOT NULL
+----
+Conversion Error
+
+statement ok
+CREATE SECURE VIEW sp_secure AS SELECT ('x' || v)::INTEGER AS a, v FROM sp
+
+statement error
+SELECT count(*) FROM sp_secure WHERE (TRY(a) + v::VARCHAR::INTEGER) IS NOT NULL
+----
+Conversion Error
+
 statement ok
 SET disabled_optimizers TO ''
 

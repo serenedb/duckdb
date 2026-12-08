@@ -137,8 +137,9 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownProjection(unique_ptr<Logica
 		return ReferencesVolatileExpression(proj, *f.filter) || (f.filter->CanThrow() && !f.has_barrier);
 	};
 	auto splits_off = [&](const Filter &f) {
+		const bool splits_throwing = !f.has_barrier || ExpressionIterator::CapturesErrors(*f.filter);
 		return ReferencesExpression(proj, *f.filter, [&](const Expression &proj_expr) {
-			return (!f.has_barrier && proj_expr.CanThrow()) ||
+			return (splits_throwing && proj_expr.CanThrow()) ||
 			       (projection_mode == ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS &&
 			        proj_expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF);
 		});
