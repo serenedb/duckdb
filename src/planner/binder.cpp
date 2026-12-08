@@ -65,21 +65,32 @@ Binder::Binder(ClientContext &context, shared_ptr<Binder> parent_p, BinderType b
 		}
 	} else {
 		entry_retriever.SetCallback([this](CatalogEntry &entry) {
-			auto &properties = GetStatementProperties();
+			string path;
 			if (entry.type == CatalogType::TABLE_ENTRY) {
 				const auto location = entry.Cast<TableCatalogEntry>().GetStorageLocation();
 				if (!location.empty()) {
-					auto path = DBConfig::GetConfig(this->context).SanitizeAllowedPath(this->context, string(location));
-					if (auto scope = this->context.access_scope) {
-						scope->storage_locations.push_back(path);
-					}
-					auto &locations = properties.storage_locations;
-					if (!absl::c_linear_search(locations, path)) {
-						locations.push_back(std::move(path));
-					}
+					path = DBConfig::GetConfig(this->context).SanitizeAllowedPath(this->context, string(location));
 				}
 			}
 			auto &catalog = entry.ParentCatalog();
+			if (path.empty() && catalog.IsSystemCatalog()) {
+				return;
+			}
+			const auto scope = this->context.access_scope;
+			unique_lock<mutex> recording;
+			if (scope) {
+				recording = unique_lock<mutex>(scope->recording);
+			}
+			auto &properties = GetStatementProperties();
+			if (!path.empty()) {
+				if (scope) {
+					scope->storage_locations.push_back(path);
+				}
+				auto &locations = properties.storage_locations;
+				if (!absl::c_linear_search(locations, path)) {
+					locations.push_back(std::move(path));
+				}
+			}
 			if (catalog.IsSystemCatalog() || properties.read_databases.count(catalog.GetName())) {
 				return;
 			}

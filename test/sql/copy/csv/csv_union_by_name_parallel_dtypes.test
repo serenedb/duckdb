@@ -1,0 +1,22 @@
+# name: test/sql/copy/csv/csv_union_by_name_parallel_dtypes.test
+# description: union_by_name binds the readers of many files on several threads, each binding the types of dtypes: the catalog reads they record are recorded once each, without a race
+# group: [csv]
+
+statement ok
+SET threads=8
+
+loop i 0 32
+
+statement ok
+COPY (SELECT {i} AS a, {i} AS b) TO '{TEST_DIR}/ubn_parallel_{i}.csv' (HEADER true);
+
+endloop
+
+loop j 0 1000
+
+query III
+SELECT count(*), sum(a), sum(b) FROM read_csv_auto('{TEST_DIR}/ubn_parallel_*.csv', union_by_name=true, dtypes={'b': 'TINYINT', 'a': 'DOUBLE'});
+----
+32	496.0	496
+
+endloop

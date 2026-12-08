@@ -1324,11 +1324,11 @@ void ClientContext::CheckFileAccess(const string &requested, RoleCapability suff
 	if (access_scope) {
 		auto properties = access_scope->properties.get_mutable();
 		auto &role = access_scope->role ? *access_scope->role : security.CurrentRole();
+		lock_guard<mutex> guard(access_scope->recording);
 		allowed = access_scope->catalog || absl::c_any_of(access_scope->storage_locations, covers);
 		if (!allowed && holds(role)) {
 			allowed = true;
 			if (properties) {
-				lock_guard<mutex> guard(access_scope->recording);
 				if (!role.is_superuser && !properties->hide_secrets) {
 					properties->hide_secrets = true;
 				}
