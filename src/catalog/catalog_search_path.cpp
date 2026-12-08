@@ -724,7 +724,7 @@ void CatalogSearchPath::SetPathsInternal(vector<CatalogSearchEntry> new_paths) {
 			paths.push_back(path);
 		}
 	}
-	system_by_name = Catalog::GetSystemCatalog(context).IsDuckCatalog();
+	system_by_name = Catalog::GetSystemCatalog(context).GetAttached().IsFoundByName();
 	if (!system_by_name) {
 		paths.emplace_back(INVALID_CATALOG, "pg_catalog");
 	} else {

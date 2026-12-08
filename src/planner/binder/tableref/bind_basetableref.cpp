@@ -1,6 +1,7 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/extension_helper.hpp"
@@ -121,6 +122,9 @@ unique_ptr<BoundAtClause> Binder::BindAtClause(optional_ptr<AtClause> at_clause)
 vector<CatalogSearchEntry> Binder::GetSearchPath(const Catalog &catalog, const vector<Identifier> &schema_path,
                                                  bool default_schema_precedence) {
 	vector<CatalogSearchEntry> view_search_path;
+	if (!catalog.GetAttached().IsFoundByName()) {
+		return view_search_path;
+	}
 	auto &catalog_name = catalog.GetName();
 	if (!schema_path.empty()) {
 		view_search_path.push_back(CatalogSearchEntry::FromSchemaPath(catalog_name, schema_path));
@@ -145,6 +149,9 @@ void Binder::SetSearchPath(const Catalog &catalog, const vector<Identifier> &sch
 
 void Binder::SetBodySearchPath(const Catalog &catalog, const vector<Identifier> &schema_path, bool as_owner) {
 	auto search_path = GetSearchPath(catalog, schema_path, true);
+	if (search_path.empty()) {
+		return;
+	}
 	if (catalog.Compatibility() == SqlCompatibility::POSTGRES) {
 		search_path.emplace(search_path.begin(), catalog.GetName(), "pg_catalog");
 		auto default_schema = catalog.GetDefaultSchema();

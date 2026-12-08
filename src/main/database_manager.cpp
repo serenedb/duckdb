@@ -88,7 +88,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::GetDatabase(const Identifier &name
 }
 
 shared_ptr<AttachedDatabase> DatabaseManager::GetDatabaseInternal(const lock_guard<mutex> &, const Identifier &name) {
-	if (name == SYSTEM_CATALOG && system->GetCatalog().IsDuckCatalog()) {
+	if (name == SYSTEM_CATALOG && system->IsFoundByName()) {
 		return system;
 	}
 	auto entry = databases.find(name);
@@ -114,7 +114,7 @@ bool RequiresTrackingAttaches(const string &path, const string &db_type) {
 }
 
 bool DatabaseManager::IsReservedName(const Identifier &name) const {
-	if (system->GetCatalog().IsDuckCatalog()) {
+	if (system->IsFoundByName()) {
 		return AttachedDatabase::NameIsReserved(name);
 	}
 	return name == TEMP_CATALOG;

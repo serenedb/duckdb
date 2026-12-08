@@ -185,6 +185,7 @@ public:
 		return std::move(replaced);
 	}
 	bool IsSystem() const;
+	bool IsFoundByName() const;
 	bool IsTemporary() const;
 	bool IsReadOnly() const;
 	bool OpenedReadOnly() const {
