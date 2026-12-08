@@ -261,6 +261,10 @@ bool AttachedDatabase::IsSystem() const {
 	return type.load(std::memory_order_relaxed) == AttachedDatabaseType::SYSTEM_DATABASE;
 }
 
+bool AttachedDatabase::IsFoundByName() const {
+	return !IsSystem() || catalog->IsDuckCatalog();
+}
+
 bool AttachedDatabase::IsTemporary() const {
 	return type.load(std::memory_order_relaxed) == AttachedDatabaseType::TEMP_DATABASE;
 }

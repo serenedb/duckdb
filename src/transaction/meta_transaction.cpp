@@ -291,10 +291,6 @@ void MetaTransaction::Finalize(ClientContext &context) {
 	}
 }
 
-static bool IsFoundByName(AttachedDatabase &database) {
-	return !database.IsSystem() || database.GetCatalog().IsDuckCatalog();
-}
-
 optional_ptr<AttachedDatabase> MetaTransaction::GetReferencedDatabase(const Identifier &name) {
 	lock_guard<mutex> guard(referenced_database_lock);
 	auto entry = used_databases.find(name);
@@ -307,7 +303,7 @@ optional_ptr<AttachedDatabase> MetaTransaction::GetReferencedDatabase(const Iden
 shared_ptr<AttachedDatabase> MetaTransaction::GetReferencedDatabaseOwning(const Identifier &name) {
 	lock_guard<mutex> guard(referenced_database_lock);
 	for (auto &entry : referenced_databases) {
-		if (IsFoundByName(entry.first) && used_databases.key_eq()(entry.first.get().name, name)) {
+		if (entry.first.get().IsFoundByName() && used_databases.key_eq()(entry.first.get().name, name)) {
 			return entry.second;
 		}
 	}
@@ -329,7 +325,7 @@ AttachedDatabase &MetaTransaction::UseDatabase(shared_ptr<AttachedDatabase> &dat
 	lock_guard<mutex> guard(referenced_database_lock);
 	auto entry = referenced_databases.find(db_ref);
 	if (entry == referenced_databases.end()) {
-		if (IsFoundByName(db_ref)) {
+		if (db_ref.IsFoundByName()) {
 			used_databases.emplace(db_ref.GetName(), db_ref);
 		}
 		referenced_databases.emplace(reference<AttachedDatabase>(db_ref), database);

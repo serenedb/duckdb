@@ -101,7 +101,7 @@ optional_ptr<Catalog> Catalog::GetCatalogEntry(CatalogEntryRetriever &retriever,
 		}
 		return &ClientData::Get(context).temporary_objects->GetCatalog();
 	}
-	if (catalog_name == SYSTEM_CATALOG && GetSystemCatalog(context).IsDuckCatalog()) {
+	if (catalog_name == SYSTEM_CATALOG && GetSystemCatalog(context).GetAttached().IsFoundByName()) {
 		return &GetSystemCatalog(context);
 	}
 	auto entry =
