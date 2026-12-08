@@ -134,9 +134,11 @@ void ParsedGrammar::ReplaceRule(const string &rule_definition, grammar_transform
 }
 
 void ParsedGrammar::SetTransformProcess(std::string_view rule_name,
-                                        grammar_transform_process_function_t transform_process, bool collapsible) {
+                                        grammar_transform_process_function_t transform_process, bool collapsible,
+                                        optional_ptr<const TransformFrameOps> frame_ops) {
 	auto &rule = GetMutableRule(rule_name);
 	rule.transform_process = std::move(transform_process);
+	rule.frame_ops = frame_ops;
 	rule.collapsible = collapsible;
 }
 

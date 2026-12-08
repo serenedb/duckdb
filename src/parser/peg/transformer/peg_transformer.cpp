@@ -8,6 +8,8 @@
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 
+#include <absl/cleanup/cleanup.h>
+
 namespace duckdb {
 
 unique_ptr<ParsedExpression> StringLiteralParseResult::ToExpression() const {
@@ -186,7 +188,6 @@ TransformStackFrame::TransformStackFrame(TransformInput input)
 
 TransformStack::TransformStack(PEGTransformer &transformer_p)
     : transformer(transformer_p), caller(transformer_p.running_stack) {
-	frames.reserve(32);
 	transformer.running_stack = *this;
 }
 
@@ -210,7 +211,7 @@ void TransformStack::PopFrame() {
 }
 
 void TransformStack::InitializeFrame(TransformStackFrame &frame) {
-	// PushFrame unwraps every input to a rule-bearing node or throws
+	// PushFrame and ExecuteRecursive unwrap every input to a rule-bearing node or throw
 	D_ASSERT(frame.rule);
 	frame.process = frame.rule->StartTransform(transformer, frame.parse_result);
 }
@@ -229,40 +230,109 @@ arena_ptr<TransformResultValue> TransformStack::ExecuteFrame(TransformStackFrame
 	return nullptr;
 }
 
-arena_ptr<TransformResultValue> TransformStack::Execute(TransformInput input) {
+idx_t TransformStack::FinishFrame(TransformStackFrame &frame, TransformResultValue &result) {
+	const auto result_height = frame.height + 1;
+#ifdef D_ASSERT_IS_ENABLED
+	transformer.VerifyResultHeight(frame.parse_result, result, result_height);
+#endif
+	transformer.SetResultLocation(frame.parse_result, result);
+	return result_height;
+}
+
+template <class PROCESS>
+arena_ptr<TransformResultValue> TransformStack::RunProcess(PROCESS &process, TransformStackFrame &frame) {
+	arena_ptr<TransformResultValue> child_result;
+	while (true) {
+		auto step = process.Resume(std::move(child_result));
+		auto child = step.GetChild();
+		if (!child) {
+			return step.TakeResult();
+		}
+		idx_t child_height;
+		child_result = ExecuteRecursive(*child, child_height);
+		frame.height = MaxValue(frame.height, child_height);
+	}
+}
+
+arena_ptr<TransformResultValue> TransformStack::ExecuteRecursive(TransformInput input, idx_t &result_height) {
+	if (transformer.recursion_depth >= MAX_RECURSION_DEPTH) {
+		return ExecuteFrames(input, result_height);
+	}
+	const auto process_arena_position = transformer.process_allocator.GetPosition();
+	const auto parent = running;
+	transformer.recursion_depth++;
+	absl::Cleanup restore = [&] {
+		running = parent;
+		transformer.recursion_depth--;
+		transformer.process_allocator.Rewind(process_arena_position);
+	};
+	TransformStackFrame frame(input.GetRule() ? input : input.Unwrap());
+	frame.parent = parent;
+	running = frame;
+	arena_ptr<TransformResultValue> result;
+	if (frame.rule->frame_ops) {
+		GeneratedTransformProcess process(transformer, TransformInput {frame.parse_result}, *frame.rule->frame_ops);
+		result = RunProcess(process, frame);
+	} else {
+		InitializeFrame(frame);
+		result = RunProcess(*frame.process, frame);
+	}
+	result_height = FinishFrame(frame, *result);
+	return result;
+}
+
+arena_ptr<TransformResultValue> TransformStack::ExecuteFrames(TransformInput input, idx_t &result_height) {
 	D_ASSERT(frames.empty());
+	absl::Cleanup pop_frames = [this] {
+		while (!frames.empty()) {
+			PopFrame();
+		}
+	};
+	if (frames.capacity() == 0) {
+		frames.reserve(32);
+	}
 	PushFrame(input);
 	while (!frames.empty()) {
 		auto result = ExecuteFrame(frames.back());
 		if (!result) {
 			continue;
 		}
-		auto &parse_result = frames.back().parse_result;
-		const auto result_height = frames.back().height + 1;
-#ifdef D_ASSERT_IS_ENABLED
-		transformer.VerifyResultHeight(parse_result, *result, result_height);
-#endif
-		transformer.SetResultLocation(parse_result, *result);
+		const auto frame_height = FinishFrame(frames.back(), *result);
 		PopFrame();
 		if (frames.empty()) {
-			auto &height = caller ? caller->RunningFrame().height : transformer.statement_height;
-			height = MaxValue(height, result_height);
+			result_height = frame_height;
 			return result;
 		}
 		auto &parent = frames.back();
 		D_ASSERT(!parent.child_result);
 		parent.child_result = std::move(result);
-		parent.height = MaxValue(parent.height, result_height);
+		parent.height = MaxValue(parent.height, frame_height);
 	}
 	throw InternalException("Transformer stack completed without a result");
 }
 
+arena_ptr<TransformResultValue> TransformStack::Execute(TransformInput input) {
+	D_ASSERT(frames.empty());
+	idx_t result_height;
+	auto result = ExecuteRecursive(input, result_height);
+	auto &height = caller ? caller->RunningFrame().height : transformer.statement_height;
+	height = MaxValue(height, result_height);
+	return result;
+}
+
 PEGRuleId TransformStack::EnclosingRule(std::span<const PEGRuleId> skipped) const {
+	auto enclosing = [&](const TransformStackFrame &frame) {
+		return std::find(skipped.begin(), skipped.end(), frame.rule->rule_id) == skipped.end();
+	};
 	for (auto stack = this; stack; stack = stack->caller.get()) {
 		for (idx_t i = stack->frames.size(); i > 0; i--) {
-			const auto rule_id = stack->frames[i - 1].rule->rule_id;
-			if (std::find(skipped.begin(), skipped.end(), rule_id) == skipped.end()) {
-				return rule_id;
+			if (enclosing(stack->frames[i - 1])) {
+				return stack->frames[i - 1].rule->rule_id;
+			}
+		}
+		for (auto frame = stack->running; frame; frame = frame->parent) {
+			if (enclosing(*frame)) {
+				return frame->rule->rule_id;
 			}
 		}
 	}
@@ -271,12 +341,20 @@ PEGRuleId TransformStack::EnclosingRule(std::span<const PEGRuleId> skipped) cons
 
 #ifdef DEBUG
 string TransformStack::FormatStack() const {
+	vector<reference<const TransformStackFrame>> chain;
+	for (auto frame = running; frame; frame = frame->parent) {
+		chain.push_back(*frame);
+	}
+	std::reverse(chain.begin(), chain.end());
+	for (auto &frame : frames) {
+		chain.push_back(frame);
+	}
 	stringstream result;
-	for (idx_t i = 0; i < frames.size(); i++) {
+	for (idx_t i = 0; i < chain.size(); i++) {
 		if (i > 0) {
 			result << "\n";
 		}
-		auto &parse_result = frames[i].parse_result;
+		auto &parse_result = chain[i].get().parse_result;
 		result << "#" << i << " " << parse_result.Name();
 		auto offset = parse_result.GetOffset();
 		if (offset.IsValid()) {

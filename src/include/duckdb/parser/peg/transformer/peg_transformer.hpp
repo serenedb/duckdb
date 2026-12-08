@@ -505,10 +505,13 @@ struct TransformStackFrame {
 	idx_t height = 0;
 	//! Rewind process storage to this point after destroying the frame.
 	ArenaAllocator::Position process_arena_position;
+	optional_ptr<TransformStackFrame> parent;
 };
 
 class TransformStack {
 public:
+	static constexpr idx_t MAX_RECURSION_DEPTH = 1024;
+
 	explicit TransformStack(PEGTransformer &transformer);
 	~TransformStack();
 	arena_ptr<TransformResultValue> Execute(TransformInput input);
@@ -524,7 +527,7 @@ public:
 	}
 
 	TransformStackFrame &RunningFrame() {
-		return frames.back();
+		return frames.empty() ? *running : frames.back();
 	}
 	PEGRuleId EnclosingRule(std::span<const PEGRuleId> skipped) const;
 
@@ -537,10 +540,16 @@ private:
 	void PopFrame();
 	void InitializeFrame(TransformStackFrame &frame);
 	arena_ptr<TransformResultValue> ExecuteFrame(TransformStackFrame &frame);
+	idx_t FinishFrame(TransformStackFrame &frame, TransformResultValue &result);
+	arena_ptr<TransformResultValue> ExecuteRecursive(TransformInput input, idx_t &result_height);
+	template <class PROCESS>
+	arena_ptr<TransformResultValue> RunProcess(PROCESS &process, TransformStackFrame &frame);
+	arena_ptr<TransformResultValue> ExecuteFrames(TransformInput input, idx_t &result_height);
 
 private:
 	PEGTransformer &transformer;
 	optional_ptr<TransformStack> caller;
+	optional_ptr<TransformStackFrame> running;
 	vector<TransformStackFrame> frames;
 };
 
@@ -703,6 +712,7 @@ private:
 private:
 	ArenaAllocator &process_allocator;
 	optional_ptr<TransformStack> running_stack;
+	idx_t recursion_depth = 0;
 	idx_t statement_height = 0;
 
 private:

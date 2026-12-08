@@ -154,7 +154,7 @@ CompiledGrammar CompiledGrammar::Compile(ParsedGrammar &grammar) {
 	for (auto &entry : grammar.rules) {
 		auto &rule = *entry.second;
 		rules.emplace(rule.name, make_uniq<CompiledGrammarRule>(rule.name, rule.transform_process, rule.collapsible,
-		                                                        rule.suppress_suggestions));
+		                                                        rule.suppress_suggestions, rule.frame_ops));
 	}
 
 	MatcherAllocator allocator;
