@@ -1,5 +1,5 @@
 # name: test/sql/settings/max_execution_time_nested_expansion.test
-# description: max_execution_time interrupts the expansion of nested macro calls
+# description: nested macro calls bind each argument once, so a deep nest expands well within max_execution_time
 # group: [settings]
 
 statement ok
@@ -13,7 +13,13 @@ SELECT d(d(d(1)));
 statement ok
 SET max_execution_time=200
 
-statement error
+query I
 SELECT d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(1))))))))))))))))))))))));
 ----
-Query exceeded maximum execution time
+16777216
+
+query I
+SELECT d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(d(i)))))))))))))))))))))))) FROM range(2) t(i) ORDER BY i;
+----
+0
+16777216
