@@ -613,13 +613,13 @@ TEST_CASE("Exported SQL functions and procedures stay what they are", "[api][dia
 	    R"(CREATE FUNCTION main.unnamed ("$1" INTEGER, OUT column1 INTEGER, INOUT "$2" INTEGER) LANGUAGE sql )"
 	    "AS 'SELECT $1, $2';",
 	    "CREATE FUNCTION main.one_output (OUT x BIGINT) LANGUAGE sql AS 'SELECT 7';",
-	    "CREATE FUNCTION main.records (n INTEGER, OUT i BIGINT, OUT label VARCHAR) RETURNS SETOF record LANGUAGE sql "
-	    "AS 'SELECT range, ''row'' FROM range(n)';",
+	    R"(CREATE FUNCTION main.records (n INTEGER, OUT i BIGINT, OUT "label" VARCHAR) RETURNS SETOF record )"
+	    "LANGUAGE sql AS 'SELECT range, ''row'' FROM range(n)';",
 	    "CREATE FUNCTION main.numbers (n INTEGER, OUT i BIGINT) RETURNS SETOF BIGINT LANGUAGE sql "
 	    "AS 'SELECT range FROM range(n)';",
 	    R"(CREATE FUNCTION main.labelled (a INTEGER) RETURNS TABLE(x INTEGER, "odd name" VARCHAR) LANGUAGE sql STRICT )"
 	    "BEGIN ATOMIC SELECT x, 'row' FROM s1.entries WHERE (x > $1); END;",
-	    "CREATE FUNCTION main.definer () RETURNS INTEGER LANGUAGE sql SECURITY DEFINER SET search_path TO 's1' "
+	    R"(CREATE FUNCTION main."definer" () RETURNS INTEGER LANGUAGE sql SECURITY DEFINER SET search_path TO 's1' )"
 	    "AS 'SELECT max(x) FROM entries';",
 	    "CREATE FUNCTION main.quiet (x INTEGER) RETURNS void LANGUAGE sql BEGIN ATOMIC SELECT x; END, "
 	    "(x VARCHAR) RETURNS void LANGUAGE sql BEGIN ATOMIC SELECT x; END;",
