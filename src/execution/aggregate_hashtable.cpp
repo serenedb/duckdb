@@ -555,6 +555,10 @@ optional_idx GroupedAggregateHashTable::AddDictionaryGroups(DataChunk &groups, D
 			dict_state.capacity = dict_size;
 		}
 		memset(dict_state.found_entry.get(), 0, dict_size * sizeof(bool));
+		if (dict_size != 0) {
+			memset(FlatVector::GetDataMutable<uintptr_t>(*dict_state.dictionary_addresses), 0,
+			       dict_size * sizeof(uintptr_t));
+		}
 		dict_state.dictionary_id = dictionary_id;
 		dict_state.resolved_count = 0;
 		dict_state.address_high_bits = ~uint64_t(0);
@@ -572,7 +576,23 @@ optional_idx GroupedAggregateHashTable::AddDictionaryGroups(DataChunk &groups, D
 	// for each of the dictionary entries - check if we have already done a look-up into the hash table
 	// if we have, we can just use the cached group pointers
 	// once every dict slot has been seen the walk would produce no new entries - skip it
-	if (dict_state.resolved_count < dict_size) {
+	auto &aggregates = layout_ptr->GetAggregates();
+	const auto set_addresses = [&]() {
+		const auto cached = FlatVector::GetData<uintptr_t>(*dict_state.dictionary_addresses);
+		const auto addresses = FlatVector::GetDataMutable<uintptr_t>(state.addresses);
+		const auto count = groups.size();
+		bool resolved = true;
+		for (idx_t i = 0; i < count; i++) {
+			const auto address = cached[offsets.get_index(i)];
+			resolved &= address != 0;
+			addresses[i] = address;
+		}
+		FlatVector::SetSize(state.addresses, count);
+		return resolved;
+	};
+	const bool addressed =
+	    dict_state.resolved_count < dict_size && !aggregates.empty() && groups.size() != 0 && set_addresses();
+	if (dict_state.resolved_count < dict_size && !addressed) {
 		for (idx_t i = 0; i < groups.size(); i++) {
 			auto dict_idx = offsets.get_index(i);
 			unique_entries.set_index(unique_count, dict_idx);
@@ -598,7 +618,6 @@ optional_idx GroupedAggregateHashTable::AddDictionaryGroups(DataChunk &groups, D
 		// add the dictionary groups to the hash table
 		new_group_count = FindOrCreateGroups(unique_values, hashes, new_dictionary_pointers, state.new_groups);
 	}
-	auto &aggregates = layout_ptr->GetAggregates();
 	if (aggregates.empty()) {
 		// early-out - no aggregates to update
 		return new_group_count;
@@ -623,13 +642,9 @@ optional_idx GroupedAggregateHashTable::AddDictionaryGroups(DataChunk &groups, D
 		}
 		dict_addresses[dict_idx] = addr;
 	}
-	// now set up the addresses for the aggregates
-	auto result_addresses = FlatVector::Writer<uintptr_t>(state.addresses, groups.size());
-	for (idx_t i = 0; i < groups.size(); i++) {
-		auto dict_idx = offsets.get_index(i);
-		result_addresses.WriteValue(dict_addresses[dict_idx]);
+	if (!addressed) {
+		set_addresses();
 	}
-	FlatVector::SetSize(state.addresses, groups.size());
 
 	// finally process the aggregates (ht_offsets are only valid for unique entries, not the full payload)
 	UpdateAggregates(payload, filter, groups.size(), false);
