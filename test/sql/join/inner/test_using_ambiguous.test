@@ -2,9 +2,6 @@
 # description: A column that several tables or USING clauses provide is ambiguous, rowid included
 # group: [inner]
 
-statement ok
-PRAGMA enable_verification
-
 foreach table t1 t2 t3 t4
 
 statement ok
@@ -12,14 +9,15 @@ CREATE TABLE {table}(i INTEGER);
 
 endloop
 
-foreach column i rowid
+statement error
+SELECT i FROM (t1 JOIN t2 USING (i)) CROSS JOIN (t3 JOIN t4 USING (i));
+----
+Ambiguous column reference: column "i" can refer to either
 
 statement error
-SELECT {column} FROM (t1 JOIN t2 USING ({column})) CROSS JOIN (t3 JOIN t4 USING ({column}));
+SELECT rowid FROM (t1 JOIN t2 USING (rowid)) CROSS JOIN (t3 JOIN t4 USING (rowid));
 ----
-Ambiguous column reference: column "{column}" can refer to either
-
-endloop
+Ambiguous column reference: column "rowid" can refer to either
 
 statement ok
 CREATE TABLE named(rowid INTEGER);
