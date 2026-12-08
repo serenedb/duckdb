@@ -765,7 +765,7 @@ void ColumnReader::AllocatePage(const PageHeader &page_hdr) {
 		                            Reader().GetFileName(), page_hdr.uncompressed_page_size, body_size);
 	}
 	const auto allocation_size = payload_size + 1;
-	if (!block || block.use_count() > 1) {
+	if (!block) {
 		block = make_shared_ptr<ResizeableBuffer>();
 	}
 	block->Resize(GetAllocator(), GetBufferManager(), allocation_size);
