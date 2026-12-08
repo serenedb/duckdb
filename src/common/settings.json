@@ -1130,7 +1130,7 @@
     },
     {
         "name": "filter_reorder",
-        "description": "How far filter reordering may move conjuncts that can throw: 'never' does not reorder filters at all; 'safe' reorders only between them; 'fast' may move other conjuncts ahead of them, which can skip an error; 'always' orders by cost alone",
+        "description": "How far filter reordering may move conjuncts that can throw: 'never' does not reorder filters at all; 'safe' reorders only between them; 'fast' may move other conjuncts ahead of them, which can skip an error; 'always' orders by cost alone. In every mode a volatile conjunct keeps its place and no conjunct moves across it",
         "type": "ENUM<FilterReorder>",
         "default_scope": "local",
         "default_value": "fast",
