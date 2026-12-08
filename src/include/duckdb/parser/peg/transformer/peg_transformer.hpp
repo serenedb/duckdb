@@ -793,6 +793,7 @@ public:
 	                                                           optional_idx &failure_index, idx_t &height);
 	static ParseResult &ExtractResultFromParens(ParseResult &parse_result);
 	static vector<reference<ParseResult>> ExtractParseResultsFromList(ParseResult &parse_result);
+	static ParseResult &GetParseResultFromList(ParseResult &parse_result, idx_t index);
 	static bool ExpressionIsEmptyStar(const ParsedExpression &expr);
 	static QualifiedName StringToQualifiedName(std::span<const string> input);
 	static QualifiedColumnName StringToQualifiedColumnName(const vector<string> &input);

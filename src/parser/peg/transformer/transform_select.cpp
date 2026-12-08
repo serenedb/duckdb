@@ -1074,15 +1074,15 @@ PEGTransformerFactory::TransformGroupingSetsClause(PEGTransformer &transformer,
 void PEGTransformerFactory::InitializeWithClauseTrampoline(PEGTransformer &transformer,
                                                            GeneratedTransformProcess &process) {
 	auto &list_pr = process.parse_result.Cast<ListParseResult>();
-	auto with_statement_list = ExtractParseResultsFromList(list_pr.Child<ListParseResult>(2));
-	auto entry_count = with_statement_list.size();
+	auto &with_statement_list = list_pr.Child<ListParseResult>(2);
+	auto entry_count = CountParseResultsFromList(with_statement_list);
 	// the last slot holds the CTE map that is built up while the CTEs are transformed
 	process.ReserveChildSlots(entry_count + 1);
 	process.SetChildResult(entry_count, transformer.MakeResult<CommonTableExpressionMap>(CommonTableExpressionMap()));
 	// earlier CTEs are visible while transforming later ones (e.g. for PIVOT enum extraction)
 	transformer.stored_cte_map.push_back(process.GetResult<CommonTableExpressionMap>(entry_count));
 	process.manual_state = 0;
-	process.PushChild({with_statement_list[0].get()}, 0);
+	process.PushChild({GetParseResultFromList(with_statement_list, 0)}, 0);
 }
 
 arena_ptr<TransformResultValue>
@@ -1112,8 +1112,7 @@ PEGTransformerFactory::FinalizeWithClauseTrampoline(PEGTransformer &transformer,
 
 	if (entry_idx + 1 < entry_count) {
 		process.manual_state = entry_idx + 1;
-		auto with_statement_list = ExtractParseResultsFromList(list_pr.Child<ListParseResult>(2));
-		process.PushChild({with_statement_list[entry_idx + 1].get()}, entry_idx + 1);
+		process.PushChild({GetParseResultFromList(list_pr.Child<ListParseResult>(2), entry_idx + 1)}, entry_idx + 1);
 		return nullptr;
 	}
 	transformer.stored_cte_map.pop_back();
