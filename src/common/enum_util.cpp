@@ -4877,6 +4877,7 @@ const StringUtil::EnumStringLiteral *GetMacroEvaluationValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(MacroEvaluation::ONCE), "ONCE" },
 		{ static_cast<uint32_t>(MacroEvaluation::PER_ROW), "PER_ROW" },
+		{ static_cast<uint32_t>(MacroEvaluation::PER_PRODUCED_ROW), "PER_PRODUCED_ROW" },
 		{ static_cast<uint32_t>(MacroEvaluation::AS_CONSTANT), "AS_CONSTANT" }
 	};
 	return values;
@@ -4884,12 +4885,12 @@ const StringUtil::EnumStringLiteral *GetMacroEvaluationValues() {
 
 template<>
 const char* EnumUtil::ToChars<MacroEvaluation>(MacroEvaluation value) {
-	return StringUtil::EnumToString(GetMacroEvaluationValues(), 3, "MacroEvaluation", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetMacroEvaluationValues(), 4, "MacroEvaluation", static_cast<uint32_t>(value));
 }
 
 template<>
 MacroEvaluation EnumUtil::FromString<MacroEvaluation>(std::string_view value) {
-	return static_cast<MacroEvaluation>(StringUtil::StringToEnum(GetMacroEvaluationValues(), 3, "MacroEvaluation", value));
+	return static_cast<MacroEvaluation>(StringUtil::StringToEnum(GetMacroEvaluationValues(), 4, "MacroEvaluation", value));
 }
 
 const StringUtil::EnumStringLiteral *GetMacroTypeValues() {

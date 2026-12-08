@@ -250,6 +250,7 @@ void BoundMergeIntoAction::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<bool>(16587, "in_place_unchanged_rows", in_place_unchanged_rows);
 	serializer.WritePropertyWithDefault<bool>(16588, "on_conflict_update", on_conflict_update, false);
 	serializer.WritePropertyWithDefault<vector<vector<unique_ptr<Expression>>>>(16589, "stages", stages);
+	serializer.WritePropertyWithDefault<vector<TableIndex>>(16590, "stage_inputs", stage_inputs);
 }
 
 unique_ptr<BoundMergeIntoAction> BoundMergeIntoAction::Deserialize(Deserializer &deserializer) {
@@ -265,6 +266,7 @@ unique_ptr<BoundMergeIntoAction> BoundMergeIntoAction::Deserialize(Deserializer 
 	deserializer.ReadPropertyWithDefault<bool>(16587, "in_place_unchanged_rows", result->in_place_unchanged_rows);
 	deserializer.ReadPropertyWithExplicitDefault<bool>(16588, "on_conflict_update", result->on_conflict_update, false);
 	deserializer.ReadPropertyWithDefault<vector<vector<unique_ptr<Expression>>>>(16589, "stages", result->stages);
+	deserializer.ReadPropertyWithDefault<vector<TableIndex>>(16590, "stage_inputs", result->stage_inputs);
 	return result;
 }
 
