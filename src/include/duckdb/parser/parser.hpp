@@ -21,6 +21,7 @@ namespace duckdb {
 class ClientContext;
 struct CompiledGrammar;
 struct MatcherToken;
+struct ParserArenas;
 class TokenIterator;
 struct UnicodeSpace {
 	UnicodeSpace(idx_t pos, idx_t bytes) : pos(pos), bytes(bytes) {
@@ -66,6 +67,7 @@ public:
 	//! Does NOT populate `stmt->query` — the caller owns the source string and can slice it
 	//! using `stmt->stmt_location` if needed.
 	DUCKDB_API unique_ptr<SQLStatement> ParseTopLevelStatement(TokenIterator &token_iterator);
+	DUCKDB_API unique_ptr<SQLStatement> ParseTopLevelStatement(TokenIterator &token_iterator, ParserArenas &arenas_p);
 
 	//! Whether `query` is a complete, semicolon-terminated statement sequence under this parser's
 	//! grammar. Interactive frontends use this to decide between submitting the buffer and reading
@@ -111,5 +113,6 @@ private:
 	const CompiledGrammar &GetGrammar() const;
 
 	ParserOptions options;
+	unique_ptr<ParserArenas> arenas;
 };
 } // namespace duckdb

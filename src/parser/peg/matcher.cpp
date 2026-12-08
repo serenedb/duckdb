@@ -245,6 +245,23 @@ ParseResultAllocator::ParseResultAllocator() : ParseResultAllocator(Allocator::D
 ParseResultAllocator::ParseResultAllocator(Allocator &allocator) : arena(allocator, PARSER_ARENA_INITIAL_CAPACITY) {
 }
 
+static void RewindToFirstChunk(ArenaAllocator &arena) {
+	arena.Rewind(ArenaAllocator::Position {arena.GetTail(), 0});
+}
+
+ParserArenas::ParserArenas(Allocator &allocator)
+    : results(allocator), processes(allocator, PARSER_ARENA_INITIAL_CAPACITY) {
+}
+
+void ParserArenas::ResetProcesses() {
+	RewindToFirstChunk(processes);
+}
+
+void ParserArenas::Reset() {
+	RewindToFirstChunk(results.GetArena());
+	RewindToFirstChunk(processes);
+}
+
 std::string_view ParseResultAllocator::CopyText(std::string_view text) {
 	auto data = AllocateText(text.size());
 	std::copy(text.begin(), text.end(), data);

@@ -22,6 +22,8 @@
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/common/error_data.hpp"
 
+#include <absl/cleanup/cleanup.h>
+
 namespace duckdb {
 
 static unique_ptr<SQLStatement> ExtractAndTransformStatement(PEGTransformer &transformer,
@@ -50,28 +52,24 @@ static unique_ptr<SQLStatement> ExtractAndTransformStatement(PEGTransformer &tra
 	return stmt;
 }
 
-unique_ptr<SQLStatement> PEGTransformerFactory::TransformTopLevelStatement(TokenIterator &token_iterator,
-                                                                           ParserOptions &options,
-                                                                           const CompiledGrammar &grammar,
-                                                                           optional_idx &failure_index,
-                                                                           idx_t &height) try {
+unique_ptr<SQLStatement>
+PEGTransformerFactory::TransformTopLevelStatement(TokenIterator &token_iterator, ParserOptions &options,
+                                                  const CompiledGrammar &grammar, ParserArenas &arenas,
+                                                  optional_idx &failure_index, idx_t &height) try {
 	if (!token_iterator.Current()) {
 		return nullptr;
 	}
+	absl::Cleanup reset_arenas = [&arenas] {
+		arenas.Reset();
+	};
 	vector<MatcherSuggestion> suggestions;
-	// Parsing is query work too: count its arenas against the database memory
-	// limit instead of letting a complex statement grow the process unchecked.
-	auto &allocator = options.context ? BufferAllocator::Get(*options.context) : Allocator::DefaultAllocator();
-	ParseResultAllocator parse_result_allocator(allocator);
 	idx_t max_token_index = token_iterator.Position();
 	auto match_result = MatcherResult::Failure();
 	{
-		// Match processes and packrat entries are no longer needed once the parse result is built.
 		// the packrat cache outlives the match processes, so they need separate arenas
-		ArenaAllocator process_allocator(allocator, PARSER_ARENA_INITIAL_CAPACITY);
-		ArenaAllocator packrat_allocator(allocator, PARSER_ARENA_INITIAL_CAPACITY);
-		ParserPackratCache packrat_cache(packrat_allocator, token_iterator.Position(), grammar.PackratSlotCount());
-		MatchContext match_context(suggestions, parse_result_allocator, process_allocator, max_token_index,
+		ParserPackratCache packrat_cache(arenas.results.GetArena(), token_iterator.Position(),
+		                                 grammar.PackratSlotCount());
+		MatchContext match_context(suggestions, arenas.results, arenas.processes, max_token_index,
 		                           MatchMode::BUILD_PARSE_RESULT, options.identifier_case_mode, &packrat_cache);
 		MatchState state(token_iterator, match_context);
 		match_result = grammar.TopLevelStatementMatcher().MatchParseResult(state);
@@ -84,6 +82,7 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformTopLevelStatement(Token
 		// Advance the caller's cursor past the consumed tokens.
 		token_iterator.SetPosition(state.token_iterator);
 	}
+	arenas.ResetProcesses();
 
 	// TopLevelStatement <- Statement? (';'+ / EndOfInput)
 	//   child 0: Optional<Statement>
@@ -112,8 +111,7 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformTopLevelStatement(Token
 		return std::move(statement);
 	}
 
-	ArenaAllocator transformer_allocator(allocator, PARSER_ARENA_INITIAL_CAPACITY);
-	PEGTransformer transformer(transformer_allocator, token_iterator, options, grammar);
+	PEGTransformer transformer(arenas.results.GetArena(), arenas.processes, token_iterator, options, grammar);
 
 	auto statement = ExtractAndTransformStatement(transformer, token_iterator, stmt_opt.GetResult(), terminator_offset);
 	height = transformer.StatementHeight();

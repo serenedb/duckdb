@@ -380,6 +380,16 @@ static void VerifyStatementDepth(SQLStatement &statement, ExpressionDepthCheck &
 }
 
 unique_ptr<SQLStatement> Parser::ParseTopLevelStatement(TokenIterator &token_iterator) {
+	if (!arenas) {
+		// Parsing is query work too: count its arenas against the database memory
+		// limit instead of letting a complex statement grow the process unchecked.
+		arenas = make_uniq<ParserArenas>(options.context ? BufferAllocator::Get(*options.context)
+		                                                 : Allocator::DefaultAllocator());
+	}
+	return ParseTopLevelStatement(token_iterator, *arenas);
+}
+
+unique_ptr<SQLStatement> Parser::ParseTopLevelStatement(TokenIterator &token_iterator, ParserArenas &arenas_p) {
 	if (!token_iterator.Current()) {
 		return nullptr;
 	}
@@ -388,7 +398,7 @@ unique_ptr<SQLStatement> Parser::ParseTopLevelStatement(TokenIterator &token_ite
 	optional_idx failure_index;
 	idx_t height = 0;
 	auto statement = PEGTransformerFactory::TransformTopLevelStatement(token_iterator, options, compiled_grammar,
-	                                                                   failure_index, height);
+	                                                                   arenas_p, failure_index, height);
 	if (failure_index.IsValid()) {
 		throw PEGSyntaxError::Create(token_iterator, statement_start, failure_index.GetIndex(), compiled_grammar,
 		                             options);

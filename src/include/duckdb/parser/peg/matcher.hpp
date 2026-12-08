@@ -541,8 +541,22 @@ public:
 	}
 	static idx_t CopyUnquoted(std::string_view body, char quote, char *target);
 
+	ArenaAllocator &GetArena() {
+		return arena;
+	}
+
 private:
 	ArenaAllocator arena;
+};
+
+struct ParserArenas {
+	explicit ParserArenas(Allocator &allocator);
+
+	void ResetProcesses();
+	void Reset();
+
+	ParseResultAllocator results;
+	ArenaAllocator processes;
 };
 
 inline std::string_view MatchState::FoldIdentifier(std::string_view text) const {
