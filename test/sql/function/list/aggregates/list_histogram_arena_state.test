@@ -10,7 +10,7 @@ SELECT list_sort(list_distinct([1, 2, 2, NULL, 3])), list_unique([1, 2, 2, NULL,
 query II
 SELECT list_sort(list_distinct([1.5, 'NaN'::DOUBLE, 'NaN'::DOUBLE, -0.0, 0.0])), list_unique([1.5, 'NaN'::DOUBLE, 'NaN'::DOUBLE, -0.0, 0.0]);
 ----
-[0.0, 1.5, nan]	3
+[0, 1.5, nan]	3
 
 query II
 SELECT list_sort(list_distinct(['a', 'b', 'a', 'a string that is not inlined', 'a string that is not inlined', NULL])), list_unique(['a', 'b', 'a', 'a string that is not inlined', NULL]);

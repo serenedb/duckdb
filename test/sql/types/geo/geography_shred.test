@@ -81,19 +81,19 @@ query IIII
 SELECT s.extent.x_min, s.extent.x_max, s.extent.y_min, round(s.extent.y_max::DOUBLE, 4)
 FROM (SELECT stats(g) s FROM bulge LIMIT 1);
 ----
-0.0	90.0	45.0	54.7356
+0	90	45	54.7356
 
 query IIII
 SELECT s.extent.x_min, s.extent.x_max, s.extent.y_min, s.extent.y_max
 FROM (SELECT stats(g) s FROM wrap LIMIT 1);
 ----
-170.0	-170.0	10.0	20.0
+170	-170	10	20
 
 query IIII
 SELECT s.extent.x_min, s.extent.x_max, s.extent.y_min, s.extent.y_max
 FROM (SELECT stats(g) s FROM cap LIMIT 1);
 ----
--180.0	180.0	80.0	90.0
+-180	180	80	90
 
 # Zonemap pruning agrees with the row-level operator after the restart
 query I
@@ -131,7 +131,7 @@ query IIII
 SELECT s.extent.x_min, s.extent.x_max, s.extent.y_min, s.extent.y_max
 FROM (SELECT stats(g) s FROM pts LIMIT 1);
 ----
-170.0	180.0	0.0	6.0
+170	180	0	6
 
 query I
 SELECT count(*) FROM pts WHERE g && 'POINT(-180 0)'::GEOGRAPHY;
@@ -143,7 +143,7 @@ query IIII
 SELECT s.extent.x_min, s.extent.x_max, s.extent.y_min, s.extent.y_max
 FROM (SELECT stats(g) s FROM mpts LIMIT 1);
 ----
-179.0	-179.0	0.0	1.0
+179	-179	0	1
 
 query I
 SELECT count(*) FROM mpts WHERE g && 'POINT(180 0)'::GEOGRAPHY;

@@ -1807,7 +1807,7 @@ TEST_CASE("V2 stats: statistics of every kind round-trip through a value", "[cap
 	          {"types", Arr({Str("point"), Str("polygon_z")})},
 	          {"has_empty_geom", Bool(false)},
 	          {"has_empty_part", Bool(false)}}),
-	     "{'extent': {'x_min': 0.0, 'x_max': 10.0, 'y_min': -5.0, 'y_max': 5.0, 'z_min': 1.0, 'z_max': 2.0}, "
+	     "{'extent': {'x_min': 0, 'x_max': 10, 'y_min': -5, 'y_max': 5, 'z_min': 1, 'z_max': 2}, "
 	     "'types': [point, polygon_z], 'has_empty_geom': false, 'has_non_empty_geom': true, 'has_empty_part': false, "
 	     "'has_non_empty_part': true, 'has_null': true, 'has_no_null': true}"},
 	    {"VARIANT", Obj({{"shredding_state", Str("NOT_SHREDDED")}}),

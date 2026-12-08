@@ -19,7 +19,7 @@ query IIII
 SELECT s.extent.x_min, s.extent.x_max, s.extent.y_min, s.extent.y_max
 FROM (SELECT stats(g) s FROM t_wrap LIMIT 1);
 ----
-170.0	-170.0	10.0	20.0
+170	-170	10	20
 
 # The wrapped extent matches points on and across the antimeridian, but not the far side
 query I
@@ -57,7 +57,7 @@ INSERT INTO t_seam VALUES ('POINT(-180 0)'), ('POINT(180 0)');
 query II
 SELECT s.extent.x_min = s.extent.x_max, abs(s.extent.x_min::DOUBLE) FROM (SELECT stats(g) s FROM t_seam LIMIT 1);
 ----
-true	180.0
+true	180
 
 query I
 SELECT count(*) FROM t_seam WHERE g && 'POINT(180 0)'::GEOGRAPHY;
@@ -87,7 +87,7 @@ INSERT INTO t_full VALUES ('LINESTRING(-90 0, 0 0, 90 0)'), ('LINESTRING(90 0, 1
 query II
 SELECT s.extent.x_min, s.extent.x_max FROM (SELECT stats(g) s FROM t_full LIMIT 1);
 ----
--180.0	180.0
+-180	180
 
 # Each row still only matches its own (half-circle) extent
 query I
@@ -143,7 +143,7 @@ INSERT INTO t_vx_seam VALUES ('POINT(180 0)'), ('POINT(-180 0)');
 query II
 SELECT s.extent.x_min, s.extent.x_max FROM (SELECT stats(g) s FROM t_vx_seam LIMIT 1);
 ----
--159.6	180.0
+-159.6	180
 
 query I
 SELECT count(*) FROM t_vx_seam WHERE g.x = -180;
@@ -191,7 +191,7 @@ INSERT INTO t_pole VALUES ('POINT(0 90)'), ('POINT(0 -90)');
 query II
 SELECT s.extent.y_min, s.extent.y_max FROM (SELECT stats(g) s FROM t_pole LIMIT 1);
 ----
--90.0	90.0
+-90	90
 
 # ---------------------------------------------------------------------------------------------------
 # Regression: stored coordinates must always match themselves through the zonemap.
@@ -276,7 +276,7 @@ query IIII
 SELECT isinf(s.extent.x_min::DOUBLE), isinf(s.extent.x_max::DOUBLE), s.extent.y_min, s.extent.y_max
 FROM (SELECT stats(g) s FROM t_nan LIMIT 1);
 ----
-true	true	0.0	5.0
+true	true	0	5
 
 # The row is still found through the zonemap despite the NaN vertex
 query I
@@ -298,7 +298,7 @@ query IIII
 SELECT s.extent.x_min, s.extent.x_max, s.has_empty_geom, s.has_null
 FROM (SELECT stats(g) s FROM t_empty LIMIT 1);
 ----
-10.0	10.0	true	true
+10	10	true	true
 
 query I
 SELECT count(*) FROM t_empty WHERE g && 'POINT(10 10)'::GEOGRAPHY;
@@ -313,7 +313,7 @@ query IIII
 SELECT s.extent.x_min, s.extent.x_max, s.extent.y_min, s.extent.y_max
 FROM (SELECT stats(g::GEOGRAPHY('OGC:CRS84')) s FROM t_wrap LIMIT 1);
 ----
-170.0	-170.0	10.0	20.0
+170	-170	10	20
 
 query II
 SELECT s.extent.x_min, s.extent.x_max FROM (SELECT stats(g::GEOMETRY) s FROM t_wrap LIMIT 1);

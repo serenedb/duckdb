@@ -44,7 +44,7 @@ SELECT fmod(1e16::FLOAT, 3::FLOAT), fmod(-10::FLOAT, 3::FLOAT)
 query IIII
 SELECT fmod(-6.0, 3)::VARCHAR, fmod(6.0, -3)::VARCHAR, fmod(-6::FLOAT, 3::FLOAT)::VARCHAR, fmod(6::FLOAT, -3::FLOAT)::VARCHAR
 ----
-0.0	0.0	0.0	0.0
+0	0	0	0
 
 # each argument is evaluated once
 statement ok

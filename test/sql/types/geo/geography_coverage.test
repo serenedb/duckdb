@@ -26,7 +26,7 @@ query IIII
 SELECT round(s.extent.y_max::DOUBLE, 4), s.extent.y_min, s.extent.x_min, s.extent.x_max
 FROM (SELECT stats(g) s FROM t_bulge LIMIT 1);
 ----
-54.7356	45.0	0.0	90.0
+54.7356	45	0	90
 
 # The southern mirror bulges south
 query II
@@ -71,7 +71,7 @@ query IIII
 SELECT s.extent.x_min, s.extent.x_max, s.extent.y_min, round(s.extent.y_max::DOUBLE, 4)
 FROM (SELECT stats(g) s FROM t_lon_cover LIMIT 1);
 ----
--180.0	180.0	10.0	63.6975
+-180	180	10	63.6975
 
 # Row groups covering the last edge are not pruned
 query I
@@ -118,7 +118,7 @@ query IIII
 SELECT s.extent.x_min, s.extent.x_max, s.extent.y_min, s.extent.y_max
 FROM (SELECT stats(g) s FROM t_polar LIMIT 1);
 ----
--180.0	180.0	80.0	90.0
+-180	180	80	90
 
 # An east-winding ring straddling the equator encloses the north pole side only
 query II

@@ -8,31 +8,31 @@
 query TTTTTTTTTTTTTT
 SELECT round(2.675::DOUBLE, 2)::VARCHAR, round(-2.675::DOUBLE, 2)::VARCHAR, round(1.005::DOUBLE, 2)::VARCHAR, round(4.025::DOUBLE, 2)::VARCHAR, round(1.115::DOUBLE, 2)::VARCHAR, round(0.45::DOUBLE, 1)::VARCHAR, round(1.0005::DOUBLE, 3)::VARCHAR, round(-1.0005::DOUBLE, 3)::VARCHAR, round(123.456785::DOUBLE, 5)::VARCHAR, round(2.675::FLOAT, 2)::VARCHAR, round(0.125::DOUBLE, 2)::VARCHAR, round(0.375::DOUBLE, 2)::VARCHAR, round(2.5::DOUBLE, 0)::VARCHAR, round(3.5::DOUBLE, 0)::VARCHAR
 ----
-2.67	-2.67	1.0	4.03	1.11	0.5	1.0	-1.0	123.45678	2.67	0.13	0.38	3.0	4.0
+2.67	-2.67	1	4.03	1.11	0.5	1	-1	123.45678	2.67	0.13	0.38	3	4
 
 # exact midpoints such as 0.125 still go to the even neighbour
 query TTTTTTTTTTTTTT
 SELECT round_even(2.675::DOUBLE, 2)::VARCHAR, round_even(-2.675::DOUBLE, 2)::VARCHAR, round_even(1.005::DOUBLE, 2)::VARCHAR, round_even(4.025::DOUBLE, 2)::VARCHAR, round_even(1.115::DOUBLE, 2)::VARCHAR, round_even(0.45::DOUBLE, 1)::VARCHAR, round_even(1.0005::DOUBLE, 3)::VARCHAR, round_even(-1.0005::DOUBLE, 3)::VARCHAR, round_even(123.456785::DOUBLE, 5)::VARCHAR, round_even(2.675::FLOAT, 2)::VARCHAR, round_even(0.125::DOUBLE, 2)::VARCHAR, round_even(0.375::DOUBLE, 2)::VARCHAR, round_even(2.5::DOUBLE, 0)::VARCHAR, round_even(3.5::DOUBLE, 0)::VARCHAR
 ----
-2.67	-2.67	1.0	4.03	1.11	0.5	1.0	-1.0	123.45678	2.67	0.12	0.38	2.0	4.0
+2.67	-2.67	1	4.03	1.11	0.5	1	-1	123.45678	2.67	0.12	0.38	2	4
 
 # values just below a half whose product is not a midpoint keep their result
 query TTTTTT
 SELECT round(-0.049999999999999996::DOUBLE, 1)::VARCHAR, round(0.049999999999999996::DOUBLE, 1)::VARCHAR, round(-0.49999999999999994::DOUBLE, 0)::VARCHAR, round_even(-0.049999999999999996::DOUBLE, 1)::VARCHAR, round_even(0.049999999999999996::DOUBLE, 1)::VARCHAR, round_even(-0.49999999999999994::DOUBLE, 0)::VARCHAR
 ----
--0.0	0.0	-0.0	-0.0	0.0	-0.0
+-0	0	-0	-0	0	-0
 
 # the double just below a half stays below it at every precision, with and without a precision
 query TTTTTTTT
 SELECT round(0.49999999999999994::DOUBLE)::VARCHAR, round(-0.49999999999999994::DOUBLE)::VARCHAR, round(0.4999999701976776::FLOAT)::VARCHAR, round(0.4999999701976776::FLOAT, 0)::VARCHAR, round(0.004999999999999999::DOUBLE, 2)::VARCHAR, round(4.9999999999999996e-06::DOUBLE, 5)::VARCHAR, round(-4.9999999999999995e-11::DOUBLE, 10)::VARCHAR, round(4.9999999999999997e-23::DOUBLE, 22)::VARCHAR
 ----
-0.0	-0.0	0.0	0.0	0.0	0.0	-0.0	0.0
+0	-0	0	0	0	0	-0	0
 
 # the same for a negative precision
 query TTT
 SELECT round(49.99999999999999::DOUBLE, -2)::VARCHAR, round(-499.99999999999994::DOUBLE, -3)::VARCHAR, round(1.4999999999999998::DOUBLE, 0)::VARCHAR
 ----
-0.0	-0.0	1.0
+0	-0	1
 
 # the cast of a DOUBLE to a DECIMAL rounds the same way
 query TTT
@@ -54,9 +54,9 @@ query TT
 SELECT round(d, p)::VARCHAR, round_even(d, p)::VARCHAR FROM doubles
 ----
 2.67	2.67
-1.0	1.0
+1	1
 0.13	0.12
--0.0	-0.0
+-0	-0
 NULL	NULL
 NULL	NULL
 
