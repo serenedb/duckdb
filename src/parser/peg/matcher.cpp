@@ -45,7 +45,9 @@ SuggestionType Matcher::AddSuggestion(MatchState &state) const {
 		return result;
 	}
 	if (!state.added_suggestions) {
-		state.added_suggestions = make_uniq<reference_set_t<const Matcher>>();
+		auto &scopes = context.suggestion_scopes;
+		scopes.push_back(make_uniq<reference_set_t<const Matcher>>());
+		state.added_suggestions = *scopes.back();
 	}
 	auto &added_suggestions = *state.added_suggestions;
 	auto entry = added_suggestions.find(*this);
