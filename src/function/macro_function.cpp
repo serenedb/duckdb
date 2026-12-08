@@ -655,10 +655,10 @@ string MacroFunction::QueryToSQL(const QueryNode &body) const {
 	while (scalar && DiscardsRows(written)) {
 		unwrap();
 	}
-	if (strict && !parameters.empty()) {
+	if (scalar && return_types.size() > 1) {
 		unwrap();
 	}
-	if (scalar && return_types.size() > 1) {
+	if (strict && !parameters.empty()) {
 		unwrap();
 	}
 	if (!IsFunction()) {
