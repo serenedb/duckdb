@@ -27,6 +27,12 @@ SELECT a nulls, b rows, a range FROM t ORDER BY a;
 1	2	1
 3	4	3
 
+query II
+SELECT a at, b atomic FROM t ORDER BY a;
+----
+1	2
+3	4
+
 query I
 SELECT typeof(a + b) type FROM t LIMIT 1;
 ----
@@ -201,11 +207,6 @@ statement error
 SELECT a select FROM t;
 ----
 <REGEX>:Parser Error: syntax error at or near "select".*
-
-statement error
-SELECT a at FROM t;
-----
-<REGEX>:Parser Error: syntax error.*
 
 # AS and quoting still allow any keyword as alias
 query IIII

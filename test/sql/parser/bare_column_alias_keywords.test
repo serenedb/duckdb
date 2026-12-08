@@ -28,7 +28,7 @@ SELECT 1 "{kw}";
 endloop
 
 # reserved and type/function keywords are never bare labels
-foreach kw select from where with order limit at like glob similar asof positional
+foreach kw select from where with order limit like glob similar asof positional
 
 statement error
 SELECT 1 {kw};
