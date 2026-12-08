@@ -11,11 +11,6 @@
 
 namespace duckdb {
 
-/**
- * Collect fn(col) expressions i.e. expressions where a single function (not
- * a function chain) wraps a single bound column. If "col" is used without
- * function application in "plan", record in "analyses.conflicts"
- */
 struct ScalarFnCollect final : LogicalOperatorVisitor {
 	Analyses &analyses;
 	const Projections &projections;
@@ -28,11 +23,6 @@ struct ScalarFnCollect final : LogicalOperatorVisitor {
 	unique_ptr<Expression> VisitReplace(BoundOperatorExpression &expr, unique_ptr<Expression> *ptr) override;
 };
 
-/*
- * For "col" in columns collected by ScalarFnCollect, replace fn(col) to "col"
- * if "col" doesn't have conflicting usage. Update return types for bound
- * columns and logical projections referencing this column.
- */
 struct ScalarFnReplace final : LogicalOperatorVisitor {
 	Analyses &analyses;
 	const Projections &projections;

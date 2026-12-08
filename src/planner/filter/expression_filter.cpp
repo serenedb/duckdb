@@ -171,6 +171,27 @@ bool ExpressionFilter::IsCharacterLength(const Identifier &name) {
 	       name == CharacterLengthFun::Name;
 }
 
+bool ExpressionFilter::IsStringSlice(const Expression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return false;
+	}
+	auto &fn = expr.Cast<BoundFunctionExpression>();
+	const auto &name = fn.Function().GetName();
+	if (name != "left" && name != SubstringFun::Name && name != SubstrFun::Name) {
+		return false;
+	}
+	auto &children = fn.GetChildren();
+	if (children.size() < 2 || children[0]->GetReturnType().id() != LogicalTypeId::VARCHAR) {
+		return false;
+	}
+	for (idx_t i = 1; i < children.size(); i++) {
+		if (!GetBigintConstant(*children[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
 optional_ptr<const Expression> ExpressionFilter::GetByteLengthInput(const Expression &expr) {
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
 		return nullptr;

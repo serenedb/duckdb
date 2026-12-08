@@ -65,6 +65,7 @@ public:
 	static optional<LengthComparison> GetLengthComparison(const Expression &expr);
 	static bool IsSimpleFilterColumnRef(const Expression &expr);
 	static bool IsCharacterLength(const Identifier &name);
+	static bool IsStringSlice(const Expression &expr);
 	static optional_ptr<const Expression> GetByteLengthInput(const Expression &expr);
 	struct Emptiness {
 		optional_ptr<const Expression> input;

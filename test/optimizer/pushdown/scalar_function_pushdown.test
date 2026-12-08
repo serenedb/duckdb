@@ -479,6 +479,32 @@ SELECT strlen(str) FROM '{TEST_DIR}/pe-nulls.parquet' WHERE str IS NULL;
 ----
 NULL
 
+query II
+SELECT octet_length(str), str = 'Hello' FROM '{TEST_DIR}/pe-nulls.parquet' ORDER BY ALL;
+----
+2	false
+5	true
+NULL	NULL
+
+query I
+SELECT octet_length(str) FROM '{TEST_DIR}/pe-nulls.parquet' WHERE str = 'Hi';
+----
+2
+
+query II
+SELECT left(str, 2), str IS NULL FROM '{TEST_DIR}/pe-nulls.parquet' ORDER BY ALL;
+----
+He	false
+Hi	false
+NULL	true
+
+query II
+SELECT left(str, 2), left(str, 3) FROM '{TEST_DIR}/pe-nulls.parquet' ORDER BY ALL;
+----
+He	Hel
+Hi	Hi
+NULL	NULL
+
 statement ok
 COPY (SELECT CASE WHEN range % 3 = 0 THEN NULL ELSE range::VARCHAR END AS s FROM range(30))
 TO '{TEST_DIR}/scalar_fn_delta_nulls.parquet' (FORMAT PARQUET, PARQUET_VERSION v2, DICTIONARY_SIZE_LIMIT 1);
