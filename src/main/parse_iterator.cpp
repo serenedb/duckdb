@@ -84,10 +84,8 @@ bool ParseIterator::PeekInternal() {
 		}
 		auto stmt = parser.ParseTopLevelStatement(*token_iterator, *arenas);
 		// ParseTopLevelStatement doesn't populate stmt->query (it operates on tokens, not the
-		// source string). Mirror Parser::ParseQuery's slicing: a statement's text starts where the
-		// previous one ended and runs through its own terminators, so comments before a statement
-		// belong to it; the last statement runs to the end of the input.
-		idx_t stmt_start = next_statement_offset;
+		// source string). Mirror Parser::ParseQuery's slicing.
+		idx_t stmt_start = Parser::StatementStart(sql, next_statement_offset);
 		idx_t stmt_end = token_iterator->AtEnd() ? sql.size() : token_iterator->ConsumedEndOffset();
 		next_statement_offset = stmt_end;
 		if (stmt) {

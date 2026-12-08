@@ -188,7 +188,7 @@ TEST_CASE("Stable C++API: SqlStatement parse-time metadata", "[cpp_api][sql_stat
 	REQUIRE(conn.Bind(first).parameters.GetFieldName(0) == first.GetParameterNames()[0]);
 
 	REQUIRE(second.GetStatementType() == StatementType::SELECT);
-	REQUIRE(second.GetText() == " select 21");
+	REQUIRE(second.GetText() == "select 21");
 	REQUIRE(second.GetParameterNames().empty());
 
 	// The type is the parser's, before execution rewrites the statement; the enum reaches core's newest members.

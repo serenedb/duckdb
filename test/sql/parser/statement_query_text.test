@@ -24,12 +24,13 @@ SELECT replace(current_query(), chr(10), '|');
 ----
 -- tag|SELECT replace(current_query(), chr(10), '|');
 
-# in a multi-statement query, text between two statements belongs to the one that follows it
 statement ok
-SELECT 'first'; /* between */ SELECT 'second'
+SELECT 'first'; /* between */ SELECT 'second';
+	 SELECT 'third'
 
 query I
-SELECT '[' || message || ']' FROM duckdb_logs WHERE type = 'QueryLog' AND (message LIKE 'SELECT ''first''%' OR message LIKE ' /* between */%') ORDER BY timestamp;
+SELECT '[' || message || ']' FROM duckdb_logs WHERE type = 'QueryLog' AND (message LIKE 'SELECT ''first''%' OR message LIKE '/* between */%' OR message LIKE 'SELECT ''third''%') ORDER BY timestamp;
 ----
 [SELECT 'first';]
-[ /* between */ SELECT 'second']
+[/* between */ SELECT 'second';]
+[SELECT 'third']
