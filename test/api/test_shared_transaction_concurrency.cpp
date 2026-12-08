@@ -3,7 +3,10 @@
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/thread.hpp"
+#include "duckdb/function/scalar_function.hpp"
 #include "duckdb/main/appender.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
+#include "result_wait_helpers.hpp"
 #include "test_helpers.hpp"
 
 #include <chrono>
@@ -671,6 +674,41 @@ TEST_CASE("Concurrent writes on a shared transaction", "[api][transaction]") {
 		many.Commit();
 		REQUIRE(Scalar(many[0], "SELECT count(*) FROM s") == 8 * 20 * 1000);
 	}
+}
+
+TEST_CASE("Rows that a connection of a shared transaction appends to a table another connection dropped go with it",
+          "[api][transaction]") {
+	SharedTransaction shared(2);
+	atomic<bool> entered {false};
+	atomic<bool> released {false};
+	ScalarFunction gate("gate", {LogicalType::BIGINT}, LogicalType::BIGINT,
+	                    [&](DataChunk &args, ExpressionState &, Vector &result) {
+		                    entered = true;
+		                    Deadline deadline;
+		                    while (!released && !deadline.Passed()) {
+			                    ThreadUtil::SleepMs(1);
+		                    }
+		                    result.Reference(args.data[0]);
+	                    });
+	gate.SetVolatile();
+	ExtensionLoader loader(*shared.db->instance, "shared_transaction_gate");
+	loader.RegisterFunction(gate);
+	ErrorLog log;
+	shared.Share();
+	thread creator([&]() { Exec(shared[0], "CREATE TABLE r AS SELECT gate(i) AS a FROM range(10) t(i)", log); });
+	Deadline deadline;
+	while (!entered && !deadline.Passed()) {
+		ThreadUtil::SleepMs(1);
+	}
+	auto replaced = shared[1].Query("CREATE OR REPLACE TABLE r AS SELECT 42 AS a");
+	released = true;
+	creator.join();
+	REQUIRE(entered);
+	REQUIRE_NO_FAIL(*replaced);
+	INFO(log.ToString());
+	REQUIRE(log.Empty());
+	shared.Commit();
+	REQUIRE(Scalar(shared[0], "SELECT a FROM r") == 42);
 }
 
 TEST_CASE("Shared transactions with a file database", "[api][transaction]") {
