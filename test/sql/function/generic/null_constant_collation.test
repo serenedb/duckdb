@@ -34,7 +34,7 @@ query III
 SELECT get_type(lower(NULL::VARCHAR))=get_type(NULL::VARCHAR),
        typeof(NULL || 'x'), lower(NULL::VARCHAR) IS NULL;
 ----
-true	"NULL"	true
+true	VARCHAR	true
 
 # The collation remains observable after folding into a containing type.
 query I

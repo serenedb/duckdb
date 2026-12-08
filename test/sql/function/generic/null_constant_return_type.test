@@ -36,11 +36,11 @@ SELECT typeof(NULL::BLOB || 'z'::BLOB), typeof('z'::BLOB || NULL::BLOB), typeof(
 ----
 BLOB	BLOB	BLOB
 
-# BLOB || VARCHAR is VARCHAR regardless of NULL-ness
+# a string literal concatenated with a BLOB is a BLOB, as in PostgreSQL, regardless of NULL-ness
 query II
 SELECT typeof(NULL::BLOB || 'z'), typeof('z'::BLOB || 'z')
 ----
-VARCHAR	VARCHAR
+BLOB	BLOB
 
 query III
 SELECT typeof([1] || NULL::INT[]), typeof(NULL::INT[] || [2]), typeof(NULL::INT[] || NULL::INT[])
@@ -198,7 +198,7 @@ SELECT struct_extract(NULL::INT, 'a')
 query IIII
 SELECT typeof(NULL || 'z'), typeof([1] || NULL), typeof(NULL || NULL), typeof(list_extract(NULL, 1))
 ----
-"NULL"	"NULL"	"NULL"	VARCHAR
+VARCHAR	"NULL"	"NULL"	VARCHAR
 
 query I
 SELECT typeof(constant_or_null(true, NULL))
