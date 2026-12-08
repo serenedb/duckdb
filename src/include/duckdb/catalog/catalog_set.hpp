@@ -99,7 +99,8 @@ public:
 
 	//! Gets the entry that is most similar to the given name (i.e. smallest levenshtein distance), or empty string if
 	//! none is found. The returned pair consists of the entry name and the distance (smaller means closer).
-	SimilarCatalogEntry SimilarEntry(CatalogTransaction transaction, const Identifier &name);
+	SimilarCatalogEntry SimilarEntry(CatalogTransaction transaction, const Identifier &name,
+	                                 const std::function<bool(CatalogEntry &)> &shows = nullptr);
 
 	//! Rollback <entry> to be the currently valid entry for a certain catalog
 	//! entry

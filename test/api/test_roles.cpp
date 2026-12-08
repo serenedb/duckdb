@@ -456,3 +456,37 @@ TEST_CASE("A body resolves the types its options name through its own path, as t
 	REQUIRE_NO_FAIL(admin.Query("GRANT SELECT ON hidden.moods TO reader"));
 	RequireValue(reader, "SELECT m FROM hidden.moods", "happy");
 }
+
+TEST_CASE("A missing entry suggests only names that the role may see", "[api][roles]") {
+	auto db = RoleDatabase();
+	Connection admin(*db);
+	Connection reader(*db);
+	ActAs(admin, TEST_ADMIN);
+	ActAs(reader, TEST_READER);
+	REQUIRE_NO_FAIL(admin.Query("CREATE TABLE granted(i INTEGER)"));
+	REQUIRE_NO_FAIL(admin.Query("CREATE TABLE secretive(i INTEGER)"));
+	REQUIRE_NO_FAIL(admin.Query("CREATE SCHEMA private"));
+	REQUIRE_NO_FAIL(admin.Query("CREATE TABLE private.tucked(i INTEGER)"));
+	REQUIRE_NO_FAIL(admin.Query("CREATE TYPE private.mood AS ENUM ('happy')"));
+	REQUIRE_NO_FAIL(admin.Query("GRANT SELECT ON granted TO reader"));
+
+	const auto missing = [&](const string &query, const string &unseen) {
+		INFO(query);
+		auto result = reader.Query(query);
+		REQUIRE_FAIL(result);
+		REQUIRE_THAT(result->GetError(), Catch::Matchers::Contains("does not exist"));
+		REQUIRE_THAT(result->GetError(), !Catch::Matchers::Contains(unseen));
+	};
+	missing("SELECT * FROM secretiv", "secretive");
+	missing("SELECT * FROM tucked", "private");
+	missing("SELECT 'happy'::mood", "private");
+
+	REQUIRE_NO_FAIL(admin.Query("GRANT SELECT ON secretive TO reader"));
+	REQUIRE_NO_FAIL(admin.Query("GRANT USAGE ON SCHEMA private TO reader"));
+	RequireDenied(reader, "SELECT * FROM secretiv", "Did you mean \"secretive\"");
+	RequireDenied(reader, "SELECT 'happy'::mood", "Did you mean \"private.mood\"");
+	missing("SELECT * FROM tucked", "private");
+
+	REQUIRE_NO_FAIL(admin.Query("GRANT SELECT ON private.tucked TO reader"));
+	RequireDenied(reader, "SELECT * FROM tucked", "Did you mean \"private.tucked\"");
+}

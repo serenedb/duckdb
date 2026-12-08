@@ -627,21 +627,36 @@ CatalogEntry &CatalogSet::GetEntryForTransaction(CatalogTransaction transaction,
 	return entry.get();
 }
 
-SimilarCatalogEntry CatalogSet::SimilarEntry(CatalogTransaction transaction, const Identifier &name) {
+SimilarCatalogEntry CatalogSet::SimilarEntry(CatalogTransaction transaction, const Identifier &name,
+                                             const std::function<bool(CatalogEntry &)> &shows) {
 	unique_lock<mutex> lock(catalog_lock);
 
 	// Score the names of default entries that have not been created yet without creating them: creating a default
 	// view parses and binds its SQL, which is far more work than an error suggestion needs.
 	// The candidates are visited in map order, so ties resolve as they would if the defaults had been created.
 	set<Identifier, IdentifierCompare> candidates;
+	vector<pair<Identifier, reference<CatalogEntry>>> entries;
 	for (auto &kv : map.Entries()) {
-		candidates.insert(kv.first);
+		if (!shows) {
+			candidates.insert(kv.first);
+			continue;
+		}
+		auto &entry = GetEntryForTransaction(transaction, *kv.second);
+		if (!entry.deleted) {
+			entries.emplace_back(kv.first, entry);
+		}
 	}
 	if (defaults && !defaults->created_all_entries) {
 		for (auto &default_entry : defaults->GetDefaultEntries()) {
 			if (!map.GetEntry(default_entry)) {
 				candidates.insert(default_entry);
 			}
+		}
+	}
+	lock.unlock();
+	for (auto &entry : entries) {
+		if (shows(entry.second.get())) {
+			candidates.insert(entry.first);
 		}
 	}
 
