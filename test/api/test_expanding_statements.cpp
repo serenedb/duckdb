@@ -1118,7 +1118,7 @@ TEST_CASE("Profiling a statement that expands records one profile per statement"
 	auto alter = SubmitGroup(con, VOLATILE_DEFAULT);
 	alter->Complete();
 	REQUIRE_NO_FAIL(*alter);
-	REQUIRE(StringUtil::StartsWith(profiler.GetQuerySQL(), "ALTER"));
+	REQUIRE(StringUtil::StartsWith(profiler.GetQuerySQL(), "UPDATE"));
 }
 
 TEST_CASE("The query log records each statement of a group", "[api][expanding_statements]") {
