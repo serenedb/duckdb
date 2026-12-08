@@ -452,9 +452,9 @@ TEST_CASE("A body resolves the types its options name through its own path, as t
 	}
 
 	REQUIRE_NO_FAIL(admin.Query("CREATE VIEW hidden.moods AS SELECT m::VARCHAR AS m FROM " + scan("mood")));
-	REQUIRE_NO_FAIL(admin.Query("GRANT USAGE ON SCHEMA hidden TO reader"));
-	REQUIRE_NO_FAIL(admin.Query("GRANT SELECT ON hidden.moods TO reader"));
-	RequireValue(reader, "SELECT m FROM hidden.moods", "happy");
+	REQUIRE_NO_FAIL(admin.Query("CREATE VIEW moods AS SELECT m FROM hidden.moods"));
+	REQUIRE_NO_FAIL(admin.Query("GRANT SELECT ON moods TO reader"));
+	RequireValue(reader, "SELECT m FROM moods", "happy");
 }
 
 TEST_CASE("A missing entry suggests only names that the role may see", "[api][roles]") {
@@ -482,11 +482,14 @@ TEST_CASE("A missing entry suggests only names that the role may see", "[api][ro
 	missing("SELECT 'happy'::mood", "private");
 
 	REQUIRE_NO_FAIL(admin.Query("GRANT SELECT ON secretive TO reader"));
-	REQUIRE_NO_FAIL(admin.Query("GRANT USAGE ON SCHEMA private TO reader"));
-	RequireDenied(reader, "SELECT * FROM secretiv", "Did you mean \"secretive\"");
-	RequireDenied(reader, "SELECT 'happy'::mood", "Did you mean \"private.mood\"");
-	missing("SELECT * FROM tucked", "private");
-
 	REQUIRE_NO_FAIL(admin.Query("GRANT SELECT ON private.tucked TO reader"));
-	RequireDenied(reader, "SELECT * FROM tucked", "Did you mean \"private.tucked\"");
+	RequireDenied(reader, "SELECT * FROM secretiv", "Did you mean \"secretive\"");
+	missing("SELECT * FROM tucked", "private");
+	missing("SELECT 'happy'::mood", "private");
+
+	REQUIRE_NO_FAIL(admin.Query("CREATE SCHEMA own AUTHORIZATION reader"));
+	REQUIRE_NO_FAIL(admin.Query("CREATE TABLE own.tucked(i INTEGER)"));
+	REQUIRE_NO_FAIL(admin.Query("CREATE TYPE own.mood AS ENUM ('happy')"));
+	RequireDenied(reader, "SELECT * FROM tucked", "Did you mean \"own.tucked\"");
+	RequireDenied(reader, "SELECT 'happy'::mood", "Did you mean \"own.mood\"");
 }
