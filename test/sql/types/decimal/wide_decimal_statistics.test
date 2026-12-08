@@ -190,7 +190,7 @@ analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 2.*
 query II
 EXPLAIN ANALYZE SELECT sum(rowid) FROM db.p WHERE w > '2000000000000000000000000000000.00'::DECIMAL(40,2);
 ----
-analyzed_plan	<REGEX>:.*Empty Result.*
+analyzed_plan	<REGEX>:.*EMPTY_RESULT.*
 
 query I
 SELECT count(*) FROM db.p WHERE w > '5000.00'::DECIMAL(40,2);
