@@ -281,18 +281,31 @@ SELECT currval('generated_calls') - initial FROM before_query
 ----
 7
 
+# GROUPING accepts the exact subquery-containing group, but the alternate spelling is ineligible.
+query I
+SELECT grouping(CASE (SELECT 0) WHEN one_key() THEN x WHEN two_key() THEN y END)
+FROM case_input GROUP BY CASE (SELECT 0) WHEN one_key() THEN x WHEN two_key() THEN y END
+----
+0
+
+statement error
+SELECT grouping(CASE WHEN (SELECT 0)=one_key() THEN x WHEN (SELECT 0)=two_key() THEN y END)
+FROM case_input GROUP BY CASE (SELECT 0) WHEN one_key() THEN x WHEN two_key() THEN y END
+----
+must be a grouping column
+
 statement ok
 CREATE MACRO scalar_key() AS (SELECT 0)
 
-# GROUPING accepts the exact subquery-containing group, but the alternate spelling is ineligible.
+# a macro whose body is a constant subquery folds to its value, so both spellings are the same group
 query I
 SELECT grouping(CASE scalar_key() WHEN one_key() THEN x WHEN two_key() THEN y END)
 FROM case_input GROUP BY CASE scalar_key() WHEN one_key() THEN x WHEN two_key() THEN y END
 ----
 0
 
-statement error
+query I
 SELECT grouping(CASE WHEN scalar_key()=one_key() THEN x WHEN scalar_key()=two_key() THEN y END)
 FROM case_input GROUP BY CASE scalar_key() WHEN one_key() THEN x WHEN two_key() THEN y END
 ----
-must be a grouping column
+0

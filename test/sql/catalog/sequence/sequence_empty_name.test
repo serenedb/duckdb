@@ -2,31 +2,60 @@
 # description: Functions that parse a qualified name from a string reject empty identifiers
 # group: [sequence]
 
-foreach name '' '.' '.s' 'main..s' '""'
+foreach name '' '.' '.s' 'main..s'
 
 statement error
 SELECT nextval({name});
 ----
-Zero-length
+invalid name syntax
 
 statement error
 SELECT currval({name});
 ----
-Zero-length
+invalid name syntax
 
 statement error
 SELECT setval({name}, 1);
 ----
-Zero-length
+invalid name syntax
 
 statement error
 CREATE TABLE t(i INT DEFAULT nextval({name}));
 ----
-Zero-length
+invalid name syntax
 
 statement error
 SELECT * FROM pragma_table_info({name});
 ----
-Zero-length
+invalid name syntax
+
+endloop
+
+foreach name '""'
+
+statement error
+SELECT nextval({name});
+----
+Zero-length delimited identifier
+
+statement error
+SELECT currval({name});
+----
+Zero-length delimited identifier
+
+statement error
+SELECT setval({name}, 1);
+----
+Zero-length delimited identifier
+
+statement error
+CREATE TABLE t(i INT DEFAULT nextval({name}));
+----
+Zero-length delimited identifier
+
+statement error
+SELECT * FROM pragma_table_info({name});
+----
+Zero-length delimited identifier
 
 endloop

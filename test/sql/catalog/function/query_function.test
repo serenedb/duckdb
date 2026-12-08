@@ -189,12 +189,12 @@ Input list is empty
 statement error
 FROM query_table(['']);
 ----
-Parser Error: Zero-length identifier in qualified name!
+Parser Error: invalid name syntax
 
 statement error
 FROM query_table('main..tbl_int');
 ----
-Parser Error: Zero-length identifier in qualified name!
+Parser Error: invalid name syntax
 
 statement error
 FROM query_table('tbl_int', 'tbl_varchar', 'tbl2_varchar');

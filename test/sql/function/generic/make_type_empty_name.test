@@ -5,18 +5,18 @@
 statement error
 SELECT make_type('');
 ----
-Parser Error: Zero-length identifier in qualified name
+Parser Error: invalid name syntax
 
 statement error
 SELECT make_type('', 1);
 ----
-Parser Error: Zero-length identifier in qualified name
+Parser Error: invalid name syntax
 
 # an empty schema component is rejected as well
 statement error
 SELECT make_type('.INTEGER');
 ----
-Parser Error: Zero-length identifier in qualified name
+Parser Error: invalid name syntax
 
 # a valid type name still works
 query I
