@@ -205,6 +205,26 @@ TEST_CASE("Foreign keys compare names as their catalog does", "[api][dialect]") 
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO referencing VALUES (2)"));
 }
 
+TEST_CASE("DuckDB's own tables keep a foreign key in their schema in the PostgreSQL dialect too", "[api][dialect]") {
+	auto db = DialectDatabase();
+	Connection con(*db);
+
+	REQUIRE_NO_FAIL(con.Query("USE pg"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA a"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA b"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a.p(id INT PRIMARY KEY)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE b.p(id INT PRIMARY KEY)"));
+	RequireError(con, "CREATE TABLE b.c(x INT REFERENCES a.p(id))",
+	             "Creating foreign keys across different schemas or catalogs is not supported");
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 'a'"));
+	RequireError(con, "CREATE TABLE b.c(x INT REFERENCES p(id))",
+	             "Creating foreign keys across different schemas or catalogs is not supported");
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE b.c(x INT REFERENCES b.p(id))"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO b.p VALUES (1)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO b.c VALUES (1)"));
+	REQUIRE_FAIL(con.Query("DELETE FROM b.p"));
+}
+
 TEST_CASE("Dropping a type drops each column of it", "[api][dialect]") {
 	auto db = DialectDatabase();
 	Connection con(*db);

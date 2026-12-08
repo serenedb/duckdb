@@ -1011,19 +1011,19 @@ static optional_ptr<CatalogEntry> FindReferencedTableOnSearchPath(CatalogEntryRe
                                                                   SchemaCatalogEntry &schema,
                                                                   const Identifier &new_table, const Identifier &table,
                                                                   bool &self_reference) {
-	auto found = retriever.GetEntry(AclMode::NoRights, EntryLookupInfo(CatalogType::TABLE_ENTRY, QualifiedName(table)),
-	                                OnEntryNotFound::RETURN_NULL);
-	if (!IdentifierEquality(schema.ParentCatalog().IsCaseSensitive())(table, new_table)) {
-		return found;
-	}
-	const auto own = SearchPathPosition(retriever, schema.ParentCatalog(), schema.GetSchemaPath());
+	const EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, QualifiedName(table));
+	const auto own = IdentifierEquality(schema.ParentCatalog().IsCaseSensitive())(table, new_table)
+	                     ? SearchPathPosition(retriever, schema.ParentCatalog(), schema.GetSchemaPath())
+	                     : optional_idx();
 	if (!own.IsValid()) {
-		return found;
+		return retriever.GetEntry(AclMode::NoRights, lookup, OnEntryNotFound::RETURN_NULL);
 	}
+	auto found = Catalog::Find(retriever, lookup, OnEntryNotFound::RETURN_NULL).entry;
 	if (found) {
 		auto &found_schema = found->Cast<StandardEntry>().ParentSchema(retriever.GetContext());
 		const auto theirs = SearchPathPosition(retriever, found->ParentCatalog(), found_schema.GetSchemaPath());
 		if (theirs.IsValid() && theirs.GetIndex() < own.GetIndex()) {
+			retriever.Adopt(lookup, *found);
 			return found;
 		}
 	}
@@ -1051,6 +1051,7 @@ static void BindCreateTableConstraints(BoundCreateTableInfo &info, CatalogEntryR
                                        SchemaCatalogEntry &schema) {
 	auto &create_info = info.Base();
 	const bool postgres = schema.ParentCatalog().Compatibility() == SqlCompatibility::POSTGRES;
+	const bool one_schema = schema.ParentCatalog().IsDuckCatalog();
 	auto &databases = DatabaseManager::Get(entry_retriever.GetContext());
 	const IdentifierEquality same(schema.ParentCatalog().IsCaseSensitive());
 	// If there is a foreign key constraint, resolve primary key column's index from primary key column's name
@@ -1071,7 +1072,7 @@ static void BindCreateTableConstraints(BoundCreateTableInfo &info, CatalogEntryR
 				                  ? schema.GetSchemaPath()
 				                  : vector<Identifier> {fk.info.schema};
 			}
-			if (!postgres && !absl::c_equal(schema_path, schema.GetSchemaPath(), same)) {
+			if (one_schema && !absl::c_equal(schema_path, schema.GetSchemaPath(), same)) {
 				ThrowForeignKeyAcrossSchemas();
 			}
 			auto fk_name = QualifiedName::FromCatalogSchema(schema.ParentCatalog().GetName(), std::move(schema_path),
@@ -1136,7 +1137,7 @@ static void BindCreateTableConstraints(BoundCreateTableInfo &info, CatalogEntryR
 		auto &pk_schema = pk_table_entry_ptr.ParentSchema(entry_retriever.GetContext());
 		fk.info.schema = pk_schema.name;
 		if (&pk_table_entry_ptr.ParentCatalog() != &schema.ParentCatalog() ||
-		    (!postgres && pk_table_entry_ptr.schema_info != schema.GetSchemaInfo())) {
+		    (one_schema && pk_table_entry_ptr.schema_info != schema.GetSchemaInfo())) {
 			ThrowForeignKeyAcrossSchemas();
 		}
 		fk.referenced_table = QualifiedName(pk_schema.GetSchemaPath(), fk.info.table);
