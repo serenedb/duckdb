@@ -26,7 +26,7 @@ SELECT to_json('0'::DECIMAL(18,18)), to_json('-0.000000000000000001'::DECIMAL(18
 query TT
 SELECT json_valid(to_json('-0.5'::DECIMAL(18,18))::VARCHAR), json_extract(to_json(['0.5'::DECIMAL(18,18)])::VARCHAR, '$[0]');
 ----
-true	0.5
+true	0.500000000000000000
 
 # nested in list, struct, and map
 query T

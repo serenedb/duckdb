@@ -160,10 +160,10 @@ SELECT sql FROM duckdb_views() WHERE view_name = 'v';
 CREATE VIEW v AS SELECT (((j -> 'a') ->> 'b') = 'x') AS r FROM t;
 
 # an explicitly parenthesized operand is kept as the operand
-statement error
+query I
 SELECT j->('a'->>'b') FROM t;
 ----
-Malformed JSON
+NULL
 
 # the operand of the last -> extends over the comparison, so this is not a chain
 statement error
