@@ -835,6 +835,7 @@ public:
 	                                                           optional_idx &failure_index, idx_t &height);
 	static ParseResult &ExtractResultFromParens(ParseResult &parse_result);
 	static vector<reference<ParseResult>> ExtractParseResultsFromList(ParseResult &parse_result);
+	static idx_t CountParseResultsFromList(ParseResult &parse_result);
 	static ParseResult &GetParseResultFromList(ParseResult &parse_result, idx_t index);
 	static bool ExpressionIsEmptyStar(const ParsedExpression &expr);
 	static QualifiedName StringToQualifiedName(std::span<const string> input);
@@ -4741,7 +4742,6 @@ public:
 	static string TransformIdentifierOrKeyword(PEGTransformer &transformer, ParseResult &parse_result);
 
 private:
-	static idx_t CountParseResultsFromList(ParseResult &parse_result);
 	explicit PEGTransformerFactory(ParsedGrammar &grammar_p);
 	ParsedGrammar &grammar;
 };
