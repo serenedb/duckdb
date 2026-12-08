@@ -347,8 +347,7 @@ optional_idx GroupLimitBoundSource::Select(const GroupLimitBound &bound, DataChu
 		return optional_idx();
 	}
 	ordered.ReferenceColumns(groups, bound.Columns());
-	idx_t before;
-	return filter.Select(ordered, true, sel, before);
+	return filter.Admit(ordered, sel);
 }
 
 } // namespace duckdb
