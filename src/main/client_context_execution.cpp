@@ -315,9 +315,10 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 	auto &executor = *active_query->executor;
 
 	auto &config = ClientConfig::GetConfig(*this);
-	if (Settings::Get<EnableProgressBarSetting>(*this)) {
+	const bool host_tracks_progress = config.progress_update_interval_ms > 0;
+	if (host_tracks_progress || Settings::Get<EnableProgressBarSetting>(*this)) {
 		progress_bar_display_create_func_t display_create_func = nullptr;
-		if (Settings::Get<EnableProgressBarPrintSetting>(*this)) {
+		if (!host_tracks_progress && Settings::Get<EnableProgressBarPrintSetting>(*this)) {
 			// Use either a custom display function, or the default.
 			display_create_func =
 			    config.display_create_func ? config.display_create_func : ProgressBar::DefaultProgressBarDisplay;
