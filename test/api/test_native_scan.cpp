@@ -278,7 +278,9 @@ TEST_CASE("Native scan read-ahead combines cached and missing assignments", "[ap
 		REQUIRE_NO_FAIL(con.Query("SET read_ahead_depth=-1"));
 	}
 	SECTION("Ordered positional children") {
+		REQUIRE_NO_FAIL(con.Query("SET preserve_insertion_order=true"));
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE u AS SELECT i+1 j FROM range(1228800) r(i)"));
+		REQUIRE_NO_FAIL(con.Query("SET preserve_insertion_order=false"));
 		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
 		auto result = con.Query("SELECT count(*) FROM t POSITIONAL JOIN u WHERE i+1<>j");
 		REQUIRE_NO_FAIL(*result);
