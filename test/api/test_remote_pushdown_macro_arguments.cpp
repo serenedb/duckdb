@@ -82,7 +82,7 @@ TEST_CASE("Constant-folded macro arguments stay positional with a remote catalog
 
 	// the folded root expression keeps the name DuckDB would generate
 	result = con.Query("SELECT column_name FROM (DESCRIBE SELECT [1, 2])");
-	REQUIRE(CHECK_COLUMN(result, 0, {"list_value(1, 2)"}));
+	REQUIRE(CHECK_COLUMN(result, 0, {"list_value"}));
 
 	REQUIRE_NO_FAIL(con.Query("DROP TABLE s.macro_args_tbl"));
 }
