@@ -33,3 +33,74 @@ select column_name from duckdb_columns() where table_name = 'duplicate_column_vi
 ----
 column_a
 column_a:1
+
+loop i 0 3
+
+query II
+from duplicate_column_view;
+----
+42	37
+
+query II
+select column_name, data_type from duckdb_columns() where table_name = 'duplicate_column_view' order by column_index;
+----
+column_a	INTEGER
+column_a:1	INTEGER
+
+endloop
+
+statement ok
+create or replace table basic_table_b as select 'z' as column_a;
+
+query II
+from duplicate_column_view;
+----
+42	z
+
+query II
+select column_name, data_type from duckdb_columns() where table_name = 'duplicate_column_view' order by column_index;
+----
+column_a	INTEGER
+column_a:1	VARCHAR
+
+statement ok
+create or replace table basic_table_b as select 37 as column_b;
+
+query II
+from duplicate_column_view;
+----
+42	37
+
+query II
+select column_name, data_type from duckdb_columns() where table_name = 'duplicate_column_view' order by column_index;
+----
+column_a	INTEGER
+column_b	INTEGER
+
+statement ok
+create or replace table basic_table_b as select 37 as column_a;
+
+query II
+from duplicate_column_view;
+----
+42	37
+
+query II
+select column_name, data_type from duckdb_columns() where table_name = 'duplicate_column_view' order by column_index;
+----
+column_a	INTEGER
+column_a:1	INTEGER
+
+statement ok
+comment on column duplicate_column_view."column_a:1" is 'second'
+
+query II
+from duplicate_column_view;
+----
+42	37
+
+query III
+select column_name, data_type, comment from duckdb_columns() where table_name = 'duplicate_column_view' order by column_index;
+----
+column_a	INTEGER	NULL
+column_a:1	INTEGER	second

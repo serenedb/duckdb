@@ -993,14 +993,14 @@ private:
 	                                                   const IndexVector<idx_t, PhysicalIndex> &column_index_map,
 	                                                   unique_ptr<LogicalOperator> root,
 	                                                   const vector<LogicalType> &source_types);
-	void BindStoredGeneratedColumns(TableCatalogEntry &table, optional_ptr<const logical_index_set_t> changed,
+	bool BindStoredGeneratedColumns(TableCatalogEntry &table, optional_ptr<const logical_index_set_t> changed,
 	                                absl::FunctionRef<unique_ptr<Expression>(const ColumnDefinition &)> read,
 	                                absl::FunctionRef<void(const ColumnDefinition &, unique_ptr<Expression>)> assign);
 	//! Fill the stored-generated slots of `values`, the expressions of projection `values_index` (indexed by physical
 	//! position; non-generated slots already filled); they read the other columns of that projection.
 	void ComputeStoredGeneratedColumns(TableCatalogEntry &table, TableIndex values_index,
 	                                   vector<unique_ptr<Expression>> &values);
-	void AssignStoredGeneratedColumns(TableIndex proj_index, TableCatalogEntry &table, LogicalGet &get,
+	bool AssignStoredGeneratedColumns(TableIndex proj_index, TableCatalogEntry &table, LogicalGet &get,
 	                                  vector<PhysicalIndex> &columns,
 	                                  vector<unique_ptr<Expression>> &update_expressions,
 	                                  vector<unique_ptr<Expression>> &projection_expressions);
@@ -1010,7 +1010,7 @@ private:
 	BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, LogicalGet &get, TableIndex proj_index,
 	                vector<unique_ptr<Expression>> &expressions, MergeIntoAction &action,
 	                const vector<BindingAlias> &source_aliases, const vector<Identifier> &source_names,
-	                const RelationChecks &target, bool inserts_checked);
+	                const RelationChecks &target, bool inserts_checked, bool &assigns_generated);
 
 	BoundStatement BindOnConflict(InsertQueryNode &node, TableCatalogEntry &table,
 	                              const vector<ConflictArbiter> &arbiters, unique_ptr<LogicalOperator> rows);

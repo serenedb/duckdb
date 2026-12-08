@@ -143,6 +143,7 @@ static constexpr ExceptionEntry EXCEPTION_MAP[] = {{ExceptionType::INVALID, "Inv
                                                    {ExceptionType::CONNECTION, "Connection"},
                                                    {ExceptionType::SYNTAX, "Syntax"},
                                                    {ExceptionType::SETTINGS, "Settings"},
+                                                   {ExceptionType::NETWORK, "Network"},
                                                    {ExceptionType::OPTIMIZER, "Optimizer"},
                                                    {ExceptionType::NULL_POINTER, "NullPointer"},
                                                    {ExceptionType::IO, "IO"},
