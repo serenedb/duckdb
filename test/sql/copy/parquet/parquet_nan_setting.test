@@ -86,7 +86,7 @@ FROM nan_forms('nan_values')
 query I
 SELECT current_setting('parquet_can_have_nan')
 ----
-false
+off
 
 query IIIIII
 FROM nan_forms('nan_first')
