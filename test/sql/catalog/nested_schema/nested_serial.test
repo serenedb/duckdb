@@ -53,6 +53,9 @@ SELECT sequence_name FROM duckdb_sequences() ORDER BY sequence_name
 kept_a_seq
 kept_b_seq
 
+statement ok
+CHECKPOINT
+
 restart
 
 statement ok
