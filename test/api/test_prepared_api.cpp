@@ -822,7 +822,9 @@ TEST_CASE("EXECUTE of a prepared EXECUTE runs the kept plan", "[api]") {
 
 	con.context->RegisterPreparedStatement("loop_a", std::move(con.ExtractStatements("EXECUTE loop_b")[0]));
 	con.context->RegisterPreparedStatement("loop_b", std::move(con.ExtractStatements("EXECUTE loop_a")[0]));
-	REQUIRE_FAIL(con.Query("EXECUTE loop_a"));
+	result = con.Query("EXECUTE loop_a");
+	REQUIRE(result->HasError());
+	REQUIRE_THAT(result->GetError(), Catch::Matchers::Contains("stack depth limit exceeded"));
 }
 
 TEST_CASE("EXPLAIN of an EXECUTE shows the kept plan", "[api]") {
