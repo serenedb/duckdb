@@ -21,4 +21,11 @@ struct GroupLimit {
 	shared_ptr<DynamicFilterData> filter;
 };
 
+inline optional_idx GroupLimitFilterColumn(const GroupLimit &group_limit) {
+	if (!group_limit.filter) {
+		return optional_idx();
+	}
+	return optional_idx(group_limit.columns.empty() ? 0 : group_limit.columns[0]);
+}
+
 } // namespace duckdb

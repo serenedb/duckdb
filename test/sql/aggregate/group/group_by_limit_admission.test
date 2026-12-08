@@ -236,6 +236,18 @@ SELECT count(*), bool_and(c = 1) FROM (SELECT k, count(*) AS c FROM d WHERE k IS
 ----
 10	true
 
+query II
+EXPLAIN ANALYZE SELECT DISTINCT k FROM d ORDER BY k DESC LIMIT 10
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 17.*
+
+query I
+SELECT DISTINCT k FROM d ORDER BY k DESC LIMIT 3
+----
+1999999
+1999998
+1999997
+
 statement ok
 CREATE TABLE skewed AS SELECT CASE WHEN i % 10 = 0 THEN i ELSE 0 END AS k FROM range(1000000) r(i)
 
