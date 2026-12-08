@@ -9,7 +9,7 @@ PRAGMA disable_optimizer;
 query I
 SELECT current_setting('enable_optimizer');
 ----
-false
+off
 
 statement ok
 PRAGMA enable_optimizer;
@@ -17,7 +17,7 @@ PRAGMA enable_optimizer;
 query I
 SELECT current_setting('enable_optimizer');
 ----
-true
+on
 
 statement ok
 PRAGMA enable_progress_bar;
@@ -25,7 +25,7 @@ PRAGMA enable_progress_bar;
 query I
 SELECT current_setting('enable_progress_bar');
 ----
-true
+on
 
 statement ok
 PRAGMA disable_progress_bar;
@@ -33,7 +33,7 @@ PRAGMA disable_progress_bar;
 query I
 SELECT current_setting('enable_progress_bar');
 ----
-false
+off
 
 statement ok
 PRAGMA disable_print_progress_bar;
@@ -41,7 +41,7 @@ PRAGMA disable_print_progress_bar;
 query I
 SELECT current_setting('enable_progress_bar_print');
 ----
-false
+off
 
 statement ok
 PRAGMA enable_print_progress_bar;
@@ -49,7 +49,7 @@ PRAGMA enable_print_progress_bar;
 query I
 SELECT current_setting('enable_progress_bar_print');
 ----
-true
+on
 
 statement ok
 SET enable_profiling='no_output';
@@ -102,7 +102,7 @@ the configuration has been locked
 query I
 SELECT current_setting('enable_optimizer');
 ----
-true
+on
 
 statement error
 PRAGMA enable_progress_bar;
@@ -117,7 +117,7 @@ the configuration has been locked
 query I
 SELECT current_setting('enable_progress_bar');
 ----
-false
+off
 
 statement error
 PRAGMA disable_print_progress_bar;
@@ -132,7 +132,7 @@ the configuration has been locked
 query I
 SELECT current_setting('enable_progress_bar_print');
 ----
-true
+on
 
 statement error
 PRAGMA disable_profiling;

@@ -3,7 +3,7 @@
 # group: [general]
 
 statement ok
-SET threads = least(current_setting('threads'), 8)
+SET threads = least(current_setting('threads')::INTEGER, 8)
 
 statement ok
 SET memory_limit = '300MB'

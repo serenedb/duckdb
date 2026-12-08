@@ -19,7 +19,7 @@ statement ok
 SET tracked_metrics=[]
 
 query I
-SELECT len(current_setting('tracked_metrics'))
+SELECT len(current_setting('tracked_metrics')::VARCHAR[])
 ----
 0
 

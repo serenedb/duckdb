@@ -22,7 +22,7 @@ statement ok
 SET allowed_configs=['threads', 'memory_limit']
 
 query I
-SELECT list_sort(current_setting('allowed_configs')) = ['max_memory', 'threads']
+SELECT list_sort(current_setting('allowed_configs')::VARCHAR[]) = ['max_memory', 'threads']
 ----
 true
 
@@ -38,8 +38,8 @@ statement ok
 SET profiling_renderer_settings=MAP {'maximum_render_width': 300, 'maximum_render_height': 20}
 
 query I
-SELECT current_setting('profiling_renderer_settings')['maximum_render_width'] = '300'
-   AND current_setting('profiling_renderer_settings')['maximum_render_height'] = '20'
+SELECT (current_setting('profiling_renderer_settings')::MAP(VARCHAR, VARCHAR))['maximum_render_width'] = '300'
+   AND (current_setting('profiling_renderer_settings')::MAP(VARCHAR, VARCHAR))['maximum_render_height'] = '20'
 ----
 true
 
@@ -47,6 +47,6 @@ statement ok
 RESET profiling_renderer_settings
 
 query I
-SELECT map_entries(current_setting('profiling_renderer_settings')) = []
+SELECT map_entries(current_setting('profiling_renderer_settings')::MAP(VARCHAR, VARCHAR)) = []
 ----
 true

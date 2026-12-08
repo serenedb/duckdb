@@ -12,7 +12,7 @@ SELECT l2_norm([1e20, 0]::{type}), l2_norm([3e20, -4e20]::{type}), l2_norm([1e-2
 query IIII
 SELECT l2_normalize([1e20, 0]::{type}), l2_normalize([1e-25, 0]::{type}), l1_normalize([1e-39, 0]::{type}), l1_normalize([3e38, 3e38]::{type})
 ----
-[1.0, 0.0]	[1.0, 0.0]	[1.0, 0.0]	[0.5, 0.5]
+[1, 0]	[1, 0]	[1, 0]	[0.5, 0.5]
 
 query II
 SELECT round(v[1], 6), round(v[2], 6) FROM (SELECT unnest([l2_normalize([3e38, -3e38]::{type}), l2_normalize([1.4e-45, -1.4e-45]::{type})]) AS v)
@@ -37,7 +37,7 @@ SELECT l2_norm([1e200, 0]::{type}), l2_norm([3e200, -4e200]::{type}), l2_norm([1
 query IIII
 SELECT l2_normalize([1e200, 0]::{type}), l2_normalize([1e-200, 0]::{type}), l1_normalize([1e-310, 0]::{type}), l1_normalize([1.5e308, 1.5e308]::{type})
 ----
-[1.0, 0.0]	[1.0, 0.0]	[1.0, 0.0]	[0.5, 0.5]
+[1, 0]	[1, 0]	[1, 0]	[0.5, 0.5]
 
 endloop
 

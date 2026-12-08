@@ -23,7 +23,7 @@ SET GLOBAL checkpoint_on_shutdown = false;
 query II
 SELECT value, scope FROM duckdb_settings() WHERE name = 'checkpoint_on_shutdown';
 ----
-false	GLOBAL
+off	GLOBAL
 
 statement ok
 RESET GLOBAL checkpoint_on_shutdown;
@@ -31,7 +31,7 @@ RESET GLOBAL checkpoint_on_shutdown;
 query I
 SELECT current_setting('checkpoint_on_shutdown');
 ----
-true
+on
 
 # debug_order_verification is read per connection by the binder, so it keeps its session scope
 statement ok

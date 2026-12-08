@@ -146,7 +146,7 @@ SET enable_progress_bar_print=false
 query I
 SELECT current_setting('enable_progress_bar_print')
 ----
-false
+off
 
 statement ok
 RESET enable_progress_bar_print
@@ -154,7 +154,7 @@ RESET enable_progress_bar_print
 query I
 SELECT current_setting('enable_progress_bar_print')
 ----
-true
+on
 
 # variant shredding schema
 statement ok
@@ -256,7 +256,7 @@ SELECT current_setting('profiling_renderer_settings')
 
 # computed defaults come from a default function while the setting is not set, also after RESET
 query I
-SELECT current_setting('threads') > 0 AND current_setting('async_threads') >= -1
+SELECT current_setting('threads')::INTEGER > 0 AND current_setting('async_threads')::INTEGER >= -1
 ----
 true
 
@@ -288,7 +288,7 @@ statement ok
 RESET async_threads
 
 query I
-SELECT current_setting('threads') > 0 AND current_setting('async_threads') >= -1
+SELECT current_setting('threads')::INTEGER > 0 AND current_setting('async_threads')::INTEGER >= -1
 ----
 true
 

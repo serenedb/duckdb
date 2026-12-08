@@ -48,7 +48,7 @@ SELECT current_setting('force_variant_shredding') = 'INVALID'
 true
 
 query I
-SELECT current_setting('standard_vector_size') > 0
+SELECT current_setting('standard_vector_size')::INTEGER > 0
 ----
 true
 
@@ -68,7 +68,7 @@ SET enable_progress_bar_print=false
 query I
 SELECT current_setting('enable_progress_bar_print')
 ----
-false
+off
 
 statement ok
 RESET enable_progress_bar_print
@@ -76,7 +76,7 @@ RESET enable_progress_bar_print
 query I
 SELECT current_setting('enable_progress_bar_print')
 ----
-true
+on
 
 statement ok
 SET enable_progress_bar=true
@@ -84,7 +84,7 @@ SET enable_progress_bar=true
 query I
 SELECT current_setting('enable_progress_bar')
 ----
-true
+on
 
 statement ok
 RESET enable_progress_bar
@@ -92,7 +92,7 @@ RESET enable_progress_bar
 query I
 SELECT current_setting('enable_progress_bar')
 ----
-false
+off
 
 statement ok
 SET progress_bar_time=10

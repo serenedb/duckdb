@@ -20,7 +20,7 @@ SET enable_block_allocator=false
 query I con1
 SELECT current_setting('enable_block_allocator')
 ----
-false
+off
 
 statement error
 SET SESSION enable_block_allocator=true
@@ -41,7 +41,7 @@ SET GLOBAL enable_block_allocator=true
 query I
 SELECT current_setting('enable_block_allocator')
 ----
-true
+on
 
 query II
 SELECT sum(i), sum(length(s)) FROM blocks
