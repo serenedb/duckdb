@@ -142,7 +142,7 @@ public:
 
 public:
 	idx_t SinkWorkers() const {
-		return MaxValue(scheduled_workers, active_threads.load(std::memory_order_relaxed));
+		return MinValue(MaxValue(scheduled_workers, active_threads.load(std::memory_order_relaxed)), number_of_threads);
 	}
 	idx_t GetThreadLimit() const {
 		return temporary_memory_state->GetReservation() / SinkWorkers() / 10 * 8;
