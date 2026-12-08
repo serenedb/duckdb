@@ -1,0 +1,113 @@
+# name: test/sql/optimizer/monotone_preimage_infinity.test
+# description: A comparison rewritten into a range of its input keeps exactly its rows: the infinities, the finite timestamps before 290309-12-22 (BC) and the finite INT64_MIN below -infinity
+# group: [optimizer]
+
+statement ok
+SET explain_output = 'OPTIMIZED_ONLY';
+
+statement ok
+CREATE TABLE e AS SELECT * FROM (VALUES
+	(make_timestamp(-9223372036854775807 - 1)), (make_timestamp(-9223372036854775806)),
+	(TIMESTAMP '290309-12-22 (BC) 00:00:00'), (TIMESTAMP '2000-01-01'), (make_timestamp(9223372036854775806)),
+	(TIMESTAMP '-infinity'), (TIMESTAMP 'infinity'), (NULL)
+) t(x);
+
+query I
+SELECT count(*) FROM e WHERE year(x) < 2000;
+----
+3
+
+query II
+EXPLAIN SELECT count(*) FROM e WHERE year(x) < 2000;
+----
+logical_opt	<REGEX>:.*x != '-infinity'.*x < '2000-01-01.*
+
+query I
+SELECT count(*) FROM e WHERE year(x) >= -290308;
+----
+5
+
+query I
+SELECT count(*) FROM e WHERE year(x) > -1000000000;
+----
+5
+
+query I
+SELECT count(*) FROM e WHERE year(x) = -290308;
+----
+3
+
+query I
+SELECT count(*) FROM e WHERE epoch_us(x) < 0;
+----
+3
+
+query I
+SELECT count(*) FROM e WHERE epoch_us(x) = -9223372036854775807 - 1;
+----
+1
+
+query I
+SELECT count(*) FROM e WHERE last_day(x) BETWEEN DATE '290309-12-01 (BC)' AND DATE '2000-12-31';
+----
+4
+
+query I
+SELECT count(*) FROM e WHERE x::DATE = DATE '-infinity';
+----
+1
+
+query II
+EXPLAIN SELECT count(*) FROM e WHERE x::DATE = DATE '-infinity';
+----
+logical_opt	<REGEX>:.*x = '-infinity'.*
+
+query I
+SELECT count(*) FROM e WHERE x::DATE <= DATE '-infinity';
+----
+1
+
+query I
+SELECT count(*) FROM e WHERE x::DATE < DATE '-infinity';
+----
+0
+
+query I
+SELECT count(*) FROM e WHERE x::DATE > DATE '-infinity';
+----
+6
+
+query I
+SELECT count(*) FROM e WHERE x::DATE >= DATE '-infinity';
+----
+7
+
+query I
+SELECT count(*) FROM e WHERE x::DATE <> DATE '-infinity';
+----
+6
+
+query I
+SELECT x FROM e WHERE x::DATE < DATE '290309-12-21 (BC)';
+----
+-infinity
+
+query I
+SELECT count(*) FROM e WHERE x::DATE >= DATE '290309-12-21 (BC)';
+----
+6
+
+query I
+SELECT count(*) FROM e WHERE x::DATE = DATE '290309-12-21 (BC)';
+----
+2
+
+query I
+SELECT count(*) FROM e WHERE x::DATE <> DATE '290309-12-21 (BC)';
+----
+5
+
+query I
+SELECT count(*) FROM e WHERE x::DATE <> DATE '294247-01-11';
+----
+7
