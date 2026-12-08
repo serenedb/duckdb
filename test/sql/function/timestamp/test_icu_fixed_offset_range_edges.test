@@ -1,0 +1,58 @@
+# name: test/sql/function/timestamp/test_icu_fixed_offset_range_edges.test
+# description: In a time zone with a fixed UTC offset, date_trunc, date_diff and interval arithmetic whose result falls outside the timestamp range fail instead of wrapping around to the other end of the range
+# group: [timestamp]
+
+require icu
+
+foreach tz UTC Etc/GMT+5 Etc/GMT-14
+
+statement ok
+SET TimeZone = '{tz}'
+
+foreach part year quarter month isoyear
+
+statement error
+SELECT date_trunc('{part}', TIMESTAMPTZ '290309-12-22 (BC) 00:00:00+00')
+----
+out of range
+
+endloop
+
+statement error
+SELECT TIMESTAMPTZ '294247-01-09 00:00:00+00' + INTERVAL '2 days'
+----
+ICU date overflows timestamp range
+
+statement error
+SELECT TIMESTAMPTZ '290309-12-23 (BC) 00:00:00+00' - INTERVAL '2 days'
+----
+ICU date overflows timestamp range
+
+query III
+SELECT TIMESTAMPTZ '294247-01-08 00:00:00+00' + INTERVAL '2 days' = TIMESTAMPTZ '294247-01-10 00:00:00+00', TIMESTAMPTZ '290309-12-24 (BC) 00:00:00+00' - INTERVAL '2 days' = TIMESTAMPTZ '290309-12-22 (BC) 00:00:00+00', date_trunc('month', TIMESTAMPTZ '290308-01-15 (BC) 12:00:00+00') = TIMESTAMPTZ '290308-01-01 (BC) 00:00:00'
+----
+true	true	true
+
+query II
+SELECT date_sub('day', TIMESTAMPTZ '290309-12-22 (BC) 00:00:00+00', TIMESTAMPTZ '294247-01-10 00:00:00+00'), date_sub('week', TIMESTAMPTZ '290309-12-22 (BC) 00:00:00+00', TIMESTAMPTZ '294247-01-10 00:00:00+00')
+----
+213503982	30500568
+
+endloop
+
+statement ok
+SET TimeZone = 'UTC'
+
+query III
+SELECT date_trunc('year', TIMESTAMPTZ '290308-06-01 (BC) 00:00:00+00'), date_trunc('month', TIMESTAMPTZ '290308-01-15 (BC) 12:00:00+00'), to_timestamp(-9223372036854)::TIMESTAMPTZ::TIMETZ
+----
+290308-01-01 (BC) 00:00:00+00	290308-01-01 (BC) 00:00:00+00	19:59:06.000384+00
+
+foreach part hour day week
+
+statement error
+SELECT date_diff('{part}', to_timestamp(-9223372036854)::TIMESTAMPTZ, TIMESTAMPTZ '2000-01-01 00:00:00+00')
+----
+out of range
+
+endloop

@@ -134,6 +134,12 @@ struct DateTrunc {
 		return value / divisor - (value % divisor < 0);
 	}
 
+	template <class T>
+	static inline T FloorMod(T value, T divisor) {
+		const auto remainder = value % divisor;
+		return remainder < 0 ? remainder + divisor : remainder;
+	}
+
 	static inline int32_t ToDays(date_t input) {
 		return input.days;
 	}
@@ -146,17 +152,30 @@ struct DateTrunc {
 		throw ConversionException("Date and time not in timestamp range");
 	}
 
-	static inline timestamp_t FromDays(int64_t days) {
+	static inline bool TryFromDays(int64_t days, int64_t &micros) {
 		if (DUCKDB_UNLIKELY(days < -MAX_TIMESTAMP_DAYS || days > MAX_TIMESTAMP_DAYS)) {
+			return false;
+		}
+		micros = days * Interval::MICROS_PER_DAY;
+		return true;
+	}
+
+	static inline timestamp_t FromDays(int64_t days) {
+		int64_t micros;
+		if (DUCKDB_UNLIKELY(!TryFromDays(days, micros))) {
 			ThrowOutOfRange();
 		}
-		return timestamp_t(days * Interval::MICROS_PER_DAY);
+		return timestamp_t(micros);
+	}
+
+	static inline bool TryTruncFixed(int64_t value, int64_t interval_us, int64_t &result) {
+		return TryMultiplyOperator::Operation(FloorDiv(value, interval_us), interval_us, result) &&
+		       result != NumericLimits<int64_t>::Minimum();
 	}
 
 	static inline timestamp_t TruncFixed(timestamp_t input, int64_t interval_us) {
 		int64_t result;
-		if (DUCKDB_UNLIKELY(!TryMultiplyOperator::Operation(FloorDiv(input.value, interval_us), interval_us, result) ||
-		                    result == NumericLimits<int64_t>::Minimum())) {
+		if (DUCKDB_UNLIKELY(!TryTruncFixed(input.value, interval_us, result))) {
 			throw ConversionException("Date out of range in timestamp conversion");
 		}
 		return timestamp_t(result);
