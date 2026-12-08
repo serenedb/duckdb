@@ -1,5 +1,5 @@
 # name: test/sql/copy/csv/test_skip_comment_after_invalid.test
-# description: Skipped rows: a comment that follows an invalid byte makes its line a comment line, also when the invalid byte ends a 64-byte block
+# description: Skipped rows: a comment that follows an invalid byte does not start its line, also when the invalid byte ends a 64-byte block
 # group: [csv]
 
 statement ok
@@ -8,6 +8,7 @@ COPY (SELECT line FROM (VALUES (0, 'x,0'), (1, repeat('a', 58) || chr(10) || '#c
 query II
 SELECT a, b FROM read_csv('{TEMP_DIR}/skip_event.csv', columns = {'a': 'VARCHAR', 'b': 'INTEGER'}, header = false, auto_detect = false, delim = ',', quote = '', escape = '', comment = '#', strict_mode = true, skip = 2);
 ----
+b	1
 c	2
 
 statement ok

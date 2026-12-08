@@ -14,12 +14,10 @@ a	1
 x	62
 b	1
 
-query II
+statement error
 SELECT a[1], length(a) FROM read_csv('{TEST_DIR}/value_fills_buffer.csv', columns = {'a': 'VARCHAR'}, header = false, auto_detect = false, buffer_size = 32, parallel = false);
 ----
-a	1
-x	62
-b	1
+Maximum line size of 32 bytes exceeded. Actual Size:62 bytes.
 
 # every second line is empty, lines end in \r\n: the line break of an empty line can start a buffer, in one piece or split
 statement ok

@@ -42,7 +42,7 @@ SELECT a FROM read_csv('data/csv/last_value_error_no_newline.csv', auto_detect=f
 query IIIIIIIII
 SELECT * EXCLUDE (scan_id) FROM reject_errors;
 ----
-0	14	31	31	1	a	CAST	abc	Error when converting column "a". Could not convert string "abc" to 'INTEGER'
+0	14	31	31	1	a	CAST	abc	Error when converting column "a". Could not convert string 'abc' to INTEGER
 
 statement ok
 DROP TABLE reject_errors;
@@ -53,6 +53,6 @@ DROP TABLE reject_scans;
 statement error
 SELECT * FROM read_csv('data/csv/last_value_error_no_newline.csv', auto_detect=false, columns={'a': 'INTEGER'}, buffer_size=32, parallel={parallel});
 ----
-Could not convert string "abc" to 'INTEGER'
+Could not convert string 'abc' to INTEGER
 
 endloop

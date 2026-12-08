@@ -67,16 +67,16 @@ SELECT * FROM read_csv('{DATA_DIR}/csv/error/mixedtypes_rn.csv', parallel=false,
 ----
 Line: 10002
 
-# Specify the quote character to exercise the unsupported parallel quoted-newline read.
-statement error
-SELECT * FROM read_csv('{DATA_DIR}/csv/error/quotednewlines.csv', parallel=true, sep=',', quote='"', buffer_size=100, columns={'h1': 'varchar', 'h2': 'varchar'}, header=True)
+# Specify the quote character: quoted newlines read in parallel give the rows parallel=false gives
+query III
+SELECT count(*), count(DISTINCT h1), max(length(h2)) FROM read_csv('{DATA_DIR}/csv/error/quotednewlines.csv', parallel=true, sep=',', quote='"', buffer_size=100, columns={'h1': 'varchar', 'h2': 'varchar'}, header=True)
 ----
-The Parallel CSV Reader currently does not support a full read on this file
+10100	10000	17
 
-statement error
-SELECT * FROM read_csv('{DATA_DIR}/csv/error/quotednewlines.csv', parallel=true, sep=',', quote='"', buffer_size=200, columns={'h1': 'int', 'h2': 'varchar'}, header=True)
+query I
+SELECT count(*) FROM read_csv('{DATA_DIR}/csv/error/quotednewlines.csv', parallel=true, sep=',', quote='"', buffer_size=200, columns={'h1': 'int', 'h2': 'varchar'}, header=True)
 ----
-The Parallel CSV Reader currently does not support a full read on this file
+10100
 
 # Let's do an All-Type error testing
 foreach type 'bool' 'int' 'bigint' 'hugeint' 'float' 'double' 'decimal(4,1)' 'decimal(8,1)' 'decimal(12,1)' 'decimal(18,1)'
