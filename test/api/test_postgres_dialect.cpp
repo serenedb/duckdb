@@ -597,11 +597,14 @@ TEST_CASE("A sequence belongs to the table whose column its OWNED BY names", "[a
 
 TEST_CASE("Exported SQL functions and procedures stay what they are", "[api][dialect]") {
 	DBConfig config;
+	UseTestRoles(config);
 	StorageExtension::Register(config, "postgres_dialect", make_shared_ptr<PostgresDialectStorageExtension>());
 	DuckDB db(nullptr, &config);
+	PublishTestRoles(db);
 	ExtensionLoader loader(*db.instance, "void_type");
 	loader.RegisterType("void", LogicalType(LogicalTypeId::SQLNULL).WithAlias("void"));
 	Connection con(db);
+	ActAs(con, TEST_ADMIN);
 	auto run = [&](const string &query) {
 		INFO(query);
 		REQUIRE_NO_FAIL(con.Query(query));
@@ -687,6 +690,32 @@ TEST_CASE("Exported SQL functions and procedures stay what they are", "[api][dia
 		run("CALL add_entry(1, 2)");
 		require_rows("SELECT x FROM s1.entries ORDER BY x", "x | 1 | 3 | 5 | 7");
 	}
+}
+
+TEST_CASE("A function a built-in of the other kind shadows is called when its argument types match better",
+          "[api][dialect][roles]") {
+	auto db = DialectDatabase(UseTestRoles);
+	PublishTestRoles(*db);
+	Connection con(*db);
+	ActAs(con, TEST_ADMIN);
+	for (auto &statement : {
+	         "USE pg",
+	         "CREATE FUNCTION main.range(a VARCHAR) RETURNS INTEGER LANGUAGE sql AS 'SELECT length(a)'",
+	         "CREATE FUNCTION main.glob(a INTEGER, OUT x INTEGER, OUT y INTEGER) LANGUAGE sql AS 'SELECT a, a * 2'",
+	         "CREATE FUNCTION main.split(a INTEGER, b INTEGER) RETURNS SETOF INTEGER LANGUAGE sql "
+	         "AS 'SELECT generate_series(a, b)'",
+	     }) {
+		INFO(statement);
+		REQUIRE_NO_FAIL(con.Query(statement));
+	}
+	REQUIRE(Rows(con, "SELECT * FROM range('abc')") == "range | 3");
+	REQUIRE(Rows(con, "SELECT * FROM range(2)") == "range | 0 | 1");
+	REQUIRE(Rows(con, "SELECT * FROM glob(3)") == "x,y | 3,6");
+	REQUIRE(Rows(con, "SELECT split(1, 3) AS n") == "n | 1 | 2 | 3");
+	REQUIRE(Rows(con, "SELECT split(1, 3) + 1 AS n") == "n | 2 | 3 | 4");
+	REQUIRE(Rows(con, "SELECT split('a,b', ',') AS s") == "s | [a, b]");
+	REQUIRE_NO_FAIL(con.Query("DROP FUNCTION split(INTEGER, INTEGER)"));
+	REQUIRE_FAIL(con.Query("SELECT split(1, 3)"));
 }
 
 TEST_CASE("The body of a void SQL function stays as it is when an overload is added", "[api][dialect]") {

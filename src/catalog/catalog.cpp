@@ -1508,6 +1508,19 @@ static bool TakesPositionalArguments(CatalogEntry &entry, idx_t count) {
 	}
 }
 
+static CatalogType OtherRoutineKind(CatalogType type) {
+	switch (type) {
+	case CatalogType::SCALAR_FUNCTION_ENTRY:
+	case CatalogType::AGGREGATE_FUNCTION_ENTRY:
+	case CatalogType::MACRO_ENTRY:
+		return CatalogType::TABLE_MACRO_ENTRY;
+	case CatalogType::TABLE_FUNCTION_ENTRY:
+		return CatalogType::MACRO_ENTRY;
+	default:
+		return CatalogType::INVALID;
+	}
+}
+
 CatalogEntryLookup Catalog::TryLookupEntry(CatalogEntryRetriever &retriever, const vector<CatalogLookup> &lookups,
                                            const EntryLookupInfo &lookup_info, OnEntryNotFound if_not_found,
                                            bool allow_default_lookup) {
@@ -1524,9 +1537,19 @@ CatalogEntryLookup Catalog::TryLookupEntry(CatalogEntryRetriever &retriever, con
 	const bool shadowing = (IsScalarFunction(type) || IsTableFunction(type)) &&
 	                       IsInvalidCatalog(lookup_info.GetCatalog()) && IsInvalidSchema(lookup_info.GetSchema()) &&
 	                       !role.IsSystem() && retriever.GetSearchPath().PostgresMode();
+	const auto other_kind = OtherRoutineKind(type);
 	for (auto &lookup : lookups) {
 		auto transaction = lookup.catalog.GetCatalogTransaction(context);
 		result = lookup.catalog.TryLookupEntry(transaction, lookup.lookup_info);
+		if (builtin.Found() && other_kind != CatalogType::INVALID &&
+		    (!result.Found() || !TakesPositionalArguments(*result.entry, lookup_info.GetArgumentCount()))) {
+			auto other = lookup.catalog.TryLookupEntry(
+			    transaction, EntryLookupInfo(other_kind, lookup.lookup_info.GetQualifiedName(),
+			                                 lookup.lookup_info.GetAtClause(), lookup.lookup_info.GetErrorContext()));
+			if (other.Found()) {
+				result = std::move(other);
+			}
+		}
 		const auto access = RestrictToRole(retriever, result);
 		hidden |= result.hidden;
 		if (access == SchemaAccess::NO_USAGE && !IsInvalidSchema(lookup_info.GetSchema())) {
