@@ -1,0 +1,66 @@
+# name: test/sql/types/struct/struct_constant_field_comparison.test
+# description: A struct field constant on both sides of a comparison
+# group: [struct]
+
+query I
+SELECT {'a': 1, 'b': i} < {'a': 1, 'b': 2} FROM range(4) t(i)
+----
+true
+true
+false
+false
+
+query I
+SELECT {'a': 2, 'b': i} < {'a': 1, 'b': 2} FROM range(4) t(i)
+----
+false
+false
+false
+false
+
+query I
+SELECT {'a': 0, 'b': i} < {'a': 1, 'b': 2} FROM range(4) t(i)
+----
+true
+true
+true
+true
+
+query I
+SELECT {'a': NULL::INT, 'b': i} > {'a': 1, 'b': 2} FROM range(3) t(i)
+----
+true
+true
+true
+
+query I
+SELECT {'a': NULL::INT, 'b': i} = {'a': NULL::INT, 'b': 1} FROM range(3) t(i)
+----
+false
+true
+false
+
+query I
+SELECT s FROM (SELECT {'a': 1, 'b': i} AS s FROM range(5000) t(i)) ORDER BY s LIMIT 3
+----
+{'a': 1, 'b': 0}
+{'a': 1, 'b': 1}
+{'a': 1, 'b': 2}
+
+query I
+SELECT s FROM (SELECT {'a': 1, 'b': i} AS s FROM range(5000) t(i)) ORDER BY s DESC LIMIT 3
+----
+{'a': 1, 'b': 4999}
+{'a': 1, 'b': 4998}
+{'a': 1, 'b': 4997}
+
+query I
+SELECT s FROM (
+	SELECT {'a': 2, 'b': i} AS s FROM range(5000) t(i)
+	UNION ALL
+	SELECT {'a': 1, 'b': i} FROM range(5000) t(i)
+) ORDER BY s LIMIT 3
+----
+{'a': 1, 'b': 0}
+{'a': 1, 'b': 1}
+{'a': 1, 'b': 2}

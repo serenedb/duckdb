@@ -429,16 +429,32 @@ static void StructComparator(const Vector &left, const Vector &right, int8_t *re
 		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
 		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
 		case ExpressionType::COMPARE_EQUAL:
-		case ExpressionType::COMPARE_NOTEQUAL:
+		case ExpressionType::COMPARE_NOTEQUAL: {
 			// children always compare with distinct semantics - a NULL child makes the structs distinct
 			// rather than the result NULL, matching the Value comparison path. only a NULL struct itself
 			// makes the result NULL, which the validity pass above handled
-			DistinctComparatorTypeSwitch(lchildren[child_idx], rchildren[child_idx], child_result.get(),
-			                             remaining_lhs_sel, remaining_rhs_sel, remaining_count);
+			auto &lchild = lchildren[child_idx];
+			auto &rchild = rchildren[child_idx];
+			if (lchild.GetVectorType() == VectorType::CONSTANT_VECTOR &&
+			    rchild.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+				int8_t order = 0;
+				auto &first = *FlatVector::IncrementalSelectionVector();
+				DistinctComparatorTypeSwitch(lchild, rchild, &order, first, first, 1);
+				if (order != Comparator::VALUES_ARE_EQUAL) {
+					for (idx_t i = 0; i < remaining_count; i++) {
+						result_data[remaining_result_sel.get_index(i)] = order;
+					}
+					remaining_count = 0;
+				}
+				break;
+			}
+			DistinctComparatorTypeSwitch(lchild, rchild, child_result.get(), remaining_lhs_sel, remaining_rhs_sel,
+			                             remaining_count);
 			remaining_count = NestedScatter(child_result.get(), result_data, remaining_count, remaining_lhs_sel,
 			                                remaining_rhs_sel, remaining_result_sel, child_validity, nullptr,
 			                                [](int8_t c, bool n) { return c != Comparator::VALUES_ARE_EQUAL || n; });
 			break;
+		}
 		default:
 			throw InternalException("Invalid STRUCT Comparison");
 		}
