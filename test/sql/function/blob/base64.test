@@ -130,3 +130,28 @@ query I
 SELECT from_base64(to_base64('The quick brown fox jumps over the lazy dog, then does it again.'::BLOB)) = 'The quick brown fox jumps over the lazy dog, then does it again.'::BLOB;
 ----
 true
+
+query I
+SELECT from_base64('AP==');
+----
+\x00
+
+query I
+SELECT from_base64('APA=');
+----
+\x00\xF0
+
+query I
+SELECT from_base64('APB=');
+----
+\x00\xF0
+
+query II
+SELECT octet_length(from_base64(repeat('A', 64) || 'AP==')), from_base64(repeat('A', 64) || 'AP==') = from_base64(repeat('A', 64) || 'AA==');
+----
+49	true
+
+statement error
+SELECT from_base64('AP');
+----
+<REGEX>:.*Conversion Error: Could not decode string.*

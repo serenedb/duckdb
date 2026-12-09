@@ -167,8 +167,14 @@ void Blob::ToBase64(string_t blob, char *output) {
 }
 
 static bool TryFromBase64(string_t str, char *output, size_t &output_size) {
+	const auto capacity = output_size;
 	auto result = simdutf::base64_to_binary_safe(str.GetData(), str.GetSize(), output, output_size,
 	                                             simdutf::base64_default, simdutf::last_chunk_handling_options::strict);
+	if (result.error == simdutf::error_code::BASE64_EXTRA_BITS) {
+		output_size = capacity;
+		result = simdutf::base64_to_binary_safe(str.GetData(), str.GetSize(), output, output_size,
+		                                        simdutf::base64_default, simdutf::last_chunk_handling_options::loose);
+	}
 	return result.error == simdutf::error_code::SUCCESS;
 }
 
