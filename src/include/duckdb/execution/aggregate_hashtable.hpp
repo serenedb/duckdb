@@ -248,6 +248,7 @@ private:
 	bool adopted_rows;
 	//! Whether to enable HLL counting the hashes
 	bool enable_hll;
+	bool counts_rows = false;
 	//! The associated HLL
 	HyperLogLog hll;
 
@@ -265,7 +266,7 @@ private:
 		optional_ptr<const SelectionVector> created;
 		AggregateDictionaryState dict_state;
 
-		bool run_repeats[STANDARD_VECTOR_SIZE];
+		validity_t run_bits[(STANDARD_VECTOR_SIZE + ValidityMask::BITS_PER_VALUE - 1) / ValidityMask::BITS_PER_VALUE];
 		SelectionVector run_starts {STANDARD_VECTOR_SIZE};
 		sel_t row_runs[STANDARD_VECTOR_SIZE];
 		DataChunk run_groups;
@@ -300,6 +301,7 @@ private:
 	                      bool ht_offsets_valid = true);
 	bool UpdateAggregatesClustered(DataChunk &payload, const unsafe_vector<idx_t> &filter, idx_t count,
 	                               bool ht_offsets_valid);
+	void CountRuns(idx_t runs);
 
 	//! Does the actual group matching / creation
 	idx_t FindOrCreateGroupsInternal(DataChunk &groups, Vector &group_hashes, Vector &addresses,
