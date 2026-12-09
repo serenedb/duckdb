@@ -133,9 +133,8 @@ struct TupleDataChunkState {
 	vector<unique_ptr<Vector>> cached_cast_vectors;
 	vector<unique_ptr<VectorCache>> cached_cast_vector_cache;
 
-	//! Re-usable arrays used while building buffer space
+	//! Re-usable array of the parts of the chunk being scanned
 	unsafe_vector<reference<TupleDataChunkPart>> chunk_parts;
-	unsafe_vector<pair<idx_t, idx_t>> chunk_part_indices;
 
 	void ResetForScan() {
 		column_ids.clear();
@@ -143,7 +142,6 @@ struct TupleDataChunkState {
 		cached_cast_vectors.clear();
 		cached_cast_vector_cache.clear();
 		chunk_parts.clear();
-		chunk_part_indices.clear();
 	}
 };
 
@@ -152,9 +150,43 @@ struct SortKeyPayloadState {
 	SortKeyType sort_key_type;
 };
 
+struct TupleDataCursor {
+public:
+	data_ptr_t TakeRow(const idx_t row_width) {
+		D_ASSERT(row + row_width <= row_end);
+		const auto result = row;
+		row += row_width;
+		return result;
+	}
+	data_ptr_t TakeHeap(const idx_t size) {
+		D_ASSERT(heap + size <= heap_end);
+		const auto result = heap;
+		heap += size;
+		return result;
+	}
+	bool HasRoom(const idx_t heap_size) const {
+		return row != row_end && heap_size <= idx_t(heap_end - heap);
+	}
+	idx_t UncommittedBytes() const {
+		return idx_t(row - row_begin) + idx_t(heap - heap_begin);
+	}
+	idx_t UncommittedRows(const idx_t row_width) const {
+		return idx_t(row - row_begin) / row_width;
+	}
+
+public:
+	data_ptr_t row = nullptr;
+	data_ptr_t row_end = nullptr;
+	data_ptr_t heap = nullptr;
+	data_ptr_t heap_end = nullptr;
+	data_ptr_t row_begin = nullptr;
+	data_ptr_t heap_begin = nullptr;
+};
+
 struct TupleDataAppendState {
 	TupleDataPinState pin_state;
 	TupleDataChunkState chunk_state;
+	TupleDataCursor cursor;
 };
 
 struct TupleDataScanState {

@@ -60,45 +60,6 @@ void TupleDataChunk::Verify(const TupleDataSegment &segment) const {
 #endif
 }
 
-void TupleDataChunk::MergeLastChunkPart(TupleDataSegment &segment) {
-	if (part_ids.Size() < 2) {
-		return;
-	}
-
-	auto &second_to_last = *segment.chunk_parts[part_ids.End() - 2];
-	auto &last = *segment.chunk_parts[part_ids.End() - 1];
-
-	auto rows_align =
-	    last.row_block_index == second_to_last.row_block_index &&
-	    last.row_block_offset == second_to_last.row_block_offset + second_to_last.count * segment.layout.GetRowWidth();
-
-	if (!rows_align) { // If rows don't align we can never merge
-		return;
-	}
-
-	if (!segment.layout.AllConstant() && last.total_heap_size != 0) {
-		if (second_to_last.total_heap_size == 0) {
-			second_to_last.heap_block_index = last.heap_block_index;
-			second_to_last.heap_block_offset = last.heap_block_offset;
-			second_to_last.base_heap_ptr = last.base_heap_ptr;
-			second_to_last.total_heap_size = last.total_heap_size;
-		} else if (last.heap_block_index == second_to_last.heap_block_index &&
-		           last.heap_block_offset == second_to_last.heap_block_offset + second_to_last.total_heap_size &&
-		           last.base_heap_ptr == second_to_last.base_heap_ptr) {
-			second_to_last.total_heap_size += last.total_heap_size;
-		} else {
-			return;
-		}
-	}
-	second_to_last.count += last.count;
-	if (segment.chunk_parts.size() == part_ids.End()) {
-		// Can only remove if the part we're merging was the last added chunk part
-		// If not, we just leave it there (no chunk will reference it anyway)
-		segment.chunk_parts.pop_back();
-	}
-	part_ids.DecrementMax();
-}
-
 TupleDataSegment::TupleDataSegment(shared_ptr<TupleDataAllocator> allocator_p)
     : allocator(std::move(allocator_p)), layout(allocator->GetLayout()), count(0), data_size(0),
       pinned_row_handles(allocator->GetStlAllocator()), pinned_heap_handles(allocator->GetStlAllocator()) {

@@ -444,7 +444,7 @@ SinkResultType HashedSort::Sink(ExecutionContext &context, DataChunk &input_chun
 	gstate.UpdateLocalPartition(local_grouping, grouping_append, lstate.single_key_tracker.get());
 	local_grouping->Append(*grouping_append, payload_chunk);
 	if (lstate.single_key_tracker) {
-		lstate.single_key_tracker->Update(lstate.group_chunk, hash_vector, *grouping_append, input_chunk.size());
+		lstate.single_key_tracker->Update(lstate.group_chunk, hash_vector, input_chunk.size());
 	}
 
 	return SinkResultType::NEED_MORE_INPUT;

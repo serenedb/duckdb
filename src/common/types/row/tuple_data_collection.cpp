@@ -320,23 +320,18 @@ void TupleDataCollection::Append(DataChunk &new_chunk, vector<column_t> column_i
 
 void TupleDataCollection::Append(TupleDataAppendState &append_state, DataChunk &new_chunk,
                                  const SelectionVector &append_sel, const idx_t append_count) {
-	Append(append_state.pin_state, append_state.chunk_state, new_chunk, append_sel, append_count);
+	TupleDataCollection::ToUnifiedFormat(append_state.chunk_state, new_chunk);
+	AppendUnified(append_state, new_chunk, append_sel, append_count);
 }
 
-void TupleDataCollection::Append(TupleDataPinState &pin_state, TupleDataChunkState &chunk_state, DataChunk &new_chunk,
-                                 const SelectionVector &append_sel, const idx_t append_count) {
-	TupleDataCollection::ToUnifiedFormat(chunk_state, new_chunk);
-	AppendUnified(pin_state, chunk_state, new_chunk, append_sel, append_count);
-}
-
-void TupleDataCollection::AppendUnified(TupleDataPinState &pin_state, TupleDataChunkState &chunk_state,
-                                        DataChunk &new_chunk, const SelectionVector &append_sel,
-                                        const idx_t append_count) {
+void TupleDataCollection::AppendUnified(TupleDataAppendState &append_state, DataChunk &new_chunk,
+                                        const SelectionVector &append_sel, const idx_t append_count) {
 	const idx_t actual_append_count = append_count == DConstants::INVALID_INDEX ? new_chunk.size() : append_count;
 	if (actual_append_count == 0) {
 		return;
 	}
 
+	auto &chunk_state = append_state.chunk_state;
 	if (!layout.AllConstant()) {
 		if (layout.IsSortKeyLayout()) {
 			TupleDataCollection::SortKeyComputeHeapSizes(chunk_state, new_chunk, append_sel, actual_append_count,
@@ -346,8 +341,7 @@ void TupleDataCollection::AppendUnified(TupleDataPinState &pin_state, TupleDataC
 		}
 	}
 
-	Build(pin_state, chunk_state, 0, actual_append_count);
-	FlatVector::SetSize(chunk_state.row_locations, actual_append_count);
+	TakeRows(append_state, actual_append_count);
 	Scatter(chunk_state, new_chunk, append_sel, actual_append_count);
 }
 
@@ -415,14 +409,64 @@ void TupleDataCollection::GetVectorData(const TupleDataChunkState &chunk_state, 
 	}
 }
 
-void TupleDataCollection::Build(TupleDataPinState &pin_state, TupleDataChunkState &chunk_state,
-                                const idx_t append_offset, const idx_t append_count) {
+void TupleDataCollection::TakeRows(TupleDataAppendState &append_state, const idx_t count) {
+	ReleaseLeftBlocks(append_state.pin_state);
+	const auto advance = [&](const idx_t heap_size) {
+		AdvanceCursor(append_state.pin_state, append_state.cursor, heap_size);
+	};
+	auto &cursor = append_state.cursor;
+	auto &chunk_state = append_state.chunk_state;
+	const auto rows = FlatVector::GetDataMutable<data_ptr_t>(chunk_state.row_locations);
+	const auto heaps = FlatVector::GetDataMutable<data_ptr_t>(chunk_state.heap_locations);
+	const auto heap_sizes = FlatVector::GetData<idx_t>(chunk_state.heap_sizes);
+	DispatchHeapAndDestructor(layout, [&](auto heap, auto destructor) {
+		TakeContiguousRows<decltype(heap)::value, decltype(destructor)::value>(layout, cursor, rows, heaps, heap_sizes,
+		                                                                       0, count, advance);
+	});
+	CommitCursor(cursor);
+	FlatVector::SetSize(chunk_state.row_locations, count_t(count));
+}
+
+idx_t TupleDataCollection::CommitCursor(TupleDataCursor &cursor) {
+	if (cursor.row == cursor.row_begin) {
+		return 0;
+	}
+	data_size += cursor.UncommittedBytes();
 	auto &segment = *segments.back();
-	const auto size_before = segment.SizeInBytes();
-	segment.allocator->Build(segment, pin_state, chunk_state, append_offset, append_count);
-	data_size += segment.SizeInBytes() - size_before;
-	count += append_count;
+	const auto committed = segment.allocator->CommitCursor(segment, cursor);
+	count += committed;
 	Verify();
+	return committed;
+}
+
+idx_t TupleDataCollection::AdvanceCursor(TupleDataPinState &pin_state, TupleDataCursor &cursor, const idx_t heap_size) {
+	if (segments.empty()) {
+		segments.emplace_back(stl_allocator->MakeUnsafePtr<TupleDataSegment>(allocator));
+	}
+	const auto committed = CommitCursor(cursor);
+	auto &segment = *segments.back();
+	segment.allocator->AdvanceCursor(segment, pin_state, cursor, heap_size);
+	return committed;
+}
+
+void TupleDataCollection::ReleaseLeftBlocks(TupleDataPinState &pin_state) {
+	if (!segments.empty()) {
+		auto &segment = *segments.back();
+		segment.allocator->ReleaseLeftBlocks(pin_state, segment);
+	}
+}
+
+idx_t TupleDataCollection::FinishAppend(TupleDataPinState &pin_state, TupleDataCursor &cursor) {
+	const auto committed = CommitCursor(cursor);
+	if (!segments.empty()) {
+		FinalizePinState(pin_state, *segments.back());
+	}
+	cursor = TupleDataCursor();
+	return committed;
+}
+
+void TupleDataCollection::FinishAppend(TupleDataAppendState &append_state) {
+	FinishAppend(append_state.pin_state, append_state.cursor);
 }
 
 // LCOV_EXCL_START

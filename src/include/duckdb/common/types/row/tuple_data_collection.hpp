@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/likely.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "duckdb/common/types/row/tuple_data_segment.hpp"
 #include "duckdb/common/types/row/tuple_data_states.hpp"
@@ -132,13 +133,9 @@ public:
 	void Append(TupleDataAppendState &append_state, DataChunk &new_chunk,
 	            const SelectionVector &append_sel = *FlatVector::IncrementalSelectionVector(),
 	            const idx_t append_count = DConstants::INVALID_INDEX);
-	//! Append a DataChunk to this TupleDataCollection using the specified pin and Chunk states
-	void Append(TupleDataPinState &pin_state, TupleDataChunkState &chunk_state, DataChunk &new_chunk,
-	            const SelectionVector &append_sel = *FlatVector::IncrementalSelectionVector(),
-	            const idx_t append_count = DConstants::INVALID_INDEX);
-	//! Append a DataChunk to this TupleDataCollection using the specified pin and Chunk states
+	//! Append a DataChunk to this TupleDataCollection using the specified Append state
 	//! - ToUnifiedFormat has already been called
-	void AppendUnified(TupleDataPinState &pin_state, TupleDataChunkState &chunk_state, DataChunk &new_chunk,
+	void AppendUnified(TupleDataAppendState &append_state, DataChunk &new_chunk,
 	                   const SelectionVector &append_sel = *FlatVector::IncrementalSelectionVector(),
 	                   const idx_t append_count = DConstants::INVALID_INDEX);
 
@@ -156,9 +153,76 @@ public:
 	                                    const SelectionVector &append_sel, const idx_t append_count,
 	                                    const SortKeyType sort_key_type);
 
-	//! Builds out the buffer space for the specified Chunk state
-	void Build(TupleDataPinState &pin_state, TupleDataChunkState &chunk_state, const idx_t append_offset,
-	           const idx_t append_count);
+	void TakeRows(TupleDataAppendState &append_state, idx_t count);
+	idx_t CommitCursor(TupleDataCursor &cursor);
+	idx_t AdvanceCursor(TupleDataPinState &pin_state, TupleDataCursor &cursor, idx_t heap_size);
+	void ReleaseLeftBlocks(TupleDataPinState &pin_state);
+	idx_t FinishAppend(TupleDataPinState &pin_state, TupleDataCursor &cursor);
+	void FinishAppend(TupleDataAppendState &append_state);
+
+	template <class OP>
+	static void DispatchHeapAndDestructor(const TupleDataLayout &layout, OP &&op) {
+		if (layout.AllConstant()) {
+			if (layout.HasDestructor()) {
+				op(std::false_type(), std::true_type());
+			} else {
+				op(std::false_type(), std::false_type());
+			}
+		} else if (layout.HasDestructor()) {
+			op(std::true_type(), std::true_type());
+		} else {
+			op(std::true_type(), std::false_type());
+		}
+	}
+
+	template <bool HEAP, bool DESTRUCTOR, class ADVANCE>
+	static void TakeContiguousRows(const TupleDataLayout &layout, TupleDataCursor &cursor, data_ptr_t rows[],
+	                               data_ptr_t heaps[], const idx_t heap_sizes[], idx_t i, const idx_t end,
+	                               ADVANCE &&advance) {
+		const auto row_width = layout.GetRowWidth();
+		while (i < end) {
+			if (DUCKDB_UNLIKELY(!cursor.HasRoom(HEAP ? heap_sizes[i] : 0))) {
+				advance(HEAP ? heap_sizes[i] : 0);
+			}
+			auto row = cursor.row;
+			auto run_end = end;
+			if (DUCKDB_UNLIKELY(NumericCast<idx_t>(cursor.row_end - row) < (end - i) * row_width)) {
+				run_end = i + NumericCast<idx_t>(cursor.row_end - row) / row_width;
+			}
+			idx_t run_heap_size = 0;
+			if (HEAP) {
+				for (idx_t k = i; k < run_end; k++) {
+					run_heap_size += heap_sizes[k];
+				}
+			}
+			if (run_heap_size == 0) {
+				for (; i < run_end; i++, row += row_width) {
+					rows[i] = row;
+				}
+			} else {
+				auto heap = cursor.heap;
+				const auto heap_end = cursor.heap_end;
+				for (; i < run_end; i++, row += row_width) {
+					if (heap_sizes[i] > NumericCast<idx_t>(heap_end - heap)) {
+						break;
+					}
+					rows[i] = row;
+					heaps[i] = heap;
+					heap += heap_sizes[i];
+				}
+				cursor.heap = heap;
+			}
+			if (DESTRUCTOR) {
+				for (auto state_row = cursor.row; state_row != row; state_row += row_width) {
+					for (const auto aggr_idx : layout.GetAggregateDestructorIndices()) {
+						memset(state_row + layout.GetAggrOffset(aggr_idx), 0,
+						       layout.GetAggregates()[aggr_idx].payload_size);
+					}
+				}
+			}
+			cursor.row = row;
+		}
+	}
 	//! Scatters the given DataChunk to the rows in the specified Chunk state
 	void Scatter(TupleDataChunkState &chunk_state, const DataChunk &new_chunk, const SelectionVector &append_sel,
 	             const idx_t append_count) const;

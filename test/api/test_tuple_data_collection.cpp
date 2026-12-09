@@ -1,5 +1,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/common/radix_partitioning.hpp"
+#include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/types/row/tuple_data_collection.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
@@ -106,5 +108,95 @@ TEST_CASE("Rows with strings appended one at a time take one chunk part", "[api]
 	REQUIRE(scan_state.chunk_state.chunk_parts.size() == 1);
 	for (idx_t i = 0; i < ROW_COUNT; i++) {
 		REQUIRE(result.GetValue(0, i).ToString() == values[i % values.size()]);
+	}
+}
+
+static Value PartitionedRowString(const int64_t value) {
+	if (value % 7 == 0) {
+		return Value();
+	}
+	return Value(value % 3 == 0 ? "short" : "a string longer than twelve bytes " + to_string(value));
+}
+
+static void CheckPartitionedRows(PartitionedTupleData &data, const idx_t radix_bits, const vector<int64_t> &expected) {
+	REQUIRE(data.Count() == expected.size());
+	vector<int64_t> seen;
+	auto &partitions = data.GetPartitions();
+	for (idx_t partition_index = 0; partition_index < partitions.size(); partition_index++) {
+		auto &partition = *partitions[partition_index];
+		TupleDataScanState scan_state;
+		partition.InitializeScan(scan_state);
+		DataChunk result;
+		partition.InitializeScanChunk(scan_state, result);
+		while (partition.Scan(scan_state, result)) {
+			for (idx_t i = 0; i < result.size(); i++) {
+				const auto value = result.GetValue(0, i).GetValue<int64_t>();
+				REQUIRE(Value::NotDistinctFrom(result.GetValue(1, i), PartitionedRowString(value)));
+				const auto hash = result.GetValue(2, i).GetValue<hash_t>();
+				REQUIRE(RadixPartitioning::ApplyMask(hash, radix_bits) == partition_index);
+				seen.push_back(value);
+			}
+		}
+	}
+	std::sort(seen.begin(), seen.end());
+	REQUIRE(seen == expected);
+}
+
+TEST_CASE("Partitioned appends and repartitions put every row into its partition", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &buffer_manager = BufferManager::GetBufferManager(*con.context);
+
+	const vector<LogicalType> types {LogicalType::BIGINT, LogicalType::VARCHAR, LogicalType::HASH};
+	auto layout = make_shared_ptr<TupleDataLayout>();
+	layout->Initialize(types, TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+
+	constexpr idx_t CHUNK_COUNT = 8;
+	vector<unique_ptr<DataChunk>> chunks;
+	for (idx_t chunk_index = 0; chunk_index < CHUNK_COUNT; chunk_index++) {
+		chunks.push_back(make_uniq<DataChunk>());
+		auto &chunk = *chunks.back();
+		chunk.Initialize(Allocator::DefaultAllocator(), types);
+		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+			const auto value = int64_t(chunk_index * STANDARD_VECTOR_SIZE + i);
+			chunk.SetValue(0, i, Value::BIGINT(value));
+			chunk.SetValue(1, i, PartitionedRowString(value));
+			chunk.SetValue(2, i, Value::HASH(Hash(value)));
+		}
+		chunk.SetCardinality(STANDARD_VECTOR_SIZE);
+	}
+	SelectionVector every_other(STANDARD_VECTOR_SIZE);
+	for (idx_t i = 0; i < STANDARD_VECTOR_SIZE / 2; i++) {
+		every_other.set_index(i, i * 2);
+	}
+	vector<int64_t> expected;
+	for (idx_t chunk_index = 0; chunk_index < CHUNK_COUNT; chunk_index++) {
+		const idx_t step = chunk_index % 2 == 0 ? 1 : 2;
+		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i += step) {
+			expected.push_back(int64_t(chunk_index * STANDARD_VECTOR_SIZE + i));
+		}
+	}
+
+	for (const auto properties :
+	     {TupleDataPinProperties::UNPIN_AFTER_DONE, TupleDataPinProperties::KEEP_EVERYTHING_PINNED}) {
+		for (const auto &[radix_bits, repartition_bits] :
+		     vector<pair<idx_t, idx_t>> {{0, 2}, {0, 7}, {0, 10}, {4, 12}, {6, 8}, {7, 9}, {8, 10}, {10, 12}}) {
+			RadixPartitionedTupleData data(buffer_manager, layout, MemoryTag::HASH_TABLE, radix_bits, 2);
+			PartitionedTupleDataAppendState state;
+			data.InitializeAppendState(state, properties);
+			for (idx_t chunk_index = 0; chunk_index < CHUNK_COUNT; chunk_index++) {
+				if (chunk_index % 2 == 0) {
+					data.Append(state, *chunks[chunk_index]);
+				} else {
+					data.Append(state, *chunks[chunk_index], every_other, STANDARD_VECTOR_SIZE / 2);
+				}
+			}
+			data.FlushAppendState(state);
+			CheckPartitionedRows(data, radix_bits, expected);
+
+			RadixPartitionedTupleData repartitioned(buffer_manager, layout, MemoryTag::HASH_TABLE, repartition_bits, 2);
+			data.Repartition(*con.context, repartitioned);
+			CheckPartitionedRows(repartitioned, repartition_bits, expected);
+		}
 	}
 }

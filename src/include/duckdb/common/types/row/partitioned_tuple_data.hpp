@@ -8,10 +8,7 @@
 
 #pragma once
 
-#include "duckdb/common/fixed_size_map.hpp"
-#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/optional_ptr.hpp"
-#include "duckdb/common/perfect_map_set.hpp"
 #include "duckdb/common/types/row/tuple_data_allocator.hpp"
 #include "duckdb/common/types/row/tuple_data_collection.hpp"
 
@@ -20,57 +17,14 @@ namespace duckdb {
 //! Local state for parallel partitioning
 struct PartitionedTupleDataAppendState {
 public:
-	PartitionedTupleDataAppendState() : partition_indices(LogicalType::UBIGINT) {
-	}
-
-public:
-	bool compute_reverse_partition_sel = false;
-
-	Vector partition_indices;
-	SelectionVector partition_sel;
-	SelectionVector reverse_partition_sel;
-
-	static constexpr idx_t MAP_THRESHOLD = 256;
-	perfect_map_t<list_entry_t> partition_entries;
-	fixed_size_map_t<list_entry_t> fixed_partition_entries;
-	unsafe_vector<idx_t> partition_offsets;
-
+	unsafe_vector<TupleDataCursor> cursors;
 	unsafe_vector<TupleDataPinState> partition_pin_states;
+	unsafe_vector<idx_t> advanced_partitions;
 	TupleDataChunkState chunk_state;
 
 	//! Utility Vector for when repartitioning and copying rows straight from one collection to another
 	unique_ptr<Vector> utility_vector;
-
-public:
-	template <bool fixed>
-	typename std::conditional<fixed, fixed_size_map_t<list_entry_t>, perfect_map_t<list_entry_t>>::type &GetMap() {
-		throw NotImplementedException("PartitionedTupleDataAppendState::GetMap for boolean value");
-	}
-
-	optional_idx GetPartitionIndexIfSinglePartition(const bool use_fixed_size_map) {
-		optional_idx result;
-		if (use_fixed_size_map) {
-			if (fixed_partition_entries.size() == 1) {
-				result = fixed_partition_entries.begin().GetKey();
-			}
-		} else {
-			if (partition_entries.size() == 1) {
-				result = partition_entries.begin()->first;
-			}
-		}
-		return result;
-	}
 };
-
-template <>
-inline perfect_map_t<list_entry_t> &PartitionedTupleDataAppendState::GetMap<false>() {
-	return partition_entries;
-}
-
-template <>
-inline fixed_size_map_t<list_entry_t> &PartitionedTupleDataAppendState::GetMap<true>() {
-	return fixed_partition_entries;
-}
 
 enum class PartitionedTupleDataType : uint8_t {
 	INVALID,
@@ -111,13 +65,17 @@ public:
 	            const idx_t append_count = DConstants::INVALID_INDEX);
 	//! Appends a DataChunk to this PartitionedTupleData
 	//! - ToUnifiedFormat has already been called
-	void AppendUnified(PartitionedTupleDataAppendState &state, DataChunk &input,
-	                   const SelectionVector &append_sel = *FlatVector::IncrementalSelectionVector(),
-	                   const idx_t append_count = DConstants::INVALID_INDEX);
-	//! Appends rows to this PartitionedTupleData
-	void Append(PartitionedTupleDataAppendState &state, TupleDataChunkState &input, const idx_t count);
+	virtual void AppendUnified(PartitionedTupleDataAppendState &state, DataChunk &input,
+	                           const SelectionVector &append_sel = *FlatVector::IncrementalSelectionVector(),
+	                           const idx_t append_count = DConstants::INVALID_INDEX) = 0;
+	//! Appends rows of one partition of a PartitionedTupleData with source_partition_count partitions
+	virtual void Append(PartitionedTupleDataAppendState &state, TupleDataChunkState &input, const idx_t count,
+	                    const idx_t source_partition_count) = 0;
 	//! Flushes any remaining data in the append state into this PartitionedTupleData
 	void FlushAppendState(PartitionedTupleDataAppendState &state);
+	void CommitCursors(PartitionedTupleDataAppendState &state);
+	void AdvanceCursor(PartitionedTupleDataAppendState &state, idx_t partition_index, idx_t heap_size);
+	void FinishAppend(PartitionedTupleDataAppendState &state, idx_t partition_index);
 	//! Combine another PartitionedTupleData into this PartitionedTupleData
 	void Combine(PartitionedTupleData &other);
 	//! Resets this PartitionedTupleData
@@ -152,22 +110,6 @@ protected:
 	virtual void InitializeAppendStateInternal(PartitionedTupleDataAppendState &state,
 	                                           TupleDataPinProperties properties) const {
 	}
-	//! Compute the partition indices for this type of partitioning for the input DataChunk and store them in the
-	//! `partition_data` of the local state. If this type creates partitions on the fly (for, e.g., hive), this
-	//! function is also in charge of creating new partitions and mapping the input data to a partition index
-	virtual void ComputePartitionIndices(PartitionedTupleDataAppendState &state, DataChunk &input,
-	                                     const SelectionVector &append_sel, const idx_t append_count) {
-		throw NotImplementedException("ComputePartitionIndices for this type of PartitionedTupleData");
-	}
-	//! Compute partition indices from rows (similar to function above)
-	virtual void ComputePartitionIndices(Vector &row_locations, idx_t append_count, Vector &partition_indices,
-	                                     unique_ptr<Vector> &utility_vector) const {
-		throw NotImplementedException("ComputePartitionIndices for this type of PartitionedTupleData");
-	}
-	//! Maximum partition index (optional)
-	virtual idx_t MaxPartitionIndex() const {
-		return DConstants::INVALID_INDEX;
-	}
 
 	//! Finalize states while repartitioning - useful for unpinning blocks that are no longer needed (optional)
 	virtual void RepartitionFinalizeStates(PartitionedTupleData &old_partitioned_data,
@@ -181,19 +123,7 @@ protected:
 	                     shared_ptr<TupleDataLayout> &layout_ptr, MemoryTag tag, QueryContext context = QueryContext());
 	PartitionedTupleData(PartitionedTupleData &other);
 
-	//! Whether to use fixed size map or regular map
-	bool UseFixedSizeMap() const;
-	//! Builds a selection vector in the Append state for the partitions
-	//! - returns true if everything belongs to the same partition - stores partition index in single_partition_idx
-	void BuildPartitionSel(PartitionedTupleDataAppendState &state, const SelectionVector &append_sel,
-	                       const idx_t append_count) const;
-	template <bool FIXED>
-	static void BuildPartitionSel(PartitionedTupleDataAppendState &state, const SelectionVector &append_sel,
-	                              const idx_t append_count, const idx_t max_partition_idx);
-	//! Builds out the buffer space in the partitions
-	void BuildBufferSpace(PartitionedTupleDataAppendState &state);
-	template <bool FIXED>
-	void BuildBufferSpace(PartitionedTupleDataAppendState &state);
+	void ReleaseLeftBlocks(PartitionedTupleDataAppendState &state);
 	//! Create a collection for a specific a partition
 	unique_ptr<TupleDataCollection> CreatePartitionCollection() {
 		return make_uniq<TupleDataCollection>(buffer_manager, layout_ptr, tag, stl_allocator, context);

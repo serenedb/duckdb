@@ -127,9 +127,25 @@ public:
 
 	void ResetAppendState(PartitionedTupleDataAppendState &state,
 	                      TupleDataPinProperties properties = TupleDataPinProperties::UNPIN_AFTER_DONE) const override;
+	using PartitionedTupleData::Append;
+	void AppendUnified(PartitionedTupleDataAppendState &state, DataChunk &input,
+	                   const SelectionVector &append_sel = *FlatVector::IncrementalSelectionVector(),
+	                   const idx_t append_count = DConstants::INVALID_INDEX) override;
+	void Append(PartitionedTupleDataAppendState &state, TupleDataChunkState &input, const idx_t count,
+	            const idx_t source_partition_count) override;
+
+	static constexpr idx_t PREFETCH_MIN_FANOUT_BITS = 6;
+	static constexpr idx_t PREFETCH_MAX_FANOUT_BITS = 8;
+	static constexpr idx_t PREFETCH_DISTANCE = 8;
 
 private:
 	void Initialize();
+	void TakeRows(PartitionedTupleDataAppendState &state, const hash_t *hashes, const SelectionVector &hash_sel,
+	              const SelectionVector &append_sel, idx_t append_count, const idx_t heap_sizes[], idx_t fanout_bits);
+	template <bool HEAP, bool DESTRUCTOR, bool PREFETCH>
+	void TakeRows(PartitionedTupleDataAppendState &state, data_ptr_t rows[], data_ptr_t heaps[], const hash_t *hashes,
+	              const SelectionVector &hash_sel, const SelectionVector &append_sel, idx_t append_count,
+	              const idx_t heap_sizes[]);
 
 protected:
 	//===--------------------------------------------------------------------===//
@@ -137,13 +153,6 @@ protected:
 	//===--------------------------------------------------------------------===//
 	void InitializeAppendStateInternal(PartitionedTupleDataAppendState &state,
 	                                   TupleDataPinProperties properties) const override;
-	void ComputePartitionIndices(PartitionedTupleDataAppendState &state, DataChunk &input,
-	                             const SelectionVector &append_sel, const idx_t append_count) override;
-	void ComputePartitionIndices(Vector &row_locations, idx_t count, Vector &partition_indices,
-	                             unique_ptr<Vector> &utility_vector) const override;
-	idx_t MaxPartitionIndex() const override {
-		return RadixPartitioning::NumberOfPartitions(radix_bits) - 1;
-	}
 
 	void RepartitionFinalizeStates(PartitionedTupleData &old_partitioned_data,
 	                               PartitionedTupleData &new_partitioned_data, PartitionedTupleDataAppendState &state,

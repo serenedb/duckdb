@@ -1,5 +1,6 @@
 #include "duckdb/common/radix_partitioning.hpp"
 
+#include "duckdb/common/likely.hpp"
 #include "duckdb/common/types/column/partitioned_column_data.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/vector_operations/binary_executor.hpp"
@@ -179,27 +180,18 @@ void RadixPartitionedTupleData::Initialize() {
 
 void RadixPartitionedTupleData::ResetAppendState(PartitionedTupleDataAppendState &state,
                                                  const TupleDataPinProperties properties) const {
-	if (!state.partition_sel.data()) {
-		state.partition_sel.Initialize();
-	}
-	if (!state.reverse_partition_sel.data()) {
-		state.reverse_partition_sel.Initialize();
-	}
-
 	const auto num_partitions = RadixPartitioning::NumberOfPartitions(radix_bits);
 	if (state.partition_pin_states.size() != num_partitions) {
 		state.partition_pin_states.clear();
-		state.partition_pin_states.reserve(num_partitions);
-		for (idx_t i = 0; i < num_partitions; i++) {
-			state.partition_pin_states.emplace_back();
-		}
+		state.partition_pin_states.resize(num_partitions);
 	}
-	for (idx_t i = 0; i < num_partitions; i++) {
-		auto &pin_state = state.partition_pin_states[i];
+	for (auto &pin_state : state.partition_pin_states) {
 		pin_state.row_handles.clear();
 		pin_state.heap_handles.clear();
-		partitions[i]->InitializeAppend(pin_state, properties);
+		pin_state.properties = properties;
 	}
+	state.cursors.assign(num_partitions, TupleDataCursor());
+	state.advanced_partitions.clear();
 
 	if (state.chunk_state.column_ids.empty()) {
 		auto column_count = layout.ColumnCount();
@@ -212,61 +204,119 @@ void RadixPartitionedTupleData::ResetAppendState(PartitionedTupleDataAppendState
 	}
 	state.chunk_state.chunk_lock = nullptr;
 	state.chunk_state.chunk_parts.clear();
-	state.chunk_state.chunk_part_indices.clear();
-
-	if (state.fixed_partition_entries.size() != num_partitions) {
-		state.fixed_partition_entries.resize(num_partitions);
-	}
 }
 
 void RadixPartitionedTupleData::InitializeAppendStateInternal(PartitionedTupleDataAppendState &state,
                                                               const TupleDataPinProperties properties) const {
-	// Init pin state per partition
-	const auto num_partitions = RadixPartitioning::NumberOfPartitions(radix_bits);
-	state.partition_pin_states.reserve(num_partitions);
-	for (idx_t i = 0; i < num_partitions; i++) {
-		state.partition_pin_states.emplace_back();
-		partitions[i]->InitializeAppend(state.partition_pin_states[i], properties);
-	}
-
-	// Init single chunk state
-	auto column_count = layout.ColumnCount();
-	vector<column_t> column_ids;
-	column_ids.reserve(column_count);
-	for (idx_t col_idx = 0; col_idx < column_count; col_idx++) {
-		column_ids.emplace_back(col_idx);
-	}
-	partitions[0]->InitializeChunkState(state.chunk_state, std::move(column_ids));
-
-	// Initialize fixed-size map
-	state.fixed_partition_entries.resize(RadixPartitioning::NumberOfPartitions(radix_bits));
+	ResetAppendState(state, properties);
 }
 
-void RadixPartitionedTupleData::ComputePartitionIndices(PartitionedTupleDataAppendState &state, DataChunk &input,
-                                                        const SelectionVector &append_sel, const idx_t append_count) {
-	D_ASSERT(partitions.size() == RadixPartitioning::NumberOfPartitions(radix_bits));
-	D_ASSERT(skip_bits == 0);
-	RadixBitsSwitch<ComputePartitionIndicesFunctor, void>(radix_bits, input.data[hash_col_idx], state.partition_indices,
-	                                                      input.size(), append_sel, append_count);
+void RadixPartitionedTupleData::AppendUnified(PartitionedTupleDataAppendState &state, DataChunk &input,
+                                              const SelectionVector &append_sel, const idx_t count) {
+	D_ASSERT(state.cursors.size() == partitions.size());
+	D_ASSERT(!layout.IsSortKeyLayout());
+	const auto append_count = count == DConstants::INVALID_INDEX ? input.size() : count;
+	if (append_count == 0) {
+		return;
+	}
+	auto &chunk_state = state.chunk_state;
+	if (!layout.AllConstant()) {
+		TupleDataCollection::ComputeHeapSizes(chunk_state, input, append_sel, append_count);
+	}
+	FlatVector::SetSize(chunk_state.row_locations, count_t(append_count));
+	const auto &hash_format = chunk_state.vector_data[hash_col_idx].unified;
+	TakeRows(state, UnifiedVectorFormat::GetData<hash_t>(hash_format), *hash_format.sel, append_sel, append_count,
+	         FlatVector::GetData<idx_t>(chunk_state.heap_sizes), radix_bits);
+	partitions[0]->Scatter(chunk_state, input, append_sel, append_count);
+	ReleaseLeftBlocks(state);
 }
 
-void RadixPartitionedTupleData::ComputePartitionIndices(Vector &row_locations, idx_t count, Vector &partition_indices,
-                                                        unique_ptr<Vector> &utility_vector) const {
-	if (!utility_vector) {
-		utility_vector = make_uniq<Vector>(LogicalType::HASH);
+void RadixPartitionedTupleData::Append(PartitionedTupleDataAppendState &state, TupleDataChunkState &input,
+                                       const idx_t append_count, const idx_t source_partition_count) {
+	if (append_count == 0) {
+		return;
 	}
-	Vector &intermediate = *utility_vector;
-	intermediate.SetVectorType(VectorType::FLAT_VECTOR);
-	partitions[0]->Gather(row_locations, *FlatVector::IncrementalSelectionVector(), count, hash_col_idx, intermediate,
-	                      *FlatVector::IncrementalSelectionVector(), nullptr);
+	if (!state.utility_vector) {
+		state.utility_vector = make_uniq<Vector>(LogicalType::HASH);
+	}
+	auto &hashes_v = *state.utility_vector;
+	hashes_v.SetVectorType(VectorType::FLAT_VECTOR);
+	const auto &incremental = *FlatVector::IncrementalSelectionVector();
+	partitions[0]->Gather(input.row_locations, incremental, append_count, hash_col_idx, hashes_v, incremental, nullptr);
+	const auto hashes = FlatVector::GetDataMutable<hash_t>(hashes_v);
 	if (skip_bits != 0) {
-		const auto hashes = FlatVector::GetDataMutable<hash_t>(intermediate);
-		for (idx_t i = 0; i < count; i++) {
+		for (idx_t i = 0; i < append_count; i++) {
 			hashes[i] <<= skip_bits;
 		}
 	}
-	RadixBitsSwitch<ComputePartitionIndicesFunctor, void>(radix_bits, intermediate, partition_indices, count,
-	                                                      *FlatVector::IncrementalSelectionVector(), count);
+	FlatVector::SetSize(state.chunk_state.row_locations, count_t(append_count));
+	TakeRows(state, hashes, incremental, incremental, append_count, FlatVector::GetData<idx_t>(input.heap_sizes),
+	         radix_bits - RadixPartitioning::RadixBitsOfPowerOfTwo(source_partition_count));
+	partitions[0]->CopyRows(state.chunk_state, input, incremental, append_count);
+	ReleaseLeftBlocks(state);
+}
+
+void RadixPartitionedTupleData::TakeRows(PartitionedTupleDataAppendState &state, const hash_t *hashes,
+                                         const SelectionVector &hash_sel, const SelectionVector &append_sel,
+                                         const idx_t append_count, const idx_t heap_sizes[], const idx_t fanout_bits) {
+	const auto rows = FlatVector::GetDataMutable<data_ptr_t>(state.chunk_state.row_locations);
+	const auto heaps = FlatVector::GetDataMutable<data_ptr_t>(state.chunk_state.heap_locations);
+	TupleDataCollection::DispatchHeapAndDestructor(layout, [&](auto heap, auto destructor) {
+		constexpr auto HEAP = decltype(heap)::value;
+		constexpr auto DESTRUCTOR = decltype(destructor)::value;
+		if (radix_bits == 0) {
+			const auto advance = [&](const idx_t heap_size) {
+				AdvanceCursor(state, 0, heap_size);
+			};
+			TupleDataCollection::TakeContiguousRows<HEAP, DESTRUCTOR>(layout, state.cursors[0], rows, heaps, heap_sizes,
+			                                                          0, append_count, advance);
+		} else if (fanout_bits >= PREFETCH_MIN_FANOUT_BITS && fanout_bits <= PREFETCH_MAX_FANOUT_BITS) {
+			TakeRows<HEAP, DESTRUCTOR, true>(state, rows, heaps, hashes, hash_sel, append_sel, append_count,
+			                                 heap_sizes);
+		} else {
+			TakeRows<HEAP, DESTRUCTOR, false>(state, rows, heaps, hashes, hash_sel, append_sel, append_count,
+			                                  heap_sizes);
+		}
+	});
+}
+
+template <bool HEAP, bool DESTRUCTOR, bool PREFETCH>
+void RadixPartitionedTupleData::TakeRows(PartitionedTupleDataAppendState &state, data_ptr_t rows[], data_ptr_t heaps[],
+                                         const hash_t *hashes, const SelectionVector &hash_sel,
+                                         const SelectionVector &append_sel, const idx_t append_count,
+                                         const idx_t heap_sizes[]) {
+	const auto row_width = layout.GetRowWidth();
+	const auto bits = radix_bits;
+	const auto &destructor_indices = layout.GetAggregateDestructorIndices();
+	const auto &aggregates = layout.GetAggregates();
+	const auto cursors = state.cursors.data();
+	for (idx_t i = 0; i < append_count; i++) {
+		if (PREFETCH && i + PREFETCH_DISTANCE < append_count) {
+			const auto &ahead = cursors[RadixPartitioning::ApplyMask(
+			    hashes[hash_sel.get_index(append_sel.get_index(i + PREFETCH_DISTANCE))], bits)];
+			__builtin_prefetch(ahead.row, 1);
+			if (HEAP) {
+				__builtin_prefetch(ahead.heap, 1);
+			}
+		}
+		const auto partition_index =
+		    RadixPartitioning::ApplyMask(hashes[hash_sel.get_index(append_sel.get_index(i))], bits);
+		auto &cursor = cursors[partition_index];
+		const auto heap_size = HEAP ? heap_sizes[i] : 0;
+		if (DUCKDB_UNLIKELY(!cursor.HasRoom(heap_size))) {
+			AdvanceCursor(state, partition_index, heap_size);
+		}
+		const auto row = cursor.TakeRow(row_width);
+		rows[i] = row;
+		if (HEAP) {
+			heaps[i] = cursor.TakeHeap(heap_size);
+		}
+		if (DESTRUCTOR) {
+			for (const auto aggr_idx : destructor_indices) {
+				memset(row + layout.GetAggrOffset(aggr_idx), 0, aggregates[aggr_idx].payload_size);
+			}
+		}
+	}
 }
 
 void RadixPartitionedTupleData::RepartitionFinalizeStates(PartitionedTupleData &old_partitioned_data,
@@ -287,11 +337,8 @@ void RadixPartitionedTupleData::RepartitionFinalizeStates(PartitionedTupleData &
 	const auto multiplier = RadixPartitioning::NumberOfPartitions(new_radix_bits - old_radix_bits);
 	const auto from_idx = finished_partition_idx * multiplier;
 	const auto to_idx = from_idx + multiplier;
-	auto &partitions = new_partitioned_data.GetPartitions();
 	for (idx_t partition_index = from_idx; partition_index < to_idx; partition_index++) {
-		auto &partition = *partitions[partition_index];
-		auto &partition_pin_state = state.partition_pin_states[partition_index];
-		partition.FinalizePinState(partition_pin_state);
+		new_partitioned_data.FinishAppend(state, partition_index);
 	}
 }
 
