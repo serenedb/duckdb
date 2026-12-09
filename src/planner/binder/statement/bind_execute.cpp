@@ -146,13 +146,30 @@ BoundStatement Binder::Bind(ExecuteStatement &stmt) {
 		}
 	}
 	if (rebind == RebindQueryInfo::ATTEMPT_TO_REBIND) {
+		auto &stored = *entry->second->plan;
 		Planner prepared_planner(context);
 		prepared_planner.parameter_data = bind_values;
-		prepared_planner.parameter_type_hints = entry->second->plan->parameter_type_hints;
-		prepared = prepared_planner.PrepareSQLStatement(entry->second->plan->unbound_statement->Copy());
-		VerifyResultTypes(stmt, *entry->second->plan, *prepared, bind_values);
-		prepared->parameter_type_hints = entry->second->plan->parameter_type_hints;
+		prepared_planner.parameter_type_hints = stored.parameter_type_hints;
+		prepared = prepared_planner.PrepareSQLStatement(stored.unbound_statement->Copy());
 		rebound_plan = std::move(prepared_planner.plan);
+		if (prepared->types != stored.types && prepared->types.size() == stored.types.size() &&
+		    ResultTypesAreFixed(stored, bind_values)) {
+			auto declared = stored.types;
+			if (!stored.IsCurrent(context)) {
+				Planner generic_planner(context);
+				generic_planner.parameter_type_hints = stored.parameter_type_hints;
+				auto generic = generic_planner.PrepareSQLStatement(stored.unbound_statement->Copy());
+				auto &current = generic->properties.bound_all_parameters ? *generic : *prepared;
+				VerifyResultTypes(stmt, stored, current, bind_values);
+				declared = current.types;
+			}
+			rebound_plan = prepared_planner.binder->CastLogicalOperatorToTypes(prepared->types, declared,
+			                                                                   std::move(rebound_plan));
+			prepared->types = std::move(declared);
+		} else {
+			VerifyResultTypes(stmt, stored, *prepared, bind_values);
+		}
+		prepared->parameter_type_hints = stored.parameter_type_hints;
 		D_ASSERT(prepared->properties.bound_all_parameters);
 		global_binder_state->bound_tables = prepared_planner.binder->global_binder_state->bound_tables;
 	}

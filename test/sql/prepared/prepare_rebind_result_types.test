@@ -1,0 +1,80 @@
+# name: test/sql/prepared/prepare_rebind_result_types.test
+# description: EXECUTE returns the result types the prepared statement declared, also when the parameter values bind narrower types
+# group: [prepared]
+
+statement ok
+CREATE TABLE export_dates(id INTEGER, ts TIMESTAMP)
+
+statement ok
+INSERT INTO export_dates VALUES (1, '2000-02-29 23:54:56.125'), (2, '1999-12-31 12:00:00'), (3, NULL)
+
+statement ok
+PREPARE part AS SELECT date_part($1, ts) AS p FROM export_dates ORDER BY id
+
+statement ok
+PREPARE part_ordered AS SELECT date_part($1, ts) AS p FROM export_dates ORDER BY p LIMIT 2
+
+statement ok
+PREPARE part_rebound AS SELECT date_part($1, ts) AS p, current_schema() IS NOT NULL AS s FROM export_dates ORDER BY id
+
+statement ok
+PREPARE part_id AS SELECT date_part($1, ts) AS p, id FROM export_dates ORDER BY id
+
+query I
+EXECUTE part('hour')
+----
+23.0
+12.0
+NULL
+
+query I
+EXECUTE part('epoch')
+----
+951868496.125
+946641600.0
+NULL
+
+query I
+EXECUTE part_ordered('hour')
+----
+12.0
+23.0
+
+query II
+EXECUTE part_rebound('hour')
+----
+23.0	true
+12.0	true
+NULL	true
+
+statement ok
+CREATE TABLE unrelated(i INTEGER)
+
+query I
+EXECUTE part('hour')
+----
+23.0
+12.0
+NULL
+
+query II
+EXECUTE part_id('hour')
+----
+23.0	1
+12.0	2
+NULL	3
+
+statement ok
+ALTER TABLE export_dates ALTER id TYPE BIGINT
+
+statement error
+EXECUTE part_id('hour')
+----
+cached plan must not change result type
+
+query II
+EXECUTE part_rebound('minute')
+----
+54.0	true
+0.0	true
+NULL	true
