@@ -419,6 +419,9 @@ unique_ptr<FunctionData> BindConcatFunctionInternal(ClientContext &context, Boun
 		}
 		return BindListConcat(context, bound_function, arguments, is_operator);
 	}
+	if (is_operator) {
+		bound_function.SetNullHandling(FunctionNullHandling::DEFAULT_NULL_HANDLING);
+	}
 	if (all_null) {
 		if (is_operator) {
 			SetArgumentType(bound_function, LogicalTypeId::SQLNULL);

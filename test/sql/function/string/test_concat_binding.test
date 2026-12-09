@@ -74,3 +74,51 @@ query I
 select [1] || [2] || [3];
 ----
 [1, 2, 3]
+
+statement ok
+CREATE TABLE concat_null_operands(s VARCHAR, l INTEGER[]);
+
+statement ok
+INSERT INTO concat_null_operands VALUES ('a', [1]), (NULL, NULL);
+
+query TTT
+SELECT NULL || s AS a, s || NULL::VARCHAR || s AS b, typeof(NULL || s) AS c FROM concat_null_operands;
+----
+NULL	NULL	VARCHAR
+NULL	NULL	VARCHAR
+
+query T
+SELECT NULL || l AS a FROM concat_null_operands ORDER BY a NULLS LAST;
+----
+[1]
+NULL
+
+query TT
+EXPLAIN (SQL) SELECT NULL || s AS a, s || NULL::VARCHAR || s AS b FROM concat_null_operands;
+----
+sql	<!REGEX>:.*[|][|].*
+
+query TT
+EXPLAIN (SQL) SELECT NULL || l AS a FROM concat_null_operands;
+----
+sql	<REGEX>:.*[|][|].*
+
+statement ok
+CREATE TABLE concat_outer AS SELECT range AS k FROM range(5);
+
+statement ok
+CREATE TABLE concat_inner AS SELECT range % 3 AS k, 'v' || range AS s FROM range(10);
+
+query II
+SELECT o.k, (SELECT max(i.s) || 'x' FROM concat_inner i WHERE i.k = o.k) FROM concat_outer o ORDER BY o.k;
+----
+0	v9x
+1	v7x
+2	v8x
+3	NULL
+4	NULL
+
+query II
+EXPLAIN SELECT o.k, (SELECT max(i.s) || 'x' FROM concat_inner i WHERE i.k = o.k) FROM concat_outer o;
+----
+physical_plan	<!REGEX>:.*SINGLE.*

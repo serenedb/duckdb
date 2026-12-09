@@ -1113,6 +1113,16 @@ unique_ptr<Expression> FunctionBinder::BindScalarFunction(const ScalarFunctionCa
 	if (probe_nulls && keep_arguments) {
 		FoldConstantInputs(context, *result, false);
 	}
+	if (!probe_nulls && result->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+		auto &function = result->Cast<BoundFunctionExpression>();
+		if (function.Function().GetNullHandling() == FunctionNullHandling::DEFAULT_NULL_HANDLING) {
+			for (auto &child : function.GetChildrenMutable()) {
+				if (FoldsToNull(context, *child, true)) {
+					return make_uniq<BoundConstantExpression>(Value(function.GetReturnType()));
+				}
+			}
+		}
+	}
 	return result;
 }
 
