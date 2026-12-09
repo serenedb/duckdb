@@ -114,8 +114,8 @@ static optional_ptr<LogicalAggregate> GroupLimitAggregate(LogicalOperator &op) {
 		return nullptr;
 	}
 	auto &aggregate = child->Cast<LogicalAggregate>();
-	if (aggregate.group_limit.limit.IsValid() ||
-	    !GroupedAggregateData::CanLimitGroups(aggregate.groups, aggregate.expressions, aggregate.grouping_sets,
+	D_ASSERT(!aggregate.group_limit.limit.IsValid());
+	if (!GroupedAggregateData::CanLimitGroups(aggregate.groups, aggregate.expressions, aggregate.grouping_sets,
 	                                          !aggregate.grouping_functions.empty()) ||
 	    !GroupedAggregateData::SortKeysMatchValues(aggregate.groups)) {
 		return nullptr;
