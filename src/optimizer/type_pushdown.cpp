@@ -47,7 +47,13 @@ static bool IsPassthrough(const LogicalProjection &projection) {
 	return true;
 }
 
-void FindGetsAndProjections(LogicalOperator &op, Analyses &analyses, Projections &projections) {
+static bool ReadsThroughExpressions(const LogicalOperator &op) {
+	return op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+	       op.type == LogicalOperatorType::LOGICAL_PROJECTION;
+}
+
+static void FindGetsAndProjections(LogicalOperator &op, optional_ptr<const LogicalOperator> parent, Analyses &analyses,
+                                   Projections &projections, bool computing) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_GET: {
 		if (auto &get = op.Cast<LogicalGet>(); get.function.projection_expression_pushdown != nullptr) {
@@ -59,7 +65,8 @@ void FindGetsAndProjections(LogicalOperator &op, Analyses &analyses, Projections
 		LogicalProjection &projection = op.Cast<LogicalProjection>();
 		D_ASSERT(projection.children.size() == 1);
 		auto &child = *projection.children[0];
-		if (!IsPassthrough(projection)) {
+		const bool computes = computing && parent && ReadsThroughExpressions(*parent);
+		if (computes ? projection.expressions.empty() : !IsPassthrough(projection)) {
 			break;
 		}
 
@@ -86,8 +93,12 @@ void FindGetsAndProjections(LogicalOperator &op, Analyses &analyses, Projections
 	}
 
 	for (auto &child : op.children) {
-		FindGetsAndProjections(*child, analyses, projections);
+		FindGetsAndProjections(*child, &op, analyses, projections, computing);
 	}
+}
+
+void FindGetsAndProjections(LogicalOperator &op, Analyses &analyses, Projections &projections, bool computing) {
+	FindGetsAndProjections(op, nullptr, analyses, projections, computing);
 }
 
 optional<GetBinding> Resolve(ColumnBinding binding, Analyses &analyses, const Projections &projections) {

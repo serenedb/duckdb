@@ -104,19 +104,14 @@ unique_ptr<LogicalOperator> ScalarFnPushdown::Optimize(unique_ptr<LogicalOperato
 }
 
 void ScalarFnCollect::VisitOperator(LogicalOperator &op) {
-	/*
-	 * Logical projection expressions are columns which reference underlying
-	 * GETs. Don't process them, as they would add conflicts for every column
-	 * used in projection. Example: PROJECTION(col) -> GET(col). We don't want
-	 * to visit BoundColumnRefExpression in PROJECTION to avoid registering a
-	 * non-existent conflict.
-	 *
-	 * However, ScalarFnReplace will visit them because we need to update their
-	 * types if pushdown succeeded.
-	 */
 	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION &&
 	    projections.count(op.Cast<LogicalProjection>().table_index)) {
 		VisitOperatorChildren(op);
+		for (auto &expr : op.expressions) {
+			if (expr->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+				VisitExpression(&expr);
+			}
+		}
 		return;
 	}
 	LogicalOperatorVisitor::VisitOperator(op);
@@ -160,6 +155,7 @@ unique_ptr<Expression> ScalarFnCollect::VisitReplace(BoundFunctionExpression &ex
 		// there already is a conflict.
 		it->second = nullptr;
 	}
+	binding->analysis.candidates.insert(&expr);
 
 	return std::move(*ptr);
 }
@@ -221,6 +217,9 @@ unique_ptr<Expression> ScalarFnReplace::VisitReplace(BoundFunctionExpression &ex
 	const auto &[analysis, column_index, projection, projection_column_index] = *binding;
 	if (!CanPushdownColumn(analysis, column_index)) {
 		return std::move(*ptr);
+	}
+	if (!analysis.candidates.count(&expr)) {
+		return nullptr;
 	}
 
 	const LogicalType return_type = analysis.get.returned_types[analysis.StorageIndex(column_index)];

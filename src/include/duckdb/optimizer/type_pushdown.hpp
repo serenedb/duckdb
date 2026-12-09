@@ -33,6 +33,7 @@ struct GetAnalysis {
 	 * or without expression in the query plan.
 	 */
 	unordered_map<ProjectionIndex, const Expression *> col_to_expr;
+	unordered_set<const Expression *> candidates;
 	vector<GetFilter> filters;
 
 	idx_t StorageIndex(ProjectionIndex idx) const;
@@ -65,6 +66,8 @@ using Projections = unordered_map<TableIndex, LogicalProjection *>;
  * record in "analyses.conflicts"
  */
 struct CastCollect final : LogicalOperatorVisitor {
+	static constexpr bool COMPUTING_PROJECTIONS = false;
+
 	Analyses &analyses;
 	const Projections &projections;
 	// Casts that are direct outputs of a clean projection over a GET. Only these
@@ -92,7 +95,7 @@ struct CastReplace final : LogicalOperatorVisitor {
 	unique_ptr<Expression> VisitReplace(BoundFunctionExpression &expr, unique_ptr<Expression> *ptr) override;
 };
 
-void FindGetsAndProjections(LogicalOperator &op, Analyses &analyses, Projections &aliases);
+void FindGetsAndProjections(LogicalOperator &op, Analyses &analyses, Projections &aliases, bool computing);
 
 struct GetBinding {
 	GetAnalysis &analysis;
@@ -148,7 +151,7 @@ template <class Collect, class Replace>
 unique_ptr<LogicalOperator> PushdownOptimize(ClientContext &context, unique_ptr<LogicalOperator> op) {
 	Analyses analyses;
 	Projections projections;
-	FindGetsAndProjections(*op, analyses, projections);
+	FindGetsAndProjections(*op, analyses, projections, Collect::COMPUTING_PROJECTIONS);
 	if (analyses.empty()) {
 		return op;
 	}

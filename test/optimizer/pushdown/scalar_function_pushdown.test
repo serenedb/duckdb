@@ -692,6 +692,40 @@ SELECT octet_length(filename) > 0, octet_length(s) FROM '{TEST_DIR}/scalar_fn_vi
 ----
 true	3
 
+statement ok
+COPY (SELECT 'abc' || i AS s, repeat('x', i::INTEGER) AS t FROM range(5) r(i)) TO '{TEST_DIR}/scalar_fn_cse.parquet' (FORMAT PARQUET);
+
+query II
+EXPLAIN SELECT sum(octet_length(s)), count(octet_length(s)), sum(octet_length(t)) FROM '{TEST_DIR}/scalar_fn_cse.parquet';
+----
+physical_plan	<!REGEX>:.*octet_length.*
+
+query III
+SELECT sum(octet_length(s)), count(octet_length(s)), sum(octet_length(t)) FROM '{TEST_DIR}/scalar_fn_cse.parquet';
+----
+20	5	10
+
+query II
+EXPLAIN SELECT s, octet_length(s) FROM '{TEST_DIR}/scalar_fn_cse.parquet'
+UNION ALL SELECT s, octet_length(s) FROM '{TEST_DIR}/scalar_fn_cse.parquet';
+----
+physical_plan	<REGEX>:.*octet_length.*
+
+query TI
+SELECT s, octet_length(s) FROM '{TEST_DIR}/scalar_fn_cse.parquet'
+UNION ALL SELECT s, octet_length(s) FROM '{TEST_DIR}/scalar_fn_cse.parquet' ORDER BY ALL;
+----
+abc0	4
+abc0	4
+abc1	4
+abc1	4
+abc2	4
+abc2	4
+abc3	4
+abc3	4
+abc4	4
+abc4	4
+
 query I
 SELECT s FROM read_parquet('{TEST_DIR}/0*_scalar_fn_blob_first.parquet') ORDER BY ALL;
 ----
