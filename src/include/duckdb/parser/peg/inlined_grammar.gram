@@ -771,7 +771,7 @@ UnreservedKeyword <- 'ABORT' /
 'ZONE'
 AlterStatement <- 'ALTER' AlterOptions
 
-AlterOptions <- AlterSetSchemaStmt / AlterRoutineSetSchemaStmt / AlterTableStmt / AlterViewStmt / AlterIndexStmt / AlterFunctionStmt / AlterFunctionAttributesStmt / AlterSequenceStmt / AlterDatabaseStmt / AlterDatabaseConfigStmt / AlterDatabaseOptionsStmt / AlterSchemaStmt / AlterJobStmt
+AlterOptions <- AlterSetSchemaStmt / AlterRoutineSetSchemaStmt / AlterTableStmt / AlterViewStmt / AlterIndexStmt / AlterFunctionStmt / AlterFunctionAttributesStmt / AlterSequenceStmt / AlterDatabaseStmt / AlterDatabaseConfigStmt / AlterDatabaseOptionsStmt / AlterSchemaStmt / AlterJobStmt / AlterDomainStmt
 
 AlterSetSchemaStmt <- SetSchemaEntryType IfExists? BaseTableName 'SET' 'SCHEMA' ColId
 SetSchemaEntryType <- CommentTable / CommentView / CommentSequence / CommentType / CommentMacroTable / CommentMacro /
@@ -861,6 +861,22 @@ AlterDatabaseStmt <- 'DATABASE' IfExists? Identifier 'SET' 'ALIAS' 'TO' Identifi
 AlterDatabaseConfigStmt <- 'DATABASE' ColId AlterRoleConfig
 AlterDatabaseOptionsStmt <- 'DATABASE' ColId 'WITH'? DatabaseOption+
 
+AlterDomainStmt <- 'DOMAIN' QualifiedName AlterDomainAction
+AlterDomainAction <- DomainSetDefault / DomainDropDefault / DomainSetNotNull / DomainDropNotNull /
+        AddDomainConstraint / DomainDropConstraint / DomainRenameConstraint / ValidateConstraint / DomainRename /
+        DomainSetSchema
+DomainSetDefault <- 'SET' 'DEFAULT' Expression
+DomainDropDefault <- 'DROP' 'DEFAULT'
+DomainSetNotNull <- 'SET' 'NOT' 'NULL'
+DomainDropNotNull <- 'DROP' 'NOT' 'NULL'
+DomainDropConstraint <- 'DROP' 'CONSTRAINT' IfExists? ConstraintName DropBehavior?
+DomainRenameConstraint <- 'RENAME' 'CONSTRAINT' ConstraintName 'TO' ConstraintName
+DomainRename <- 'RENAME' 'TO' ColIdOrString
+DomainSetSchema <- 'SET' 'SCHEMA' ColId
+AddDomainConstraint <- 'ADD' DomainConstraint NotValid?
+NotValid <- 'NOT' 'VALID'
+ValidateConstraint <- 'VALIDATE' 'CONSTRAINT' ConstraintName
+
 AnalyzeStatement <- AnalyzeKeyword AnalyzeVerbose? AnalyzeTarget?
 AnalyzeTarget <- BaseTableName NameList?
 AnalyzeVerbose <- 'VERBOSE'
@@ -884,8 +900,8 @@ CommentTarget <- DottedIdentifier / CommentStringLiteralIdentifier
 CommentStringLiteralIdentifier <- StringLiteralIdentifier
 
 CommentOnType <-    CommentTable / CommentSequence / CommentMacroTable / CommentMacro /
-                    CommentView / CommentDatabase / CommentIndex / CommentSchema / CommentType / CommentColumn /
-                    CommentRole
+                    CommentView / CommentDatabase / CommentIndex / CommentSchema / CommentType / CommentDomain /
+                    CommentColumn / CommentRole
 
 CommentTable <- 'TABLE'
 CommentSequence <- 'SEQUENCE'
@@ -896,6 +912,7 @@ CommentDatabase <- 'DATABASE'
 CommentIndex <- 'INDEX'
 CommentSchema <- 'SCHEMA'
 CommentType <- 'TYPE'
+CommentDomain <- 'DOMAIN'
 CommentColumn <- 'COLUMN'
 CommentRole <- 'ROLE'
 
@@ -994,6 +1011,12 @@ DatabaseConnectionLimit <- 'CONNECTION' 'LIMIT' '='? '-'? NumberLiteral
 DatabaseAllowConnections <- 'ALLOW_CONNECTIONS' '='? OptionBool
 DropDatabaseStatement <- 'DROP' 'DATABASE' IfExists? CatalogName DropDatabaseForce? DropBehavior?
 DropDatabaseForce <- '(' 'FORCE' ')'
+
+CreateDomainStmt <- 'DOMAIN' QualifiedName 'AS'? Type DomainClause*
+DomainClause <- DomainConstraint / DefaultValue / ColumnCollation
+DomainConstraint <- NamedDomainConstraint / DomainConstraintElement
+NamedDomainConstraint <- ConstraintNameClause DomainConstraintElement
+DomainConstraintElement <- NotNullConstraint / CheckConstraint
 
 CreateIndexStmt <- UniqueIndex? 'INDEX' IfNotExists? IndexName? 'ON' BaseTableName IndexType? IndexColumns WithList? TablespaceClause? WhereClause?
 
@@ -1152,7 +1175,7 @@ SubscriptionOwnerAction <- 'OWNER' 'TO' OwnerRoleSpec
 SubscriptionSetOptions <- 'SET' Parens(List(SubscriptionOption))
 
 CreateStatement <- 'CREATE' OrReplace? Temporary? CreateStatementVariation
-CreateStatementVariation <- CreateTableStmt / CreateMacroStmt / CreateSequenceStmt / CreateTypeStmt / CreateSchemaStmt / CreateViewStmt / CreateIndexStmt / CreateSecretStmt / CreateTriggerStmt / CreateJobStmt
+CreateStatementVariation <- CreateTableStmt / CreateMacroStmt / CreateSequenceStmt / CreateTypeStmt / CreateSchemaStmt / CreateViewStmt / CreateIndexStmt / CreateSecretStmt / CreateTriggerStmt / CreateJobStmt / CreateDomainStmt
 OrReplace <- 'OR' 'REPLACE'
 Temporary <- Persistent / TempPersistent / TemporaryPersistent
 Persistent <- 'PERSISTENT'
@@ -1388,6 +1411,7 @@ DropEntries <-
 	DropSequence /
 	DropCollation /
 	DropType /
+	DropDomain /
 	DropSecret /
 	DropTrigger /
 	DropJob
@@ -1408,6 +1432,7 @@ CatalogReservedSchemaIndex <- CatalogQualification ReservedSchemaQualification R
 DropSequence <- 'SEQUENCE' IfExists? List(QualifiedSequenceName)
 DropCollation <- 'COLLATION' IfExists? List(CollationName)
 DropType <- 'TYPE' IfExists? List(QualifiedTypeName)
+DropDomain <- 'DOMAIN' IfExists? List(QualifiedTypeName)
 DropSecret <- Temporary? 'SECRET' IfExists? SecretName DropSecretStorage?
 
 TableOrView <- CommentTable / CommentView / MaterializedViewEntry
@@ -2114,7 +2139,7 @@ OwnerRoutineTarget <- GrantRoutineKind RoutineSignature
 OwnerUnqualifiedTarget <- OwnerUnqualifiedObjType ColId
 OwnerUnqualifiedObjType <- 'SERVER' / 'DATABASE' / 'TABLESPACE'
 OwnerNamedTarget <- OwnerObjectType IfExists? QualifiedName
-OwnerObjectType <- TextSearchDictionaryObjType / 'TABLE' / 'VIEW' / 'SEQUENCE' / 'SCHEMA' / 'TYPE' / 'JOB'
+OwnerObjectType <- TextSearchDictionaryObjType / 'TABLE' / 'VIEW' / 'SEQUENCE' / 'SCHEMA' / 'TYPE' / 'DOMAIN' / 'JOB'
 TextSearchDictionaryObjType <- 'TEXT' 'SEARCH' 'DICTIONARY'
 OwnerRoleSpec <- 'CURRENT_USER' / 'SESSION_USER' / 'CURRENT_ROLE' / ColId
 ReassignOwnedStatement <- 'REASSIGN' 'OWNED' 'BY' List(OwnerRoleSpec) 'TO' OwnerRoleSpec

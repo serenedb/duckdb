@@ -233,6 +233,7 @@ CreateStatement:
     - CreateViewStmt
     - CreateTriggerStmt
     - CreateJobStmt
+    - CreateDomainStmt
 
 DropStatement:
   type: "unique_ptr<DropStatement>"
@@ -250,6 +251,7 @@ DropStatement:
     - DropSecret
     - DropTrigger
     - DropJob
+    - DropDomain
 
 AlterInfo:
   type: "unique_ptr<AlterInfo>"
@@ -277,6 +279,18 @@ AlterInfo:
     - AlterJobSuspend
     - AlterJobResume
     - AlterJobSetSchedule
+    - AlterDomainStmt
+    - AlterDomainAction
+    - DomainSetDefault
+    - DomainDropDefault
+    - DomainSetNotNull
+    - DomainDropNotNull
+    - DomainDropConstraint
+    - DomainRenameConstraint
+    - DomainRename
+    - DomainSetSchema
+    - AddDomainConstraint
+    - ValidateConstraint
 
 AlterTableInfo:
   type: "unique_ptr<AlterTableInfo>"
@@ -1387,6 +1401,7 @@ Bool:
     - WithRule
     - WithoutRule
     - DropDatabaseForce
+    - NotValid
 
 
 Int64:
@@ -1456,6 +1471,10 @@ ColumnConstraintEntry:
     - ForeignKeyConstraint
     - ColumnCollation
     - ColumnCompression
+    - DomainClause
+    - DomainConstraint
+    - NamedDomainConstraint
+    - DomainConstraintElement
 
 AnalyzeTarget:
   type: "AnalyzeTarget"
@@ -1483,6 +1502,7 @@ CatalogType:
     - CommentIndex
     - CommentSchema
     - CommentType
+    - CommentDomain
     - CommentColumn
     - CommentRole
     - TableOrView

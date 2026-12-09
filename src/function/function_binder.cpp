@@ -3,8 +3,10 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp"
 #include "duckdb/catalog/permissions.hpp"
+#include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -1322,6 +1324,17 @@ static void HandleCollations(ClientContext &context, BoundSimpleFunction &bound_
 	}
 }
 
+static void HandleDomains(const LogicalType &declared_return_type, BoundSimpleFunction &bound_function) {
+	if (ExtensionTypeInfo::GetBaseOid(declared_return_type).IsValid() ||
+	    !ExtensionTypeInfo::GetBaseOid(bound_function.GetReturnType()).IsValid()) {
+		return;
+	}
+	bound_function.SetReturnType(TypeCatalogEntry::WithoutDomain(bound_function.GetReturnType()));
+	for (auto &argument : bound_function.GetArguments()) {
+		argument = TypeCatalogEntry::StripDomains(argument);
+	}
+}
+
 static void InferTemplateType(ClientContext &context, const LogicalType &source, const LogicalType &target,
                               case_insensitive_map_t<vector<LogicalType>> &bindings, const Expression &current_expr,
                               const BoundSimpleFunction &function) {
@@ -1705,6 +1718,7 @@ FunctionBinder::ResolveFunction(shared_ptr<const ScalarFunction> function_p, vec
 	}
 
 	HandleCollations(context, bound_function, bound_function.GetProperties(), arguments);
+	HandleDomains(function.GetReturnType(), bound_function);
 	bound_function.SetLogicalReturnType(bound_function.GetReturnType());
 
 	// check if we need to add casts to the children
@@ -1792,6 +1806,7 @@ FunctionBinder::ResolveFunction(shared_ptr<const AggregateFunction> function_p,
 	}
 
 	CheckTemplateTypesResolved(bound_function);
+	HandleDomains(function.GetReturnType(), bound_function);
 	bound_function.SetLogicalReturnType(bound_function.GetReturnType());
 
 	// check if we need to add casts to the children
@@ -1882,6 +1897,7 @@ FunctionBinder::ResolveFunction(shared_ptr<const WindowFunction> function_p, vec
 	}
 
 	CheckTemplateTypesResolved(bound_function);
+	HandleDomains(function.GetReturnType(), bound_function);
 	for (idx_t i = 0; i < argument_types.size() && i < bound_function.GetArguments().size(); i++) {
 		if (!argument_types[i].IsComplete() && bound_function.GetArguments()[i].IsComplete()) {
 			logical_arguments[i] = bound_function.GetArguments()[i];

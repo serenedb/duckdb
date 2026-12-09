@@ -29,6 +29,7 @@
 #include "duckdb/parser/parsed_data/alter_job_info.hpp"
 #include "duckdb/parser/parsed_data/alter_tablespace_info.hpp"
 #include "duckdb/parser/parsed_data/alter_subscription_info.hpp"
+#include "duckdb/parser/parsed_data/alter_domain_info.hpp"
 
 namespace duckdb {
 
@@ -120,6 +121,9 @@ unique_ptr<ParseInfo> AlterInfo::Deserialize(Deserializer &deserializer) {
 		break;
 	case AlterType::ALTER_DATABASE_SETTINGS:
 		result = AlterDatabaseSettingsInfo::Deserialize(deserializer);
+		break;
+	case AlterType::ALTER_DOMAIN:
+		result = AlterDomainInfo::Deserialize(deserializer);
 		break;
 	case AlterType::ALTER_INDEX:
 		result = AlterIndexInfo::Deserialize(deserializer);
@@ -470,6 +474,29 @@ unique_ptr<AlterInfo> AlterDatabaseSettingsInfo::Deserialize(Deserializer &deser
 	deserializer.ReadPropertyWithDefault<bool>(307, "set_allow_connections", result->set_allow_connections);
 	deserializer.ReadPropertyWithExplicitDefault<bool>(308, "allow_connections", result->allow_connections, true);
 	deserializer.ReadPropertyWithDefault<bool>(309, "all_roles", result->all_roles);
+	return std::move(result);
+}
+
+void AlterDomainInfo::Serialize(Serializer &serializer) const {
+	AlterInfo::Serialize(serializer);
+	serializer.WriteProperty<AlterDomainType>(300, "alter_domain_type", alter_domain_type);
+	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(301, "default_value", default_value, nullptr);
+	serializer.WritePropertyWithDefault<unique_ptr<Constraint>>(302, "constraint", constraint, nullptr);
+	serializer.WritePropertyWithDefault<string>(303, "constraint_name", constraint_name, string());
+	serializer.WritePropertyWithDefault<string>(304, "new_constraint_name", new_constraint_name, string());
+	serializer.WritePropertyWithDefault<bool>(305, "constraint_if_exists", constraint_if_exists, false);
+	serializer.WritePropertyWithDefault<Identifier>(306, "new_name", new_name, Identifier());
+}
+
+unique_ptr<AlterInfo> AlterDomainInfo::Deserialize(Deserializer &deserializer) {
+	auto result = duckdb::unique_ptr<AlterDomainInfo>(new AlterDomainInfo());
+	deserializer.ReadProperty<AlterDomainType>(300, "alter_domain_type", result->alter_domain_type);
+	deserializer.ReadPropertyWithExplicitDefault<unique_ptr<ParsedExpression>>(301, "default_value", result->default_value, nullptr);
+	deserializer.ReadPropertyWithExplicitDefault<unique_ptr<Constraint>>(302, "constraint", result->constraint, nullptr);
+	deserializer.ReadPropertyWithExplicitDefault<string>(303, "constraint_name", result->constraint_name, string());
+	deserializer.ReadPropertyWithExplicitDefault<string>(304, "new_constraint_name", result->new_constraint_name, string());
+	deserializer.ReadPropertyWithExplicitDefault<bool>(305, "constraint_if_exists", result->constraint_if_exists, false);
+	deserializer.ReadPropertyWithExplicitDefault<Identifier>(306, "new_name", result->new_name, Identifier());
 	return std::move(result);
 }
 
