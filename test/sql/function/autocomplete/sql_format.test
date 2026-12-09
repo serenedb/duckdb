@@ -820,6 +820,12 @@ FROM t$$
 ----
 true
 
+query I
+SELECT duckdb_format_sql('SELECT a::TUPLE(x INTEGER), CAST(b AS TUPLE(y VARCHAR)), c::STRUCT(z INTEGER) FROM t') = $$SELECT a::TUPLE(x INTEGER), CAST(b AS TUPLE(y VARCHAR)), c::STRUCT(z INTEGER)
+FROM t$$
+----
+true
+
 # ══ Long Parenthesized Lists ═══════════════════════════════════════════
 
 # ── Long REPLACE argument list is expanded to one value per line ─────────────
