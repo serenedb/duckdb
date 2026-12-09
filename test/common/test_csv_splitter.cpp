@@ -1979,6 +1979,44 @@ TEST_CASE("Row counts of inputs that end at a block boundary match the byte stat
 	REQUIRE(trailing_empty > 0);
 }
 
+TEST_CASE("A multi-byte delimiter never matches bytes past the input's end", "[csv]") {
+	CSVReaderOptions options;
+	for (const bool strict : {false, true}) {
+		for (const auto &delimiter :
+		     {string("BA"), string("BAA"), string("BAAA"), string("B\0", 2), string("B\0\0", 3)}) {
+			CSVStateMachineOptions machine_options(delimiter, '"', '\0', '\0', NewLineIdentifier::NOT_SET, strict);
+			CSVStateMachine machine(options, machine_options);
+			const auto grammar = MakeReferenceGrammar(machine);
+			for (const auto &input :
+			     {string("\"AAA\"BB"), string("x,yB"), string(60, 'x') + "B", string(CSV_BLOCK_BYTES - 1, 'x') + "B",
+			      string(2 * CSV_BLOCK_BYTES - 1, 'x') + "B"}) {
+				const auto expected = CountReference(FixedGrammar(grammar), input);
+				const string buffer = input + delimiter.substr(1) + string(CSV_BLOCK_BYTES, 'A');
+				RowLexer lexer(RowDialect::DuckDB(grammar), 1, idx_t(1) << 20, false);
+				RowCursor cursor;
+				lexer.Start(cursor, 0, true, false);
+				cursor.file_start = true;
+				vector<RowCount> rows;
+				RowShapes shapes {rows, NumericLimits<idx_t>::Maximum()};
+				lexer.CountRows(cursor, buffer.data(), 0, input.size(), true, shapes);
+				lexer.FinishCount(cursor, rows);
+				string actual_rows;
+				string expected_rows;
+				for (auto &row : rows) {
+					actual_rows += DescribeCount(row);
+				}
+				for (auto &row : expected.rows) {
+					expected_rows += DescribeCount(row);
+				}
+				INFO("delimiter=" << delimiter << " strict=" << strict << " input=" << input);
+				REQUIRE(actual_rows == expected_rows);
+				REQUIRE(cursor.invalid == expected.invalid);
+				REQUIRE(cursor.unterminated == expected.unterminated);
+			}
+		}
+	}
+}
+
 static void LexLikeTheByteStateMachine(string (*generate)(std::mt19937_64 &, const FuzzDialect &),
                                        idx_t max_piece_blocks = 16, idx_t share = 1) {
 	CSVReaderOptions options;
