@@ -909,4 +909,8 @@ optional_ptr<CatalogEntry> ExpressionBinder::GetCatalogEntry(AclMode use, const 
 	return binder.GetCatalogEntry(use, lookup_info, on_entry_not_found);
 }
 
+optional_ptr<CatalogEntry> ExpressionBinder::ProbeCatalogEntry(const EntryLookupInfo &lookup_info) {
+	return Catalog::Find(binder.EntryRetriever(), lookup_info, OnEntryNotFound::RETURN_NULL).entry;
+}
+
 } // namespace duckdb
