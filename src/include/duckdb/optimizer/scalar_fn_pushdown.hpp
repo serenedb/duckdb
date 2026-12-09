@@ -12,6 +12,8 @@
 namespace duckdb {
 
 struct ScalarFnCollect final : LogicalOperatorVisitor {
+	static constexpr bool COMPUTING_PROJECTIONS = true;
+
 	Analyses &analyses;
 	const Projections &projections;
 	unordered_map<const GetAnalysis *, unordered_set<ProjectionIndex>> null_checked;
