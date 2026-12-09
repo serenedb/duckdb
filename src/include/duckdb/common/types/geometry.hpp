@@ -400,10 +400,10 @@ public:
 	//! Get legacy geometry type (pre v1.5)
 	static LogicalType GetSpatialGeometryType();
 
-	//! Convert from WKT, returns false and sets error_message if the text is not valid WKT
+	//! Convert from WKT or the hexadecimal form of WKB, returns false and sets error_message if the text is neither
 	DUCKDB_API static bool TryFromString(const string_t &wkt_text, string_t &result, StringHeap &heap,
 	                                     string &error_message);
-	//! Convert from WKT
+	//! Convert from WKT or the hexadecimal form of WKB
 	DUCKDB_API static bool FromString(const string_t &wkt_text, string_t &result, StringHeap &heap, bool strict,
 	                                  QueryLocation query_location);
 	DUCKDB_API static bool FromString(const string_t &wkt_text, string_t &result, Vector &result_vector, bool strict);

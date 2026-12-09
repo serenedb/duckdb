@@ -4,6 +4,7 @@
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/types/geometry.hpp"
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/types/vector.hpp"
@@ -1104,10 +1105,36 @@ static bool TryParseWKT(TextReader &reader, string_t &result, StringHeap &heap, 
 	return true;
 }
 
+static bool TryParseHexWKB(const string_t &text, string_t &result, StringHeap &heap) {
+	const auto data = text.GetData();
+	if (text.GetSize() % 2 != 0) {
+		return false;
+	}
+	string wkb(text.GetSize() / 2, '\0');
+	for (idx_t i = 0; i < wkb.size(); i++) {
+		const auto high = Blob::HexValue(data[2 * i]);
+		const auto low = Blob::HexValue(data[2 * i + 1]);
+		if (high < 0 || low < 0) {
+			return false;
+		}
+		wkb[i] = static_cast<char>(high << 4 | low);
+	}
+	return Geometry::FromBinary(string_t(wkb.data(), UnsafeNumericCast<uint32_t>(wkb.size())), result, heap, false);
+}
+
+static bool TryParseText(const string_t &text, TextReader &reader, string_t &result, StringHeap &heap,
+                         bool &trailing_text) {
+	if (text.GetSize() > 0 && text.GetData()[0] == '0') {
+		trailing_text = false;
+		return TryParseHexWKB(text, result, heap) || reader.SetError("Invalid hexadecimal WKB");
+	}
+	return TryParseWKT(reader, result, heap, trailing_text);
+}
+
 bool Geometry::TryFromString(const string_t &wkt_text, string_t &result, StringHeap &heap, string &error_message) {
 	TextReader reader(wkt_text.GetData(), static_cast<uint32_t>(wkt_text.GetSize()));
 	bool trailing_text;
-	if (!TryParseWKT(reader, result, heap, trailing_text)) {
+	if (!TryParseText(wkt_text, reader, result, heap, trailing_text)) {
 		error_message = reader.GetErrorMessage();
 		return false;
 	}
@@ -1119,7 +1146,7 @@ bool Geometry::FromString(const string_t &wkt_text, string_t &result, StringHeap
 	TextReader reader(wkt_text.GetData(), static_cast<uint32_t>(wkt_text.GetSize()));
 	reader.SetQueryLocation(query_location);
 	bool trailing_text;
-	if (TryParseWKT(reader, result, heap, trailing_text)) {
+	if (TryParseText(wkt_text, reader, result, heap, trailing_text)) {
 		return true;
 	}
 	if (trailing_text && !strict) {
