@@ -51,6 +51,8 @@ void PhysicalSet::SetExtensionVariable(ClientContext &context, ExtensionOption &
 	}
 
 	Value target_value = value.CastAs(context, extension_option.type);
+	context.OnSettingChange(name.GetIdentifierName(), effective_scope,
+	                        SessionValue(context, name, extension_option.setting_index));
 	if (extension_option.set_function) {
 		extension_option.set_function(context, effective_scope, target_value);
 	}
@@ -95,12 +97,7 @@ void PhysicalSet::SetVariable(ClientContext &context, const Identifier &name, Se
 		if (value.IsNull() && extension_option.refuses_null) {
 			throw InvalidInputException("%s setting cannot be NULL", name.GetIdentifierName());
 		}
-		// Invoke the pre-SET observer after resolution so the handler only sees
-		// valid option names and can safely snapshot the current value.
-		Value casted_value = value.CastAs(context, extension_option.type);
-		context.OnSettingChange(name.GetIdentifierName(), variable_scope,
-		                        SessionValue(context, name, extension_option.setting_index));
-		SetExtensionVariable(context, extension_option, name, scope, casted_value);
+		SetExtensionVariable(context, extension_option, name, scope, value);
 		if (extension_option.rebind) {
 			Rebind(context, variable_scope);
 		}
@@ -109,6 +106,14 @@ void PhysicalSet::SetVariable(ClientContext &context, const Identifier &name, Se
 	SetScope variable_scope = GetSettingScope(*option, scope);
 	if (check_access) {
 		Settings::CheckChange(checked_as, name, option->access, variable_scope);
+	}
+	if (!option->default_value) {
+		if (variable_scope == SetScope::GLOBAL && !option->set_global) {
+			throw CatalogException("option %s cannot be set globally", name);
+		}
+		if ((variable_scope == SetScope::LOCAL || variable_scope == SetScope::SESSION) && !option->set_local) {
+			throw CatalogException("option %s cannot be set locally", name);
+		}
 	}
 	Value input_val = value.CastAs(context, DBConfig::ParseLogicalType(option->parameter_type));
 	context.OnSettingChange(
@@ -128,9 +133,6 @@ void PhysicalSet::SetVariable(ClientContext &context, const Identifier &name, Se
 	}
 	switch (variable_scope) {
 	case SetScope::GLOBAL: {
-		if (!option->set_global) {
-			throw CatalogException("option %s cannot be set globally", name);
-		}
 		auto &db = DatabaseInstance::GetDatabase(context);
 		config.SetOption(&db, *option, input_val);
 		break;
@@ -139,9 +141,6 @@ void PhysicalSet::SetVariable(ClientContext &context, const Identifier &name, Se
 	case SetScope::SESSION:
 		// SET LOCAL is tracked for rollback by OnSettingChange; at
 		// this layer it applies via the same set_local path as SESSION.
-		if (!option->set_local) {
-			throw CatalogException("option %s cannot be set locally", name);
-		}
 		option->set_local(context, input_val);
 		break;
 	default:
