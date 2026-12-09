@@ -684,6 +684,14 @@ SELECT count(*) FROM read_parquet('{TEST_DIR}/0*_scalar_fn_case.parquet') WHERE 
 ----
 2
 
+statement ok
+COPY (SELECT 'abc' AS s) TO '{TEST_DIR}/scalar_fn_virtual.parquet' (FORMAT PARQUET);
+
+query II
+SELECT octet_length(filename) > 0, octet_length(s) FROM '{TEST_DIR}/scalar_fn_virtual.parquet';
+----
+true	3
+
 query I
 SELECT s FROM read_parquet('{TEST_DIR}/0*_scalar_fn_blob_first.parquet') ORDER BY ALL;
 ----

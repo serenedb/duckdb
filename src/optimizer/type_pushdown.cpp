@@ -91,31 +91,29 @@ void FindGetsAndProjections(LogicalOperator &op, Analyses &analyses, Projections
 }
 
 optional<GetBinding> Resolve(ColumnBinding binding, Analyses &analyses, const Projections &projections) {
-	if (IsVirtualColumn(binding.column_index)) {
+	const auto projection_column_index = binding.column_index;
+	LogicalProjection *projection = nullptr;
+	auto it = analyses.find(binding.table_index);
+	if (it == analyses.end()) {
+		const auto projection_it = projections.find(binding.table_index);
+		if (projection_it == projections.end()) {
+			return nullopt;
+		}
+		projection = projection_it->second;
+		const auto &inner = projection->expressions[binding.column_index];
+		if (inner->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+			return nullopt;
+		}
+		binding = inner->Cast<BoundColumnRefExpression>().Binding();
+		it = analyses.find(binding.table_index);
+		if (it == analyses.end()) {
+			return nullopt;
+		}
+	}
+	if (it->second.get.GetColumnIds()[binding.column_index].IsVirtualColumn()) {
 		return nullopt;
 	}
-	if (const auto it = analyses.find(binding.table_index); it != analyses.end()) {
-		return {{it->second, binding.column_index, nullptr, binding.column_index}};
-	}
-
-	const auto projection_it = projections.find(binding.table_index);
-	if (projection_it == projections.end()) {
-		return nullopt;
-	}
-
-	LogicalProjection &projection = *projection_it->second;
-	const auto &inner = projection.expressions[binding.column_index];
-	if (inner->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
-		return nullopt;
-	}
-	const ColumnBinding get_binding = inner->Cast<BoundColumnRefExpression>().Binding();
-	if (IsVirtualColumn(get_binding.column_index)) {
-		return nullopt;
-	}
-	if (const auto it = analyses.find(get_binding.table_index); it != analyses.end()) {
-		return {{it->second, get_binding.column_index, &projection, binding.column_index}};
-	}
-	return nullopt;
+	return {{it->second, binding.column_index, projection, projection_column_index}};
 }
 
 void CastCollect::VisitOperator(LogicalOperator &op) {
