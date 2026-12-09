@@ -156,6 +156,7 @@ public:
 	ErrorData ColumnNotFoundError(const Identifier &column_name) const override;
 	// These are columns that are present in the name_map, appearing in the order that they're bound
 	const vector<ColumnIndex> &GetBoundColumnIds() const;
+	optional_idx RowIdColumn() const;
 
 protected:
 	ColumnBinding GetColumnBinding(column_t column_index);
