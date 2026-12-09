@@ -45,6 +45,20 @@ SELECT column00::UTINYINT FROM read_csv('{DATA_DIR}/csv/real/lineitem_sample.csv
 3
 3
 
+query II
+EXPLAIN SELECT column00::UTINYINT FROM read_csv('{DATA_DIR}/csv/real/lineitem_sample.csv', delim='|', all_varchar = true)
+WHERE column00 LIKE '3%';
+----
+physical_plan	<REGEX>:.*PROJECTION.*CAST\(column00 AS UTINYINT\).*READ_CSV.*Column Filter.*
+
+query I
+SELECT column00::UTINYINT FROM read_csv('{DATA_DIR}/csv/real/lineitem_sample.csv', delim='|', all_varchar = true)
+WHERE column00 LIKE '3%' ORDER BY 1;
+----
+3
+3
+3
+
 # Column is used casted and uncasted
 query II
 EXPLAIN SELECT column00, column00::UTINYINT FROM read_csv('{DATA_DIR}/csv/real/lineitem_sample.csv', delim='|');
