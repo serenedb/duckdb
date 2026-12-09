@@ -239,6 +239,18 @@ jobs:
       - name: Check format
         run: |
           make format-check-silent enum-integrity-check extension-patch-check -j -Otarget
+
+      - name: Fetch SereneDB storage version map
+        env:
+          SERENEDB_REVISION: 2bbb3d5c8bedcab43448dcf394a96406293f9b67
+        run: |
+          mkdir -p ../duckdb_versions
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://raw.githubusercontent.com/serenedb/serenedb/${SERENEDB_REVISION}/third_party/duckdb_versions/version_map.json" \
+            --output ../duckdb_versions/version_map.json
+
+      - name: Check generated files
+        run: |
           echo "::group::Check generated files"
           make generate-files
           git diff --exit-code

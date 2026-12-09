@@ -35,7 +35,7 @@ bool SimpleTrackingFileSystem::CanHandleFile(const string &path) {
 	return StringUtil::StartsWith(path, TestDirectoryPath());
 }
 
-bool SimpleTrackingFileSystem::CanSeek() {
+bool SimpleTrackingFileSystem::CanSeek(FileHandle &) {
 	return true;
 }
 
@@ -53,7 +53,7 @@ bool NoValidationMetadataFileSystem::CanHandleFile(const string &path) {
 	return StringUtil::StartsWith(path, TestDirectoryPath());
 }
 
-bool NoValidationMetadataFileSystem::CanSeek() {
+bool NoValidationMetadataFileSystem::CanSeek(FileHandle &) {
 	return true;
 }
 

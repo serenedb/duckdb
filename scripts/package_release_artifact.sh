@@ -92,7 +92,7 @@ else
 	stage_file "$repository_root/src/include/duckdb_static_extension.h"
 fi
 
-tar -C "$staging_dir" -czf "$temporary_archive" "${members[@]}"
+COPYFILE_DISABLE=1 tar -C "$staging_dir" -czf "$temporary_archive" "${members[@]}"
 mv "$temporary_archive" "$output_dir/$artifact_name"
 
 echo "Created $output_dir/$artifact_name"

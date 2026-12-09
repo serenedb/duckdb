@@ -25,24 +25,6 @@ static string PathFileName(const string &path) {
 	return sep_pos == string::npos ? path : path.substr(sep_pos + 1);
 }
 
-//! Lowercased extension of a file name ("" when it has none), before a gzip or zstd suffix.
-static string LowerExtension(const string &file_name) {
-	// ASCII-only: a path byte >= 0x80 is negative as a signed char, which ::tolower
-	// is not defined for.
-	auto name = StringUtil::Lower(file_name);
-	for (auto &compression : {FileCompressionType::GZIP, FileCompressionType::ZSTD}) {
-		if (IsFileCompressed(name, compression)) {
-			name.resize(name.size() - CompressionExtensionFromType(compression).size());
-			break;
-		}
-	}
-	auto dot_pos = name.find_last_of('.');
-	if (dot_pos == string::npos) {
-		return string();
-	}
-	return name.substr(dot_pos + 1);
-}
-
 static bool IsMarkdownExtension(const string &extension) {
 	return extension == "md" || extension == "markdown";
 }
@@ -60,7 +42,7 @@ static bool IsMarkdownExtension(const string &extension) {
 //! rejected.
 static bool IsMarkdownFileName(const string &path) {
 	// 1. The literal file name.
-	if (IsMarkdownExtension(LowerExtension(PathFileName(path)))) {
+	if (IsMarkdownExtension(ParseFileNameExtensions(PathFileName(path)).format)) {
 		return true;
 	}
 
@@ -76,7 +58,7 @@ static bool IsMarkdownFileName(const string &path) {
 	if (revision_pos != string::npos) {
 		undecorated = undecorated.substr(0, revision_pos);
 	}
-	return IsMarkdownExtension(LowerExtension(undecorated));
+	return IsMarkdownExtension(ParseFileNameExtensions(undecorated).format);
 }
 
 //===--------------------------------------------------------------------===//

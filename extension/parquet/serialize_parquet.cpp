@@ -64,6 +64,7 @@ void ParquetOptionsSerialization::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<bool>(107, "can_have_nan", parquet_options.can_have_nan, false);
 	serializer.WritePropertyWithDefault<ParquetPrefetchStrategyOption>(108, "prefetch_strategy", parquet_options.prefetch_strategy, ParquetPrefetchStrategyOption::AUTO);
 	serializer.WritePropertyWithDefault<Utf8Validation>(109, "utf8_validation", parquet_options.utf8_validation_option, Utf8Validation::STRICT_UTF8);
+	serializer.WritePropertyWithDefault<string>(110, "file_compression", parquet_options.file_compression, FileCompressionType::AUTO_DETECT.ToString());
 }
 
 ParquetOptionsSerialization ParquetOptionsSerialization::Deserialize(Deserializer &deserializer) {
@@ -78,6 +79,7 @@ ParquetOptionsSerialization ParquetOptionsSerialization::Deserialize(Deserialize
 	deserializer.ReadPropertyWithExplicitDefault<bool>(107, "can_have_nan", result.parquet_options.can_have_nan, false);
 	deserializer.ReadPropertyWithExplicitDefault<ParquetPrefetchStrategyOption>(108, "prefetch_strategy", result.parquet_options.prefetch_strategy, ParquetPrefetchStrategyOption::AUTO);
 	deserializer.ReadPropertyWithExplicitDefault<Utf8Validation>(109, "utf8_validation", result.parquet_options.utf8_validation_option, Utf8Validation::STRICT_UTF8);
+	deserializer.ReadPropertyWithExplicitDefault<string>(110, "file_compression", result.parquet_options.file_compression, FileCompressionType::AUTO_DETECT.ToString());
 	return result;
 }
 

@@ -1,4 +1,4 @@
-#include "duckdb/common/enums/file_compression_type.hpp"
+#include "duckdb/common/file_name_extensions.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/parser.hpp"
@@ -114,21 +114,6 @@ CopyDatabaseType PEGTransformerFactory::TransformCopyDatabaseFlag(PEGTransformer
 	return schema_or_data;
 }
 
-string PEGTransformerFactory::ExtractFormat(const string &file_path) {
-	auto format = StringUtil::Lower(file_path);
-	if (StringUtil::EndsWith(format, CompressionExtensionFromType(FileCompressionType::GZIP))) {
-		format = format.substr(0, format.size() - 3);
-	} else if (StringUtil::EndsWith(format, CompressionExtensionFromType(FileCompressionType::ZSTD))) {
-		format = format.substr(0, format.size() - 4);
-	}
-	size_t dot_pos = format.rfind('.');
-	if (dot_pos == std::string::npos || dot_pos == format.length() - 1) {
-		// No format found
-		return "";
-	}
-	return format.substr(dot_pos + 1);
-}
-
 string PEGTransformerFactory::ResolveCopyFormat(const string &format, const string &file_path) {
 	// COPY format is resolved at parse (not bind) so the pg-wire COPY-TO-STDOUT
 	// routing sees it: an explicit FORMAT wins; else the file extension; else
@@ -136,7 +121,7 @@ string PEGTransformerFactory::ResolveCopyFormat(const string &format, const stri
 	if (!format.empty()) {
 		return StringUtil::Lower(format);
 	}
-	auto extracted = ExtractFormat(file_path);
+	auto extracted = ParseFileNameExtensions(file_path).format;
 	return extracted.empty() ? "text" : extracted;
 }
 

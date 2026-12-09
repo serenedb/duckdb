@@ -19,15 +19,20 @@ struct ReadSingleJSONFileData : public JSONScanData {
 	vector<LogicalType> types;
 	JSONReaderOptions parsed_options;
 	idx_t file_size = 0;
+	bool seekable = false;
 
 	shared_ptr<JsonSource> TakeBindSource() const {
 		lock_guard<mutex> guard(bind_source_lock);
 		return std::move(bind_source);
 	}
 
-	void SetBindSource(shared_ptr<JsonSource> source) {
+	void SetBindSource(shared_ptr<JsonSource> source, bool schema_only = false) {
 		lock_guard<mutex> guard(bind_source_lock);
-		bind_source = std::move(source);
+		seekable = !source->Stream();
+		file_size = source->FileSize();
+		if (!schema_only || source->Stream()) {
+			bind_source = std::move(source);
+		}
 	}
 
 private:
@@ -118,6 +123,11 @@ static unique_ptr<FunctionData> ReadSingleJSONFileBind(ClientContext &context, T
 		names = result->options.name_list;
 		return_types = result->options.sql_type_list;
 		result->types = return_types;
+		auto bound_source = file_input.file_bind_data
+		                        ? file_input.file_bind_data->Cast<ReadSingleJSONFileData>().TakeBindSource()
+		                        : nullptr;
+		result->SetBindSource(bound_source ? std::move(bound_source)
+		                                   : make_shared_ptr<JsonSource>(context, result->file, options.compression));
 		return std::move(result);
 	}
 	if (file_input.HasExpectedSchema()) {
@@ -138,8 +148,9 @@ static unique_ptr<FunctionData> ReadSingleJSONFileBind(ClientContext &context, T
 	JSONScan::FinalizeBind(*result, names);
 	result->types = return_types;
 	if (!sampled_sources.empty() && sampled_sources[0]) {
-		result->file_size = sampled_sources[0]->FileSize();
-		result->SetBindSource(std::move(sampled_sources[0]));
+		result->SetBindSource(std::move(sampled_sources[0]), file_input.schema_only);
+	} else if (!file_input.schema_only || !file_input.multi_file_scan) {
+		result->SetBindSource(make_shared_ptr<JsonSource>(context, result->file, options.compression));
 	}
 	return std::move(result);
 }
@@ -261,10 +272,14 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
                                                                 vector<LogicalType> &return_types,
                                                                 vector<Identifier> &names) {
 	auto &first = input.bind_data[0].get().Cast<ReadSingleJSONFileData>();
+	const bool seekable = std::all_of(input.bind_data.begin(), input.bind_data.end(), [](const auto &entry) {
+		return entry.get().template Cast<ReadSingleJSONFileData>().seekable;
+	});
 	if (!first.structure) {
 		D_ASSERT(!first.parsed_options.name_list.empty());
 		auto result = make_uniq<ReadSingleJSONFileData>();
 		result->options = first.options;
+		result->seekable = seekable;
 		result->parsed_options = first.parsed_options;
 		result->key_names = first.key_names;
 		result->feature_columns = first.feature_columns;
@@ -293,6 +308,7 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 	// produced if it had run over all of the sampled files at once
 	auto result = make_uniq<ReadSingleJSONFileData>();
 	result->options = first_file->options;
+	result->seekable = seekable;
 	result->parsed_options = first_file->parsed_options;
 	if (first_file->record_type_auto_detected) {
 		// the record type is re-detected on the combined structure
@@ -354,12 +370,7 @@ bool ReadSingleJSONFileSupportsLookup(optional_ptr<const FunctionData> bind_data
 		return false;
 	}
 	auto &json_data = bind_data->Cast<ReadSingleJSONFileData>();
-	auto &compression = json_data.options.compression;
-	const auto path = StringUtil::Lower(json_data.file.path);
-	const bool compressed = compression.IsCompressed() ||
-	                        (compression.IsAutoDetect() && (IsFileCompressed(path, FileCompressionType::GZIP) ||
-	                                                        IsFileCompressed(path, FileCompressionType::ZSTD)));
-	return json_data.feature_columns.empty() && !compressed;
+	return json_data.feature_columns.empty() && json_data.seekable;
 }
 
 } // namespace

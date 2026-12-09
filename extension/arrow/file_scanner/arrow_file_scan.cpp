@@ -84,8 +84,9 @@ void SliceBatch(shared_ptr<ArrowArrayWrapper> batch, idx_t begin, idx_t end, Arr
 }
 } // namespace
 
-ArrowFile::ArrowFile(ClientContext &context, const OpenFileInfo &file) : path(file.path) {
-	factory = make_shared_ptr<FileIPCStreamFactory>(context, file);
+ArrowFile::ArrowFile(ClientContext &context, const OpenFileInfo &file, FileCompressionType compression)
+    : path(file.path) {
+	factory = make_shared_ptr<FileIPCStreamFactory>(context, file, std::move(compression));
 
 	factory->InitReader();
 	auto &reader = static_cast<IPCFileStreamReader &>(*factory->reader);

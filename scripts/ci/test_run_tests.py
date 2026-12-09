@@ -1626,8 +1626,13 @@ explicitly with message:
         )
         self.assertEqual(reproduce_batch, ["/tmp/fail.test"])
 
+    def progress_bar_source(self):
+        path = create_temp_file("void CheckProgress() {{\n    REQUIRE(cur_rows_read == total_cardinality);\n}}\n")
+        self.addCleanup(path.unlink)
+        return path
+
     def test_stdout_failed_block_prefers_full_catch_assertion_block(self):
-        progress_bar_path = REPO_ROOT / "test" / "api" / "test_progress_bar.cpp"
+        progress_bar_path = self.progress_bar_source()
         batch = [
             "Pending Query with Parameters",
             "Pending Query with Parameters Catalog Error",
@@ -1649,10 +1654,10 @@ Run with -? for options
 -------------------------------------------------------------------------------
 Test Progress Bar Fast
 -------------------------------------------------------------------------------
-{progress_bar_path}:102
+{progress_bar_path}:1
 ...............................................................................
 
-{progress_bar_path}:84: FAILED:
+{progress_bar_path}:2: FAILED:
   REQUIRE( cur_rows_read == total_cardinality )
 with expansion:
   20000 (0x4e20) == 100020002 (0x5f62f22)
@@ -1672,13 +1677,9 @@ assertions: 359 | 358 passed | 1 failed
             [
                 "error: FAIL Test Progress Bar Fast",
                 "",
-                '    81          if (std::getenv("FORCE_ASYNC_SINK_SOURCE") != nullptr) {',
-                "    82              return;",
-                "    83          }",
-                "  > 84          error.SetError([cur_rows_read, total_cardinality]() { REQUIRE(cur_rows_read == total_cardinality); });",
-                "    85      }",
-                "    86  }",
-                "    87  void Start() {",
+                "    1  void CheckProgress() {",
+                "  > 2      REQUIRE(cur_rows_read == total_cardinality);",
+                "    3  }",
                 "",
                 "FAILED: REQUIRE( cur_rows_read == total_cardinality )",
                 "  with expansion:",
@@ -1688,7 +1689,7 @@ assertions: 359 | 358 passed | 1 failed
 
     def test_msvc_catch_assertion_location_is_parsed(self):
         # MSVC builds of Catch print source locations as "path(line):" instead of "path:line:"
-        progress_bar_path = REPO_ROOT / "test" / "api" / "test_progress_bar.cpp"
+        progress_bar_path = self.progress_bar_source()
         batch = [
             "Test Progress Bar Fast",
             "Test UUID API",
@@ -1701,10 +1702,10 @@ Run with -? for options
 -------------------------------------------------------------------------------
 Test Progress Bar Fast
 -------------------------------------------------------------------------------
-{progress_bar_path}(102)
+{progress_bar_path}(1)
 ...............................................................................
 
-{progress_bar_path}(84): FAILED:
+{progress_bar_path}(2): FAILED:
   REQUIRE( cur_rows_read == total_cardinality )
 with expansion:
   20000 (0x4e20) == 100020002 (0x5f62f22)
@@ -1724,13 +1725,9 @@ assertions: 359 | 358 passed | 1 failed
             [
                 "error: FAIL Test Progress Bar Fast",
                 "",
-                '    81          if (std::getenv("FORCE_ASYNC_SINK_SOURCE") != nullptr) {',
-                "    82              return;",
-                "    83          }",
-                "  > 84          error.SetError([cur_rows_read, total_cardinality]() { REQUIRE(cur_rows_read == total_cardinality); });",
-                "    85      }",
-                "    86  }",
-                "    87  void Start() {",
+                "    1  void CheckProgress() {",
+                "  > 2      REQUIRE(cur_rows_read == total_cardinality);",
+                "    3  }",
                 "",
                 "FAILED: REQUIRE( cur_rows_read == total_cardinality )",
                 "  with expansion:",
@@ -1774,10 +1771,17 @@ Mismatch on row 1, column 1
         self.assertFalse(any(line.startswith("--- raw unittest") for line in stripped_lines))
 
     def test_generic_failure_merges_query_diagnostics_with_assertion_failure(self):
-        remote_optimizer_path = REPO_ROOT / "test" / "extension" / "test_remote_optimizer.cpp"
         query = "SELECT first_name FROM PARQUET_SCAN('data/parquet-testing/userdata1.parquet') GROUP BY first_name"
-        source_lines = remote_optimizer_path.read_text().splitlines()
-        line = next(number for number, text in enumerate(source_lines, 1) if query in text)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        remote_optimizer_path = Path(directory.name) / "test_remote_optimizer.cpp"
+        remote_optimizer_path.write_text(
+            "}\n\nREQUIRE_NO_FAIL(con1.Query(\n"
+            f'    "{query}"));\n\n'
+            "if (kill(pid, SIGKILL) != 0) {\n    FAIL();\n}\n",
+            encoding="utf8",
+        )
+        line = 4
         batch = ["Test using a remote optimizer pass in case thats important to someone"]
         stdout = """
 Filters: Test using a remote optimizer pass in case thats important to someone
@@ -1789,7 +1793,7 @@ Run with -? for options
 -------------------------------------------------------------------------------
 Test using a remote optimizer pass in case thats important to someone
 -------------------------------------------------------------------------------
-{remote_optimizer_path}:29
+{remote_optimizer_path}:1
 ...............................................................................
 
 {remote_optimizer_path}:{line}: FAILED:

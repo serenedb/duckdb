@@ -99,6 +99,7 @@ private:
 	OpenFileInfo path;
 	//! Flags used to open the file
 	FileOpenFlags flags;
+	bool cache_raw_bytes;
 	//! File opener, which contains file open context.
 	optional_ptr<FileOpener> opener;
 	//! Cache validation mode for this file

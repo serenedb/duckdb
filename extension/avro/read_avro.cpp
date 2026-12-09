@@ -1,4 +1,5 @@
 #include "read_avro.hpp"
+#include "duckdb/formats/copy_options.hpp"
 
 #include "avro_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
@@ -18,6 +19,7 @@ namespace {
 
 struct ReadSingleAvroFileData : public TableFunctionData {
 	OpenFileInfo file;
+	FileCompressionType compression = FileCompressionType::AUTO_DETECT;
 	AvroSchema schema;
 	bool seekable = false;
 	idx_t file_size = 0;
@@ -60,6 +62,10 @@ unique_ptr<FunctionData> ReadSingleAvroFileBind(ClientContext &context, TableFun
 	auto &file_input = TableFunctionFileBindInput::Get(input);
 	auto result = make_uniq<ReadSingleAvroFileData>();
 	result->file = TableFunctionFileBindInput::GetFile(context, input);
+	auto compression = input.named_parameters.find("file_compression");
+	if (compression != input.named_parameters.end()) {
+		result->compression = ParseFileCompressionOption(compression->second);
+	}
 	auto utf8_validation = input.named_parameters.find("utf8_validation");
 	if (utf8_validation != input.named_parameters.end() && !utf8_validation->second.IsNull()) {
 		result->utf8_validation = ParseUtf8Validation(StringValue::Get(utf8_validation->second));
@@ -69,7 +75,7 @@ unique_ptr<FunctionData> ReadSingleAvroFileBind(ClientContext &context, TableFun
 		source = file_input.file_bind_data->Cast<ReadSingleAvroFileData>().TakeSource();
 	}
 	if (!source) {
-		source = make_shared_ptr<AvroSource>(context, result->file);
+		source = make_shared_ptr<AvroSource>(context, result->file, result->compression);
 	}
 	result->schema = ParseAvroSchema(source->header.schema);
 	auto root = AvroType::TransformAvroType(result->schema.root_name, result->schema.type);
@@ -119,7 +125,7 @@ unique_ptr<GlobalTableFunctionState> ReadSingleAvroFileInitGlobal(ClientContext 
 	columns.utf8_validation = data.utf8_validation;
 	auto source = data.TakeSource();
 	if (!source) {
-		source = make_shared_ptr<AvroSource>(context, data.file);
+		source = make_shared_ptr<AvroSource>(context, data.file, data.compression);
 	}
 	result->global = make_uniq<AvroReaderGlobal>(context, source, data.schema.type, std::move(columns));
 	source->ReadInOrder();
@@ -189,8 +195,9 @@ TableFunction ReadAvro::GetSingleFileFunction() {
 	TableFunction function("read_single_avro_file", FunctionSignature().AddPositionalOnly("path", LogicalType::VARCHAR),
 	                       ReadSingleAvroFileFunction, ReadSingleAvroFileBind, ReadSingleAvroFileInitGlobal,
 	                       ReadSingleAvroFileInitLocal);
-	function.GetSignature().WithTypedKwargs(
-	    "options", [](TypedKwargs &options) { options.Add("utf8_validation", LogicalType::VARCHAR); });
+	function.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
+		options.Add("utf8_validation", LogicalType::VARCHAR).Add("file_compression", LogicalType::VARCHAR);
+	});
 	function.table_scan_progress = ReadSingleAvroFileProgress;
 	function.cardinality = [](ClientContext &, const FunctionData *bind_data) {
 		auto &data = bind_data->Cast<ReadSingleAvroFileData>();

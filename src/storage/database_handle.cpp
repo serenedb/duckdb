@@ -1,6 +1,7 @@
 #include "duckdb/storage/database_handle.hpp"
 #include "duckdb/storage/single_file_block_manager.hpp"
 #include "duckdb/common/query_context.hpp"
+#include "duckdb/common/file_name_extensions.hpp"
 
 #include <cstring>
 
@@ -25,6 +26,15 @@ static FileSystem &GetDatabaseFileSystem(QueryContext context, AttachedDatabase 
 
 unique_ptr<DatabaseHandle> DatabaseHandle::Open(QueryContext context, AttachedDatabase &db, const string &path,
                                                 const StorageManagerOptions &options, DatabaseOpenMode open_mode) {
+	if (open_mode == DatabaseOpenMode::OPEN_EXISTING_FILE && !options.prefetched.HasHeader() &&
+	    ParseFileNameExtensions(path).compression.IsCompressed()) {
+		auto &fs = GetDatabaseFileSystem(context, db);
+		auto probe = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_NULL_IF_NOT_EXISTS |
+		                                   FileCompressionType::AUTO_DETECT);
+		if (probe && !probe->CanSeek()) {
+			throw IOException("Attaching a database requires a seekable file: %s", path);
+		}
+	}
 	if (options.io_mode == FileIOMode::MMAP) {
 		// mmap reads are zero-copy from the mapping, so the prefetched header is not needed here.
 		return OpenMemoryMap(context, db, path, options, open_mode);

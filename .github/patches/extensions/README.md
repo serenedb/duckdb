@@ -19,6 +19,8 @@ the extension config to detect a patch is present. For this reason, the patching
 is set with no patches in `.github/patches/extensions/<ext>/*.patch`.
 
 # Workflow
+SereneDB keeps patches for extensions built from local submodules so they are available when updating those submodules. A local `SOURCE_DIR` uses the pinned source as-is. Every configuration that fetches the same extension with `GIT_URL` must still specify `APPLY_PATCHES` when patches exist.
+
 Imagine a change to DuckDB is introduced that breaks compatibility with extension X. The
 workflow for this is as follows:
 

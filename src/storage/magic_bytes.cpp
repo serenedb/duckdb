@@ -34,21 +34,37 @@ DataFileType MagicBytes::CheckMagicBytes(QueryContext context, FileSystem &fs, c
 
 	// The handle only reads the header and is closed on return; the database handle is opened later. On prefetch
 	// we read the whole header region at once so the later open can serve the header reads from these bytes.
-	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_NULL_IF_NOT_EXISTS);
+	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_NULL_IF_NOT_EXISTS |
+	                                    FileCompressionType::AUTO_DETECT);
 	if (!handle) {
 		return DataFileType::FILE_DOES_NOT_EXIST;
 	}
 
 	// Zero-initialized so a short read at EOF still yields a well-defined (non-matching) classification.
-	const idx_t read_size = out_prefetch ? HEADER_PREFETCH_SIZE : MAGIC_BYTES_READ_SIZE;
+	const bool seekable = handle->CanSeek();
+	const idx_t read_size = out_prefetch && seekable ? HEADER_PREFETCH_SIZE : MAGIC_BYTES_READ_SIZE;
 	auto buffer = make_unsafe_uniq_array<char>(read_size);
 	memset(buffer.get(), 0, read_size);
-	const idx_t to_read = MinValue<idx_t>(read_size, handle->GetFileSize());
-	if (to_read > 0) {
-		handle->Read(context, buffer.get(), to_read, 0);
+	idx_t to_read = 0;
+	if (seekable) {
+		to_read = MinValue<idx_t>(read_size, handle->GetFileSize());
+		if (to_read) {
+			handle->Read(context, buffer.get(), to_read, 0);
+		}
+	} else {
+		while (to_read < read_size) {
+			auto count = handle->Read(context, buffer.get() + to_read, read_size - to_read);
+			if (!count) {
+				break;
+			}
+			to_read += NumericCast<idx_t>(count);
+		}
 	}
 
 	auto file_type = ClassifyMagicBytes(buffer.get());
+	if (!seekable && (file_type == DataFileType::DUCKDB_FILE || file_type == DataFileType::SQLITE_FILE)) {
+		throw IOException("Attaching a database requires a seekable file: %s", path);
+	}
 
 	// Hand the prefetched header bytes to the caller for DuckDB files. Only the `to_read` valid bytes are kept.
 	if (out_prefetch && file_type == DataFileType::DUCKDB_FILE) {

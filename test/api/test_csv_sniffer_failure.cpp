@@ -28,7 +28,7 @@ public:
 		return path == SNIFF_FAULT_PATH;
 	}
 
-	bool CanSeek() override {
+	bool CanSeek(FileHandle &) override {
 		return false;
 	}
 

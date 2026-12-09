@@ -1,4 +1,5 @@
 #include "duckdb/function/table/read_file.hpp"
+#include "duckdb/formats/copy_options.hpp"
 #include "duckdb/function/table/direct_file_reader.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
@@ -58,7 +59,7 @@ unique_ptr<MultiFileReaderInterface> DirectMultiFileInfo<OP>::CreateInterface(Cl
 template <class OP>
 unique_ptr<BaseFileReaderOptions> DirectMultiFileInfo<OP>::InitializeOptions(ClientContext &context,
                                                                              optional_ptr<TableFunctionInfo> info) {
-	return make_uniq<BaseFileReaderOptions>();
+	return make_uniq<ReadFileOptions>();
 }
 
 template <class OP>
@@ -71,6 +72,9 @@ bool DirectMultiFileInfo<OP>::ParseCopyOption(ClientContext &context, const Iden
 template <class OP>
 bool DirectMultiFileInfo<OP>::ParseOption(ClientContext &context, const Identifier &key, const Value &val,
                                           MultiFileOptions &file_options, BaseFileReaderOptions &options) {
+	if (key == "file_compression") {
+		options.Cast<ReadFileOptions>().compression = ParseFileCompressionOption(val);
+	}
 	return true;
 }
 
@@ -112,6 +116,7 @@ DirectMultiFileInfo<OP>::InitializeGlobalState(ClientContext &context, MultiFile
 	}
 
 	auto result = make_uniq<ReadFileGlobalState>();
+	result->compression = bind_data.bind_data->Cast<ReadFileBindData>().options->Cast<ReadFileOptions>().compression;
 	result->file_list = bind_data.file_list;
 	for (const auto &column_id : column_ids) {
 		if (column_id == ReadFileBindData::FILE_CONTENT_COLUMN) {
@@ -198,6 +203,8 @@ static TableFunction GetFunction() {
 	// this function reads one file per call, so it takes none of the options that describe combining several
 	MultiFileFunction<DirectMultiFileInfo<OP>> table_function(OP::NAME,
 	                                                          MultiFileReader::MultiFileParameters::ALLOW_EMPTY_ONLY);
+	table_function.GetSignature().ExtendTypedKwargs(
+	    [](TypedKwargs &options) { options.Add("file_compression", LogicalType::VARCHAR); });
 	return table_function;
 }
 

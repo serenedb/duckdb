@@ -147,7 +147,7 @@ private:
 	// Return nullptr if compression is not involved, throw exception if compression is requested but no usable
 	// filesystem gets registered.
 	optional_ptr<CompressedFileSystem> FindCompressionFileSystem(const FileCompressionType &compression,
-	                                                             const string &path);
+	                                                             const string &path, bool temporary_output = true);
 
 private:
 	annotated_mutex registry_lock;

@@ -77,6 +77,7 @@ void ReadCSVTableFunction::ReadCSVAddNamedParameters(TableFunction &table_functi
 		    .Add("timestampformat", LogicalType::VARCHAR)
 		    .Add("normalize_names", LogicalType::BOOLEAN)
 		    .Add("compression", LogicalType::VARCHAR)
+		    .Add("file_compression", LogicalType::VARCHAR)
 		    .Add("skip", LogicalType::BIGINT)
 		    .Add("max_line_size", LogicalType::BIGINT)
 		    .Add("maximum_line_size", LogicalType::BIGINT)
@@ -219,18 +220,11 @@ void ReadCSVTableFunction::RegisterFunction(BuiltinFunctions &set) {
 unique_ptr<TableRef> ReadCSVReplacement(ClientContext &context, ReplacementScanInput &input,
                                         optional_ptr<ReplacementScanData> data) {
 	auto table_name = ReplacementScan::GetFullPath(input);
-	auto lower_name = StringUtil::Lower(table_name);
-	// remove any compression
-	if (StringUtil::EndsWith(lower_name, CompressionExtensionFromType(FileCompressionType::GZIP))) {
-		lower_name = lower_name.substr(0, lower_name.size() - 3);
-	} else if (StringUtil::EndsWith(lower_name, CompressionExtensionFromType(FileCompressionType::ZSTD))) {
-		if (!Catalog::TryAutoLoad(context, "parquet")) {
-			throw MissingExtensionException("parquet extension is required for reading zst compressed file");
-		}
-		lower_name = lower_name.substr(0, lower_name.size() - 4);
+	auto extensions = ParseFileNameExtensions(table_name);
+	if (extensions.compression == FileCompressionType::ZSTD && !Catalog::TryAutoLoad(context, "parquet")) {
+		throw MissingExtensionException("parquet extension is required for reading zst compressed file");
 	}
-	if (!StringUtil::EndsWith(lower_name, ".csv") && !StringUtil::Contains(lower_name, ".csv?") &&
-	    !StringUtil::EndsWith(lower_name, ".tsv") && !StringUtil::Contains(lower_name, ".tsv?")) {
+	if (extensions.format != "csv" && extensions.format != "tsv") {
 		return nullptr;
 	}
 	auto table_function = make_uniq<TableFunctionRef>();

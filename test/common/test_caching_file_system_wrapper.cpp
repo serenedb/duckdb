@@ -3,6 +3,7 @@
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/opener_file_system.hpp"
+#include "duckdb/common/pipe_file_system.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/thread_annotation.hpp"
 #include "duckdb/common/vector.hpp"
@@ -53,7 +54,7 @@ public:
 		return StringUtil::StartsWith(path, TestDirectoryPath());
 	}
 
-	bool CanSeek() override {
+	bool CanSeek(FileHandle &) override {
 		return true;
 	}
 };
@@ -114,7 +115,7 @@ public:
 		return StringUtil::StartsWith(path, TestDirectoryPath());
 	}
 
-	bool CanSeek() override {
+	bool CanSeek(FileHandle &) override {
 		return true;
 	}
 
@@ -152,7 +153,7 @@ public:
 		return StringUtil::StartsWith(path, TestDirectoryPath());
 	}
 
-	bool CanSeek() override {
+	bool CanSeek(FileHandle &) override {
 		return true;
 	}
 };
@@ -175,7 +176,7 @@ public:
 		return StringUtil::StartsWith(path, TestDirectoryPath());
 	}
 
-	bool CanSeek() override {
+	bool CanSeek(FileHandle &) override {
 		return true;
 	}
 };
@@ -183,6 +184,49 @@ public:
 //===----------------------------------------------------------------------===//
 // CachingFileSystemWrapper Tests
 //===----------------------------------------------------------------------===//
+
+TEST_CASE("Caching wrapper preserves the seek capability of each opened handle", "[file_system][caching]") {
+	class MixedFileSystem : public LocalFileSystem {
+	public:
+		unique_ptr<FileHandle> OpenFile(const string &path, FileOpenFlags flags,
+		                                optional_ptr<FileOpener> opener) override {
+			auto file = LocalFileSystem::OpenFile(path, flags, opener);
+			if (StringUtil::EndsWith(path, ".stream")) {
+				return PipeFileSystem::OpenPipe(QueryContext(), std::move(file));
+			}
+			return file;
+		}
+	};
+
+	MixedFileSystem fs;
+	auto db = MakeCacheLocalFilesDB();
+	TestFileGuard regular("seek.regular", "abc");
+	TestFileGuard stream("seek.stream", "abc");
+	const auto path = [](const TestFileGuard &guard) {
+		OpenFileInfo info(guard.GetPath());
+		info.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
+		info.extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
+		return info;
+	};
+	for (auto mode : {CachingMode::NO_CACHING, CachingMode::ALWAYS_CACHE}) {
+		auto wrapper = make_shared_ptr<CachingFileSystemWrapper>(fs, *db.instance, mode);
+		for (idx_t i = 0; i < 2; ++i) {
+			auto file = wrapper->OpenFile(path(regular), FileFlags::FILE_FLAGS_READ);
+			auto pipe = wrapper->OpenFile(path(stream), FileFlags::FILE_FLAGS_READ);
+			REQUIRE(file->CanSeek());
+			REQUIRE_FALSE(pipe->CanSeek());
+			file->Seek(1);
+			REQUIRE(file->SeekPosition() == 1);
+			REQUIRE_THROWS(pipe->Seek(1));
+			char byte = 0;
+			file->Read(&byte, 1, 2);
+			REQUIRE(byte == 'c');
+			REQUIRE_THROWS(pipe->Read(&byte, 1, 2));
+			REQUIRE(pipe->Read(&byte, 1) == 1);
+			REQUIRE(byte == 'a');
+		}
+	}
+}
 
 TEST_CASE("CachingFileSystemWrapper write operations not allowed", "[file_system][caching]") {
 	auto tracking_fs = make_uniq<TrackingFileSystem>();

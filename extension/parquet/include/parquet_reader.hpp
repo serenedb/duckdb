@@ -285,6 +285,7 @@ struct ParquetOptions {
 	explicit ParquetOptions(ClientContext &context);
 
 	bool binary_as_string = false;
+	string file_compression = FileCompressionType::AUTO_DETECT.ToString();
 	bool variant_legacy_encoding = false;
 	shared_ptr<ParquetEncryptionConfig> encryption_config;
 

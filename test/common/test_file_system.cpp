@@ -2,6 +2,7 @@
 #include "duckdb/common/compressed_file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/file_buffer.hpp"
+#include "duckdb/common/file_name_extensions.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/fstream.hpp"
 #include "duckdb/common/gzip_file_system.hpp"
@@ -19,6 +20,7 @@
 #include "duckdb/main/client_context_file_opener.hpp"
 #include "duckdb/main/database_file_opener.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/parallel/task_executor.hpp"
 #include "test_helpers.hpp"
 #if (!defined(_WIN32) && !defined(WIN32))
 #define TEST_HAVE_SYMLINK
@@ -33,6 +35,59 @@
 #include <thread>
 
 using namespace duckdb;
+
+TEST_CASE("Automatic file compression preserves a short sequential prefix and internal raw reads", "[filesystem]") {
+	class ShortReadFileSystem : public LocalFileSystem {
+	public:
+		bool CanSeek(FileHandle &) override {
+			return false;
+		}
+		int64_t Read(FileHandle &handle, void *buffer, int64_t count) override {
+			return LocalFileSystem::Read(handle, buffer, MinValue<int64_t>(1, count));
+		}
+	};
+	VirtualFileSystem fs(make_uniq<ShortReadFileSystem>());
+	auto path = TestCreatePath("short-stream.gz");
+	auto write = [&](const string &bytes) {
+		auto file = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		file->Write(const_cast<char *>(bytes.data()), bytes.size());
+	};
+	auto read = [&](FileOpenFlags flags) {
+		auto file = fs.OpenFile(path, flags);
+		REQUIRE_FALSE(file->CanSeek());
+		REQUIRE_THROWS(file->Seek(0));
+		REQUIRE_THROWS(file->SeekPosition());
+		string result;
+		char buf[16];
+		while (auto count = file->Read(buf, sizeof(buf))) {
+			result.append(buf, NumericCast<idx_t>(count));
+		}
+		return result;
+	};
+	for (const string &plain : {string(), string("\x1f"), string("abcde")}) {
+		write(plain);
+		REQUIRE(read(FileFlags::FILE_FLAGS_READ | FileCompressionType::AUTO_DETECT) == plain);
+	}
+	string truncated("\x1f\x8b\x08", 3);
+	write(truncated);
+	REQUIRE(read(FileFlags::FILE_FLAGS_READ) == truncated);
+	REQUIRE_THROWS(read(FileFlags::FILE_FLAGS_READ | FileCompressionType::AUTO_DETECT));
+}
+
+TEST_CASE("File format and compression come from the last path component", "[filesystem]") {
+	for (auto path : {"https://host/x.CsV.Gz?sig=a.zst", R"(\\?\C:\dir\x.CsV.Gz)", "part/x.CsV.Gz"}) {
+		auto extensions = ParseFileNameExtensions(path);
+		REQUIRE(extensions.format == "csv");
+		REQUIRE(extensions.compression == FileCompressionType::GZIP);
+	}
+	REQUIRE(ParseFileNameExtensions("local.csv?x.parquet").format == "parquet");
+	REQUIRE(ParseFileNameExtensions("local.csv?x").format == "csv?x");
+	REQUIRE(ParseFileNameExtensions("https://host.csv?sig=x.parquet").format.empty());
+	REQUIRE(ParseFileNameExtensions("file://host.parquet").format.empty());
+	REQUIRE(ParseFileNameExtensions("dir.csv/part").format.empty());
+	REQUIRE(ParseFileNameExtensions("data.").format.empty());
+	REQUIRE(ParseFileNameExtensions(".zst").compression == FileCompressionType::ZSTD);
+}
 
 namespace {
 
@@ -2164,6 +2219,38 @@ TEST_CASE("Test long paths on Windows", "[file_system]") {
 	fs->RemoveDirectory(work_dir);
 }
 #endif // _WIN32
+
+TEST_CASE("CSV and JSON read explicitly registered file compression", "[file_system]") {
+	class RegisteredGzip : public GZipFileSystem {
+	public:
+		FileCompressionType GetCompressionType() override {
+			return FileCompressionType("registered_gzip");
+		}
+	};
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	fs.RegisterCompressionFilesystem(make_uniq<RegisteredGzip>());
+	for (const string format : {"csv", "json"}) {
+		const auto path = TestCreatePath("registered." + format + ".gz");
+		auto writer = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
+		                                    FileCompressionType::GZIP);
+		string input = format == "csv" ? "id\n42\n" : "{\"id\":42}\n";
+		writer->Write(input.data(), input.size());
+		writer->Close();
+		for (const string option : {"compression", "file_compression"}) {
+			auto rows =
+			    con.Query("SELECT id FROM read_" + format + "('" + path + "', " + option + "='registered_gzip')");
+			if (rows->HasError()) {
+				FAIL(rows->GetError());
+			}
+			auto chunk = rows->Fetch();
+			REQUIRE(chunk);
+			REQUIRE(chunk->size() == 1);
+			REQUIRE(chunk->GetValue(0, 0).GetValue<int64_t>() == 42);
+		}
+	}
+}
 
 TEST_CASE("compression filesystem registration and lookup", "[file_system]") {
 	// Create a local file which pretends to be fake-compressed.

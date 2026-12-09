@@ -123,7 +123,7 @@ unique_ptr<FileHandle> ZStdFileSystem::OpenCompressedFile(QueryContext context, 
 }
 
 unique_ptr<StreamWrapper> ZStdFileSystem::CreateStream() {
-	return CreateCodecStream(BlockCodec::ZSTD, "ZSTD", false);
+	return CreateCodecStream(BlockCodec::ZSTD, "ZSTD", true);
 }
 
 unique_ptr<PiecedFile> ZStdFileSystem::CreatePieces(optional<int64_t> level) {

@@ -3,6 +3,7 @@
 #include "duckdb/common/chrono.hpp"
 #include "duckdb/common/enums/cache_validation_mode.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/file_name_extensions.hpp"
 #include "duckdb/common/memory_mapped_file.hpp"
 #include "duckdb/formats/row_input.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -65,8 +66,11 @@ CachingFileHandle::CachingFileHandle(QueryContext context, CachingFileSystem &ca
                                      const OpenFileInfo &path_p, FileOpenFlags flags_p,
                                      optional_ptr<FileOpener> opener_p)
     : context(context), file_system(caching_file_system_p.file_system), db(caching_file_system_p.db), path(path_p),
-      flags(std::move(flags_p)), opener(opener_p), validate(ExternalFileCacheUtil::GetCacheValidationMode(
-                                                       path_p, context.GetClientContext(), caching_file_system_p.db)),
+      flags(std::move(flags_p)), cache_raw_bytes(flags.Compression().IsUncompressed() ||
+                                                 (flags.Compression().IsAutoDetect() &&
+                                                  ParseFileNameExtensions(path.path).compression.IsUncompressed())),
+      opener(opener_p), validate(ExternalFileCacheUtil::GetCacheValidationMode(path_p, context.GetClientContext(),
+                                                                               caching_file_system_p.db)),
       position(0) {
 	// If caching is disabled, or if we must validate cache entries, we always have to open the file
 	if (!CacheAllowed() || Validate() || !ExternalFileCache::Get(db).TryGetFile(path.path, info)) {
@@ -112,7 +116,8 @@ bool CachingFileHandle::StripForceFullDownloadIfPresent() {
 }
 
 bool CachingFileHandle::CacheAllowed() const {
-	return CachingFileSystem::ShouldCacheFile(db, path.path) && ExternalFileCache::Get(db).IsEnabled();
+	return cache_raw_bytes && CachingFileSystem::ShouldCacheFile(db, path.path) &&
+	       ExternalFileCache::Get(db).IsEnabled();
 }
 
 shared_ptr<FileHandle> CachingFileHandle::GetFileHandle() {
@@ -203,6 +208,9 @@ FileBufferHandleGroup CachingFileHandle::ReadMapped(idx_t nr_bytes, idx_t locati
 }
 
 FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t location) {
+	if (!CanSeek()) {
+		throw IOException("Positional read requires a seekable file: %s", path.path);
+	}
 	if (nr_bytes == 0) {
 		return FileBufferHandleGroup();
 	}
@@ -389,6 +397,9 @@ idx_t CachingFileHandle::SeekPosition() {
 }
 
 void CachingFileHandle::Seek(idx_t location) {
+	if (!CanSeek()) {
+		throw IOException("Cannot seek in file: %s", path.path);
+	}
 	position = location;
 	shared_ptr<FileHandle> handle;
 	{
