@@ -1,0 +1,33 @@
+# name: test/sql/types/geo/geometry_array_text.test
+# description: A PostgreSQL array of geometries separates them by colons, as PostGIS does; a DuckDB list by commas
+# group: [geo]
+
+query III
+SELECT '{POINT(1 2):NULL:LINESTRING(0 0,1 1)}'::GEOMETRY[], '{"POINT(1 2)":"POINT(3 4)"}'::GEOMETRY[], '[POINT(1 2), NULL, POINT(3 4)]'::GEOMETRY[];
+----
+['POINT (1 2)', NULL, 'LINESTRING (0 0, 1 1)']	['POINT (1 2)', 'POINT (3 4)']	['POINT (1 2)', NULL, 'POINT (3 4)']
+
+query I
+SELECT '{{POINT(1 2):POINT(3 4)}:{POINT(5 6):NULL}}'::GEOMETRY[][];
+----
+[['POINT (1 2)', 'POINT (3 4)'], ['POINT (5 6)', NULL]]
+
+query I
+SELECT '{POINT(1 2):POINT(3 4)}'::GEOMETRY('OGC:CRS84')[];
+----
+['POINT (1 2)', 'POINT (3 4)']
+
+statement error
+SELECT '{POINT(1 2),POINT(3 4)}'::GEOMETRY[];
+----
+Could not convert string 'POINT(1 2),POINT(3 4)' to GEOMETRY
+
+query I
+SELECT '{}'::GEOMETRY[];
+----
+[]
+
+query I
+SELECT '{1,2}'::INTEGER[];
+----
+[1, 2]

@@ -586,7 +586,7 @@ BoundCastInfo DefaultCasts::StringCastSwitch(BindCastInput &input, const Logical
 	case LogicalTypeId::VARCHAR:
 		return &DefaultCasts::ReinterpretCast;
 	case LogicalTypeId::LIST:
-		return StringToListCast(input, target, ',');
+		return StringToListCast(input, target, ListType::GetChildType(target).id() == LogicalTypeId::GEOMETRY ? ':' : ',');
 	case LogicalTypeId::ARRAY:
 		// the second argument allows for a secondary casting function to be passed in the CastParameters
 		return BoundCastInfo(&StringToNestedTypeCast<VectorStringToArray>,
