@@ -82,6 +82,12 @@ TEST_CASE("Integers parse in DuckDB's form", "[text_parse]") {
 	RequireInteger<DUCK, int32_t>(" 0X1f", 31);
 	RequireInteger<DUCK, int32_t>("0x1_F", 31);
 	RequireInteger<DUCK, int32_t>("0b101", 5);
+	RequireInteger<DUCK, int32_t>("0x_1", 1);
+	RequireInteger<DUCK, int32_t>("0x10 ", 16);
+	RequireInteger<DUCK, int32_t>("-0x10", -16);
+	RequireInteger<DUCK, int32_t>("+0x10", 16);
+	RequireInteger<DUCK, int32_t>("0o17", 15);
+	RequireInteger<DUCK, int32_t>("-0x80000000", std::numeric_limits<int32_t>::min());
 	RequireInteger<DUCK, int32_t>("1.4", 1);
 	RequireInteger<DUCK, int32_t>("1.5", 2);
 	RequireInteger<DUCK, int32_t>("-1.5", -2);
@@ -99,9 +105,8 @@ TEST_CASE("Integers parse in DuckDB's form", "[text_parse]") {
 	RequireInteger<DUCK, uint32_t>("-00", 0);
 	RequireInteger<DUCK, uint32_t>("4294967295", 4294967295U);
 	RequireInteger<DUCK, uint64_t>("18446744073709551615", std::numeric_limits<uint64_t>::max());
-	for (const std::string text :
-	     {"",   " ",    "-",     "+",     "- ",    "+ ",   "_1",  "1_", "1__0", "1 2",  "1x",
-	      "0x", "0x_1", "0x10 ", "-0x10", "+0x10", "0o17", "0b2", ".",  "e5",   "1_.5", "1 .5"}) {
+	for (const std::string text : {"",   " ",   "-",    "+",      "- ",     "+ ",  "_1",  "1_", "1__0", "1 2",  "1x",
+	                               "0x", "0x_", "0x1_", "- 0x10", "--0x10", "0o8", "0b2", ".",  "e5",   "1_.5", "1 .5"}) {
 		RequireIntegerFails<DUCK, int32_t>(text, TextFailure::SYNTAX);
 	}
 	RequireIntegerFails<DUCK, int32_t>("2147483648", TextFailure::RANGE);
@@ -122,7 +127,8 @@ TEST_CASE("Integers parse in DuckDB's strict form", "[text_parse]") {
 	RequireInteger<STRICT, int32_t>(" 12 ", 12);
 	RequireInteger<STRICT, int32_t>("0x1F", 31);
 	RequireInteger<STRICT, int32_t>("0x1_F", 31);
-	for (const std::string text : {"+5", "007", "00", "1_000", "1.5", "1.", "1e3", "- "}) {
+	for (const std::string text :
+	     {"+5", "007", "00", "1_000", "1.5", "1.", "1e3", "- ", "-0x10", "0o17", "0x_1", "0x10 "}) {
 		RequireIntegerFails<STRICT, int32_t>(text, TextFailure::SYNTAX);
 	}
 	RequireIntegerFails<STRICT, int32_t>("2147483648", TextFailure::RANGE);

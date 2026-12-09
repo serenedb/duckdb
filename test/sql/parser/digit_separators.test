@@ -242,10 +242,10 @@ SELECT '0b0_1_0_1_'::INT
 ----
 Conversion Error: Could not convert string '0b0_1_0_1_' to INT32
 
-statement error
+query I
 SELECT '0b_0_1_0_1'::INT
 ----
-Conversion Error: Could not convert string '0b_0_1_0_1' to INT32
+5
 
 statement error
 SELECT '0b0__1_0_1'::INT
@@ -269,10 +269,10 @@ SELECT '0x0_F_F_F_'::INT
 ----
 Conversion Error: Could not convert string '0x0_F_F_F_' to INT32
 
-statement error
+query I
 SELECT '0x_F_F_F'::INT
 ----
-Conversion Error: Could not convert string '0x_F_F_F' to INT32
+4095
 
 statement error
 SELECT '0x0__F_F_F'::INT

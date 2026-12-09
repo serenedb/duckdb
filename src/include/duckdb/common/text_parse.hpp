@@ -860,13 +860,13 @@ private:
 			}
 		}
 		uint64_t base = 10;
-		if (!PREFIX && (POSTGRES || !sign) && end - ptr > 1 && ptr[0] == '0') {
+		if (!PREFIX && (!STRICT || !sign) && end - ptr > 1 && ptr[0] == '0') {
 			const char kind = static_cast<char>(ptr[1] | 0x20);
 			if (kind == 'x') {
 				base = 16;
 			} else if (kind == 'b') {
 				base = 2;
-			} else if (POSTGRES && kind == 'o') {
+			} else if (!STRICT && kind == 'o') {
 				base = 8;
 			} else if (STRICT && StringUtil::CharacterIsDigit(ptr[1])) {
 				return Failed(TextFailure::SYNTAX, ptr + 1 - value);
@@ -897,7 +897,7 @@ private:
 				ptr++;
 				continue;
 			}
-			if (!PREFIX && *ptr == '_' && (ptr != first || (POSTGRES && base != 10)) && (!STRICT || base != 10)) {
+			if (!PREFIX && *ptr == '_' && (ptr != first || (!STRICT && base != 10)) && (!STRICT || base != 10)) {
 				ptr++;
 				if (ptr == end || DigitIn(*ptr, base) == base) {
 					return Failed(TextFailure::SYNTAX, ptr - value);
@@ -921,7 +921,7 @@ private:
 			StoreInteger<T>(magnitude, negative, out);
 			return Parsed(ptr - value);
 		}
-		if (POSTGRES || base == 10) {
+		if (!STRICT || base == 10) {
 			while (ptr != end && StringUtil::CharacterIsSpace(*ptr)) {
 				ptr++;
 			}

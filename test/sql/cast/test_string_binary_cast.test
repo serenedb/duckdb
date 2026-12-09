@@ -22,15 +22,16 @@ statement error
 SELECT '{prefix}-1'::INT
 ----
 
-statement error
-SELECT '-{prefix}1'::INT
-----
-
 # Basic asserts
 query I
 SELECT '{prefix}1'::INT
 ----
 1
+
+query I
+SELECT '-{prefix}1'::INT
+----
+-1
 
 query I
 SELECT '{prefix}10'::INT
@@ -63,21 +64,23 @@ SELECT '{prefix}11110000_11110000'::INT
 ----
 61680
 
-# But dont allow them at the start or end
-statement error
+query I
 SELECT '{prefix}_1'::INT
 ----
+1
 
+query I
+SELECT '{prefix}_1_0'::INT
+----
+2
+
+# But dont allow them at the end
 statement error
 SELECT '{prefix}1_'::INT
 ----
 
 statement error
 SELECT '{prefix}1_0_'::INT
-----
-
-statement error
-SELECT '{prefix}_1_0'::INT
 ----
 
 
