@@ -1,5 +1,6 @@
 #include "duckdb/formats/copy_file_writer.hpp"
 
+#include "duckdb/common/fault_points.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/main/client_context.hpp"
 
@@ -34,7 +35,9 @@ unique_ptr<AsyncFileWriter> OpenCopyFile(ClientContext &context, FileSystem &fs,
 	if (!FileSystem::IsRemoteFile(path) && !fs.FileExists(path) && !fs.IsPipe(path)) {
 		flags |= FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE;
 	}
-	return make_uniq<AsyncFileWriter>(QueryContext(context), fs, path, flags, !async_local_writes);
+	auto file = make_uniq<AsyncFileWriter>(QueryContext(context), fs, path, flags, !async_local_writes);
+	SDB_PARK_ONCE_ON_FAILURE("copy_file_opened");
+	return file;
 }
 
 void GetWrittenStatistics(ClientContext &, FunctionData &, GlobalFunctionData &gstate,
