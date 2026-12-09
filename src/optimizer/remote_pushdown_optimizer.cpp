@@ -1365,17 +1365,29 @@ unique_ptr<TableRef> RemotePushdownOptimizer::CreateRemoteFunctionRef(CatalogPus
 	return result.catalog->RemoteExecute(binder.context, std::move(node));
 }
 
+CatalogQualifier::CatalogQualifier(ClientContext &context_p, Catalog &catalog_p)
+    : name(catalog_p.GetName()), context(context_p), catalog(catalog_p) {
+}
+
+bool CatalogQualifier::IsCatalogAlone(const Identifier &qualifier) const {
+	if (!IsCatalog(qualifier)) {
+		return false;
+	}
+	return !catalog || catalog->Compatibility() != SqlCompatibility::POSTGRES ||
+	       !catalog.get_mutable()->CheckAmbiguousCatalogOrSchema(*context.get_mutable(), qualifier);
+}
+
 //! Drop the catalog qualifier from a name. A two-part name (e.g. "rpc.t") parses as schema.name, so the
 //! catalog being pushed to can sit in either slot
-static void StripCatalogFromName(QualifiedName &name, const Identifier &catalog_name) {
-	if (name.Catalog() == catalog_name) {
+static void StripCatalogFromName(QualifiedName &name, const CatalogQualifier &catalog_name) {
+	if (catalog_name.IsCatalog(name.Catalog())) {
 		name.StripCatalog();
-	} else if (name.Catalog().empty() && name.Schema() == catalog_name) {
+	} else if (name.Catalog().empty() && catalog_name.IsCatalogAlone(name.Schema())) {
 		name = QualifiedName(Identifier(), Identifier(), name.Name());
 	}
 }
 
-void RemotePushdownOptimizer::StripCatalogName(TableRef &ref, const Identifier &catalog_name) {
+void RemotePushdownOptimizer::StripCatalogName(TableRef &ref, const CatalogQualifier &catalog_name) {
 	StackDepth::Check();
 	switch (ref.type) {
 	case TableReferenceType::BASE_TABLE: {
@@ -1420,7 +1432,7 @@ void RemotePushdownOptimizer::StripCatalogName(TableRef &ref, const Identifier &
 	}
 }
 
-void RemotePushdownOptimizer::StripCatalogName(ParsedExpression &expr, const Identifier &catalog_name) {
+void RemotePushdownOptimizer::StripCatalogName(ParsedExpression &expr, const CatalogQualifier &catalog_name) {
 	StackDepth::Check();
 	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
 		auto &col_ref = expr.Cast<ColumnRefExpression>();
@@ -1431,7 +1443,9 @@ void RemotePushdownOptimizer::StripCatalogName(ParsedExpression &expr, const Ide
 		// For 4-part  catalog.schema.table.col → schema.table.col
 		// Only the catalog is dropped: the parser keeps arbitrarily deep refs in a single ColumnRef, so trailing
 		// names may be struct fields (catalog.table.s.a.b → table.s.a.b) and must be preserved.
-		if (col_ref.ColumnNames().size() >= 3 && col_ref.ColumnNames()[0] == catalog_name) {
+		auto &column_names = col_ref.ColumnNames();
+		if (column_names.size() == 3 ? catalog_name.IsCatalogAlone(column_names[0])
+		                             : column_names.size() > 3 && catalog_name.IsCatalog(column_names[0])) {
 			auto &names = col_ref.ColumnNamesMutable();
 			names.erase(names.begin());
 		}
@@ -1450,20 +1464,22 @@ void RemotePushdownOptimizer::StripCatalogName(ParsedExpression &expr, const Ide
 	// (e.g. "rpc.my_func()" parsed as schema="rpc", catalog="").
 	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
 		auto &func = expr.Cast<FunctionExpression>();
-		if (func.GetQualifiedName().Catalog() == catalog_name) {
+		if (catalog_name.IsCatalog(func.GetQualifiedName().Catalog())) {
 			func.SetQualifiedName(
 			    QualifiedName(Identifier(), func.GetQualifiedName().Schema(), func.GetQualifiedName().Name()));
-		} else if (func.GetQualifiedName().Catalog().empty() && func.GetQualifiedName().Schema() == catalog_name) {
+		} else if (func.GetQualifiedName().Catalog().empty() &&
+		           catalog_name.IsCatalogAlone(func.GetQualifiedName().Schema())) {
 			func.SetQualifiedName(
 			    QualifiedName(func.GetQualifiedName().Catalog(), Identifier(), func.GetQualifiedName().Name()));
 		}
 		// Fall through to EnumerateChildren to also strip catalog refs inside arguments
 	} else if (expr.GetExpressionClass() == ExpressionClass::WINDOW) {
 		auto &win = expr.Cast<WindowExpression>();
-		if (win.GetQualifiedName().Catalog() == catalog_name) {
+		if (catalog_name.IsCatalog(win.GetQualifiedName().Catalog())) {
 			win.SetQualifiedName(
 			    QualifiedName(Identifier(), win.GetQualifiedName().Schema(), win.GetQualifiedName().Name()));
-		} else if (win.GetQualifiedName().Catalog().empty() && win.GetQualifiedName().Schema() == catalog_name) {
+		} else if (win.GetQualifiedName().Catalog().empty() &&
+		           catalog_name.IsCatalogAlone(win.GetQualifiedName().Schema())) {
 			win.SetQualifiedName(
 			    QualifiedName(win.GetQualifiedName().Catalog(), Identifier(), win.GetQualifiedName().Name()));
 		}
@@ -1477,9 +1493,9 @@ void RemotePushdownOptimizer::StripCatalogName(ParsedExpression &expr, const Ide
 	} else if (expr.GetExpressionClass() == ExpressionClass::TYPE) {
 		// TypeExpression (used as a type argument) may carry catalog/schema qualifiers.
 		auto &type_expr = expr.Cast<TypeExpression>();
-		if (type_expr.GetCatalog() == catalog_name) {
+		if (catalog_name.IsCatalog(type_expr.GetCatalog())) {
 			type_expr.SetCatalog("");
-		} else if (type_expr.GetCatalog().empty() && type_expr.GetSchema() == catalog_name) {
+		} else if (type_expr.GetCatalog().empty() && catalog_name.IsCatalogAlone(type_expr.GetSchema())) {
 			type_expr.SetSchema("");
 		}
 		// Fall through to EnumerateChildren to strip catalog refs inside type parameters
@@ -1488,7 +1504,7 @@ void RemotePushdownOptimizer::StripCatalogName(ParsedExpression &expr, const Ide
 	    expr, [&](ParsedExpression &child) { StripCatalogName(child, catalog_name); });
 }
 
-void RemotePushdownOptimizer::StripCatalogName(QueryNode &node, const Identifier &catalog_name) {
+void RemotePushdownOptimizer::StripCatalogName(QueryNode &node, const CatalogQualifier &catalog_name) {
 	StackDepth::Check();
 	switch (node.type) {
 	case QueryNodeType::SELECT_NODE: {
@@ -1781,11 +1797,11 @@ void RemotePushdownOptimizer::StripCatalogName(QueryNode &node, const Identifier
 	}
 }
 
-void RemotePushdownOptimizer::StripCatalogName(CreateInfo &info, const Identifier &catalog_name) {
+void RemotePushdownOptimizer::StripCatalogName(CreateInfo &info, const CatalogQualifier &catalog_name) {
 	if (info.type == CatalogType::SCHEMA_ENTRY) {
 		// the name is [catalog, parent schemas..., new schema, <empty name>] - the catalog is only ever
 		// the leading component, so the two-part fallback below must not be applied
-		if (info.Cast<CreateSchemaInfo>().SchemaCatalog() == catalog_name) {
+		if (catalog_name.IsCatalog(info.Cast<CreateSchemaInfo>().SchemaCatalog())) {
 			info.StripCatalogQualification();
 		}
 		return;
@@ -1846,13 +1862,13 @@ void RemotePushdownOptimizer::StripCatalogName(CreateInfo &info, const Identifie
 	}
 }
 
-void RemotePushdownOptimizer::StripCatalogName(AlterInfo &info, const Identifier &catalog_name) {
+void RemotePushdownOptimizer::StripCatalogName(AlterInfo &info, const CatalogQualifier &catalog_name) {
 	auto name = info.GetQualifiedName();
 	StripCatalogFromName(name, catalog_name);
 	info.SetQualifiedName(std::move(name));
 }
 
-void RemotePushdownOptimizer::StripCatalogName(SQLStatement &statement, const Identifier &catalog_name) {
+void RemotePushdownOptimizer::StripCatalogName(SQLStatement &statement, const CatalogQualifier &catalog_name) {
 	switch (statement.type) {
 	case StatementType::SELECT_STATEMENT:
 		StripCatalogName(*statement.Cast<SelectStatement>().node, catalog_name);

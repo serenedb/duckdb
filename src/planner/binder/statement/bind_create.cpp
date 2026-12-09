@@ -575,11 +575,11 @@ void Binder::BindView(ClientContext &context, const RoleAccess &lookups, const S
 }
 
 void Binder::BindCreateViewInfo(CreateViewInfo &base) {
+	auto &catalog = Catalog::GetCatalog(context, base.GetQualifiedName().Catalog());
 	// references to the view's own catalog are resolved through the view's search path anyway - drop the qualifier so
 	// the view keeps working when the database is attached under a different alias
-	auto &view_catalog = base.GetQualifiedName().Catalog();
-	if (base.query && !view_catalog.empty()) {
-		RemotePushdownOptimizer::StripCatalogName(*base.query, view_catalog);
+	if (base.query && !base.GetQualifiedName().Catalog().empty()) {
+		RemotePushdownOptimizer::StripCatalogName(*base.query, CatalogQualifier(context, catalog));
 	}
 	if (base.binding_mode == CreateViewBindingMode::SKIP_BINDING) {
 		return;
@@ -604,7 +604,6 @@ void Binder::BindCreateViewInfo(CreateViewInfo &base) {
 	if (Settings::Get<EnableViewDependenciesSetting>(context)) {
 		dependencies = base.dependencies;
 	}
-	auto &catalog = Catalog::GetCatalog(context, base.GetQualifiedName().Catalog());
 	const bool qualify = BindsBodiesAsOwner(catalog);
 	vector<NameBinding> resolved;
 	BindView(context, CheckAs(), *base.query, base.GetQualifiedName().Catalog(), base.GetQualifiedName().Schema(),
