@@ -6136,11 +6136,11 @@ public:
 	                            optional<vector<unique_ptr<ParsedExpression>>> expression);
 	static bool TransformGroupingKeyword(PEGTransformer &transformer);
 	static bool TransformGroupingIdKeyword(PEGTransformer &transformer);
-	static unique_ptr<ParsedExpression>
-	TransformQuestionMarkNumberedParameter(PEGTransformer &transformer, unique_ptr<ParsedExpression> number_literal);
+	static unique_ptr<ParsedExpression> TransformQuestionMarkNumberedParameter(PEGTransformer &transformer,
+	                                                                           ParseResult &parse_result);
 	static unique_ptr<ParsedExpression> TransformAnonymousParameter(PEGTransformer &transformer);
 	static unique_ptr<ParsedExpression> TransformNumberedParameter(PEGTransformer &transformer,
-	                                                               unique_ptr<ParsedExpression> number_literal);
+	                                                               ParseResult &parse_result);
 	static unique_ptr<ParsedExpression> TransformColLabelParameter(PEGTransformer &transformer,
 	                                                               const string &col_label);
 	static unique_ptr<ParsedExpression> TransformPositionalExpression(PEGTransformer &transformer,

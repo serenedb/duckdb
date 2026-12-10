@@ -79,8 +79,7 @@ TEST_CASE("Literal::Number matches the parser's number typing", "[literal]") {
 	                                  "340282366920938463463374607431768211455",
 	                                  "340282366920938463463374607431768211456",
 	                                  "123456789012345678901234567890123456789012345678901234567890",
-	                                  "1_000",
-	                                  "1_000_000",
+	                                  "0x1_0000_0000_0000_0000",
 	                                  "1.5",
 	                                  "-1.5",
 	                                  "0.5",
@@ -104,6 +103,60 @@ TEST_CASE("Literal::Number matches the parser's number typing", "[literal]") {
 		RequireSameLiteralValue(literal.ToValue(), ParseConstant(text));
 		REQUIRE(literal.ToString() == text);
 		RequireSameLiteralValue(Literal::Number(literal.ToString()).ToValue(), literal.ToValue());
+	}
+}
+
+TEST_CASE("An integer literal binds to the first of INTEGER, BIGINT, HUGEINT, UHUGEINT and BIGNUM that holds it",
+          "[literal]") {
+	struct IntegerLiteral {
+		const char *text;
+		const char *value;
+		LogicalType type;
+	};
+	duckdb::vector<IntegerLiteral> integers = {
+	    {"0", "0", LogicalType::INTEGER},
+	    {"-0", "0", LogicalType::INTEGER},
+	    {"2_147_483_647", "2147483647", LogicalType::INTEGER},
+	    {"-2147483648", "-2147483648", LogicalType::INTEGER},
+	    {"2147483648", "2147483648", LogicalType::BIGINT},
+	    {"-2147483649", "-2147483649", LogicalType::BIGINT},
+	    {"9223372036854775807", "9223372036854775807", LogicalType::BIGINT},
+	    {"-9223372036854775808", "-9223372036854775808", LogicalType::BIGINT},
+	    {"-0x8000_0000", "-2147483648", LogicalType::INTEGER},
+	    {"9223372036854775808", "9223372036854775808", LogicalType::HUGEINT},
+	    {"-9223372036854775809", "-9223372036854775809", LogicalType::HUGEINT},
+	    {"18446744073709551615", "18446744073709551615", LogicalType::HUGEINT},
+	    {"-18446744073709551615", "-18446744073709551615", LogicalType::HUGEINT},
+	    {"-0x8000_0000_0000_0001", "-9223372036854775809", LogicalType::HUGEINT},
+	    {"1_000_000_000_000_000_000_000", "1000000000000000000000", LogicalType::HUGEINT},
+	    {"340282366920938463463374607431768211455", "340282366920938463463374607431768211455", LogicalType::UHUGEINT},
+	    {"1_000_000_000_000_000_000_000_000_000_000_000_000_001", "1000000000000000000000000000000000000001",
+	     LogicalType::BIGNUM}};
+	for (auto &integer : integers) {
+		INFO("text=" << integer.text);
+		RequireSameLiteralValue(Literal::Number(integer.text).ToValue(),
+		                        Value(integer.value).DefaultCastAs(integer.type));
+	}
+}
+
+TEST_CASE("Literal::Number writes an integer in decimal, and a prefixed one of up to 64 bits", "[literal]") {
+	duckdb::vector<std::pair<string, string>> integers = {
+	    {"1_000", "1000"},
+	    {"1_000_000", "1000000"},
+	    {"016", "16"},
+	    {"00", "0"},
+	    {"0x10", "16"},
+	    {"0X1e", "30"},
+	    {"0o2_0", "16"},
+	    {"0b1_0000", "16"},
+	    {"0xFFFF_FFFF_FFFF_FFFF", "18446744073709551615"},
+	    {"018446744073709551616", "18446744073709551616"},
+	    {"1_000_000_000_000_000_000_000_000_000_000_000_000_001", "1000000000000000000000000000000000000001"}};
+	for (auto &integer : integers) {
+		auto literal = Literal::Number(integer.first);
+		INFO("text=" << integer.first);
+		REQUIRE(literal.kind == LiteralKind::INTEGER);
+		REQUIRE(literal.ToString() == integer.second);
 	}
 }
 
@@ -161,7 +214,8 @@ TEST_CASE("Literal strings, hex strings and bit strings", "[literal]") {
 TEST_CASE("Literal equality and hashing", "[literal]") {
 	REQUIRE(Literal::Number("1") == Literal::Number("1"));
 	REQUIRE(Literal::Number("1").Hash() == Literal::Number("1").Hash());
-	REQUIRE(Literal::Number("1") != Literal::Number("01"));
+	REQUIRE(Literal::Number("16") == Literal::Number("0x10"));
+	REQUIRE(Literal::Number("16").Hash() == Literal::Number("0x10").Hash());
 	REQUIRE(Literal::Number("1") != Literal::String("1"));
 	REQUIRE(Literal::Number("1").Hash() != Literal::String("1").Hash());
 	REQUIRE(Literal::Null() == Literal::Null());
