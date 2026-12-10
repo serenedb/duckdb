@@ -1,0 +1,15 @@
+# name: test/sql/function/list/list_select_dictionary_leaves.test
+# description: list_select and list_where of a list whose elements a cast leaves as a dictionary
+# group: [list]
+
+require json
+
+query III
+SELECT id, list_select(y::VARCHAR[], [2, 1]), list_where(y::VARCHAR[], [true, false]) FROM (VALUES (0, ['1'::JSON, '2'::JSON]), (1, ['3'::JSON, '4'::JSON])) t(id, y) WHERE id >= 1;
+----
+1	[4, 3]	[3]
+
+query III
+SELECT id, list_select(y::VARCHAR[], [3, 2, 1, 5]), list_where(y::VARCHAR[], [false, true, true]) FROM (VALUES (0, ['1'::JSON, '2'::JSON, '3'::JSON]), (1, ['4'::JSON, NULL, '6'::JSON])) t(id, y) WHERE id >= 1;
+----
+1	[6, NULL, 4, NULL]	[NULL, 6]
