@@ -12108,9 +12108,9 @@ arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizePartitionOptSortedOptionsTrampoline(PEGTransformer &transformer,
                                                                    GeneratedTransformProcess &process) {
 	auto partition_options = process.TakeResult<vector<unique_ptr<ParsedExpression>>>(0);
-	optional<vector<unique_ptr<ParsedExpression>>> sorted_options {};
+	optional<vector<OrderByNode>> sorted_options {};
 	if (process.child_results[1]) {
-		sorted_options = process.TakeResult<vector<unique_ptr<ParsedExpression>>>(1);
+		sorted_options = process.TakeResult<vector<OrderByNode>>(1);
 	}
 	auto result =
 	    TransformPartitionOptSortedOptions(transformer, std::move(partition_options), std::move(sorted_options));
@@ -12131,7 +12131,7 @@ void PEGTransformerFactory::InitializeSortedOptPartitionOptionsTrampoline(PEGTra
 arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeSortedOptPartitionOptionsTrampoline(PEGTransformer &transformer,
                                                                    GeneratedTransformProcess &process) {
-	auto sorted_options = process.TakeResult<vector<unique_ptr<ParsedExpression>>>(0);
+	auto sorted_options = process.TakeResult<vector<OrderByNode>>(0);
 	optional<vector<unique_ptr<ParsedExpression>>> partition_options {};
 	if (process.child_results[1]) {
 		partition_options = process.TakeResult<vector<unique_ptr<ParsedExpression>>>(1);
@@ -12185,12 +12185,12 @@ PEGTransformerFactory::FinalizeSortedOptionsTrampoline(PEGTransformer &transform
 	auto &list_pr = process.parse_result.Cast<ListParseResult>();
 	auto dynamic_list_items = ExtractParseResultsFromList(ExtractResultFromParens(list_pr.GetChild(2)));
 	auto dynamic_child_count = dynamic_list_items.size();
-	vector<unique_ptr<ParsedExpression>> expression;
+	vector<OrderByNode> order_by_expression;
 	for (idx_t i = 0; i < 0 + dynamic_child_count; i++) {
-		expression.push_back(process.TakeResult<unique_ptr<ParsedExpression>>(i));
+		order_by_expression.push_back(process.TakeResult<OrderByNode>(i));
 	}
-	auto result = TransformSortedOptions(transformer, std::move(expression));
-	return transformer.MakeResult<vector<unique_ptr<ParsedExpression>>>(std::move(result));
+	auto result = TransformSortedOptions(transformer, std::move(order_by_expression));
+	return transformer.MakeResult<vector<OrderByNode>>(std::move(result));
 }
 
 void PEGTransformerFactory::InitializeWithDataTrampoline(PEGTransformer &transformer,
