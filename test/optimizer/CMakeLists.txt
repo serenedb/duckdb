@@ -14,6 +14,7 @@ add_library_unity(
   logical_plan_verification.cpp
   relation_statistics.cpp
   remove_unused_columns.cpp
+  secure_view_leakproof.cpp
   unchecked_cast.cpp
   union_alls.cpp
   wide_query_shapes.cpp)
