@@ -1,0 +1,62 @@
+# name: test/sql/topn/test_top_n_constant_boundary_types.test
+# description: Top-N compares flat and filtered columns of small integer and interval types with its constant boundary
+# group: [topn]
+
+statement ok
+CREATE TABLE t AS SELECT
+	i,
+	CASE WHEN i % 7 = 0 THEN NULL ELSE (i % 100)::TINYINT END AS ti,
+	(i % 1000)::SMALLINT AS si,
+	CASE WHEN i % 7 = 0 THEN NULL ELSE (i % 200)::UTINYINT END AS ut,
+	CASE WHEN i % 7 = 0 THEN NULL ELSE to_minutes(i % 500) END AS iv,
+	to_minutes(i % 500) AS iv_dense
+FROM range(10000) t(i)
+
+query II
+SELECT i, ti FROM t WHERE i % 2 = 1 ORDER BY ti DESC, i LIMIT 3
+----
+99	99
+199	99
+299	99
+
+query II
+SELECT i, si FROM t WHERE i % 2 = 1 ORDER BY si DESC, i LIMIT 3
+----
+999	999
+1999	999
+2999	999
+
+query II
+SELECT i, ut FROM t WHERE i % 2 = 1 ORDER BY ut DESC, i LIMIT 3
+----
+199	199
+599	199
+799	199
+
+query II
+SELECT i, ut FROM t ORDER BY ut DESC, i LIMIT 3
+----
+199	199
+599	199
+799	199
+
+query II
+SELECT i, iv FROM t WHERE i % 2 = 1 ORDER BY iv DESC, i LIMIT 3
+----
+499	08:19:00
+999	08:19:00
+1499	08:19:00
+
+query II
+SELECT i, iv_dense FROM t WHERE i % 2 = 1 ORDER BY iv_dense DESC, i LIMIT 3
+----
+499	08:19:00
+999	08:19:00
+1499	08:19:00
+
+query II
+SELECT i, ti FROM t ORDER BY ti NULLS FIRST, i LIMIT 3
+----
+0	NULL
+7	NULL
+14	NULL
