@@ -34,7 +34,7 @@
 		tgt = (p + s * (tot_scnt / SUPP_PER_PART + (long)((p - 1) / tot_scnt))) % tot_scnt + 1;                        \
 	}
 #define V_STR(avg, seed, tgt) tpch_a_rnd((int)(avg * V_STR_LOW), (int)(avg * V_STR_HGH), seed, tgt)
-#define TEXT(avg, seed, tgt)  dbg_text(tgt, (int)(avg * V_STR_LOW), (int)(avg * V_STR_HGH), seed)
+#define TEXT(avg, seed, tgt)  dbg_text(tgt, (int)(avg * V_STR_LOW), (int)(avg * V_STR_HGH), seed, ctx)
 static void gen_phone PROTO((DSS_HUGE ind, char *target, seed_t *seed));
 
 static int write_padded_number(char *target, size_t target_size, DSS_HUGE value, int min_width) {
@@ -89,11 +89,11 @@ long mk_cust(DSS_HUGE n_cust, customer_t *c, DBGenContext *ctx) {
 	write_padded_number(c->name + sizeof(C_NAME_TAG) - 1, sizeof(c->name) - sizeof(C_NAME_TAG) + 1, n_cust, 9);
 	V_STR(C_ADDR_LEN, &ctx->Seed[C_ADDR_SD], c->address);
 	c->alen = (int)strlen(c->address);
-	RANDOM(i, 0, (nations.count - 1), &ctx->Seed[C_NTRG_SD]);
+	RANDOM(i, 0, (ctx->dists->nations.count - 1), &ctx->Seed[C_NTRG_SD]);
 	c->nation_code = i;
 	gen_phone(i, c->phone, &ctx->Seed[C_PHNE_SD]);
 	RANDOM(c->acctbal, C_ABAL_MIN, C_ABAL_MAX, &ctx->Seed[C_ABAL_SD]);
-	pick_str(&c_mseg_set, &ctx->Seed[C_MSEG_SD], c->mktsegment);
+	pick_str(&ctx->dists->c_mseg_set, &ctx->Seed[C_MSEG_SD], c->mktsegment);
 	TEXT(C_CMNT_LEN, &ctx->Seed[C_CMNT_SD], c->comment);
 	c->clen = (int)strlen(c->comment);
 
@@ -151,7 +151,7 @@ long mk_order(DSS_HUGE index, order_t *o, DBGenContext *ctx, long upd_num) {
 	RANDOM(tmp_date, O_ODATE_MIN, O_ODATE_MAX, &ctx->Seed[O_ODATE_SD]);
 	strcpy(o->odate, asc_date[tmp_date - STARTDATE]);
 
-	pick_str(&o_priority_set, &ctx->Seed[O_PRIO_SD], o->opriority);
+	pick_str(&ctx->dists->o_priority_set, &ctx->Seed[O_PRIO_SD], o->opriority);
 	RANDOM(clk_num, 1, MAX((ctx->scale_factor * O_CLRK_SCL), O_CLRK_SCL), &ctx->Seed[O_CLRK_SD]);
 	memcpy(o->clerk, O_CLRK_TAG, sizeof(O_CLRK_TAG) - 1);
 	write_padded_number(o->clerk + sizeof(O_CLRK_TAG) - 1, sizeof(o->clerk) - sizeof(O_CLRK_TAG) + 1, clk_num, 9);
@@ -175,8 +175,8 @@ long mk_order(DSS_HUGE index, order_t *o, DBGenContext *ctx, long upd_num) {
 		RANDOM(o->l[lcnt].quantity, L_QTY_MIN, L_QTY_MAX, &ctx->Seed[L_QTY_SD]);
 		RANDOM(o->l[lcnt].discount, L_DCNT_MIN, L_DCNT_MAX, &ctx->Seed[L_DCNT_SD]);
 		RANDOM(o->l[lcnt].tax, L_TAX_MIN, L_TAX_MAX, &ctx->Seed[L_TAX_SD]);
-		pick_str(&l_instruct_set, &ctx->Seed[L_SHIP_SD], o->l[lcnt].shipinstruct);
-		pick_str(&l_smode_set, &ctx->Seed[L_SMODE_SD], o->l[lcnt].shipmode);
+		pick_str(&ctx->dists->l_instruct_set, &ctx->Seed[L_SHIP_SD], o->l[lcnt].shipinstruct);
+		pick_str(&ctx->dists->l_smode_set, &ctx->Seed[L_SMODE_SD], o->l[lcnt].shipmode);
 		TEXT(L_CMNT_LEN, &ctx->Seed[L_CMNT_SD], o->l[lcnt].comment);
 		o->l[lcnt].clen = (int)strlen(o->l[lcnt].comment);
 		if (ctx->scale_factor >= 30000)
@@ -204,7 +204,7 @@ long mk_order(DSS_HUGE index, order_t *o, DBGenContext *ctx, long upd_num) {
 		strcpy(o->l[lcnt].rdate, asc_date[r_date - STARTDATE]);
 
 		if (r_date <= current_date_raw) {
-			pick_str(&l_rflag_set, &ctx->Seed[L_RFLG_SD], tmp_str);
+			pick_str(&ctx->dists->l_rflag_set, &ctx->Seed[L_RFLG_SD], tmp_str);
 			o->l[lcnt].rflag[0] = *tmp_str;
 		} else
 			o->l[lcnt].rflag[0] = 'N';
@@ -230,7 +230,7 @@ long mk_part(DSS_HUGE index, part_t *p, DBGenContext *ctx) {
 	DSS_HUGE brnd;
 
 	p->partkey = index;
-	agg_str(&colors, (long)P_NAME_SCL, &ctx->Seed[P_NAME_SD], p->name, ctx);
+	agg_str(&ctx->dists->colors, (long)P_NAME_SCL, &ctx->Seed[P_NAME_SD], p->name, ctx);
 	p->nlen = (int)strlen(p->name);
 	RANDOM(temp, P_MFG_MIN, P_MFG_MAX, &ctx->Seed[P_MFG_SD]);
 	memcpy(p->mfgr, P_MFG_TAG, sizeof(P_MFG_TAG) - 1);
@@ -239,10 +239,10 @@ long mk_part(DSS_HUGE index, part_t *p, DBGenContext *ctx) {
 	memcpy(p->brand, P_BRND_TAG, sizeof(P_BRND_TAG) - 1);
 	write_padded_number(p->brand + sizeof(P_BRND_TAG) - 1, sizeof(p->brand) - sizeof(P_BRND_TAG) + 1,
 	                    temp * 10 + brnd, 2);
-	p->tlen = pick_str(&p_types_set, &ctx->Seed[P_TYPE_SD], p->type);
-	p->tlen = (int)strlen(p_types_set.list[p->tlen].text);
+	p->tlen = pick_str(&ctx->dists->p_types_set, &ctx->Seed[P_TYPE_SD], p->type);
+	p->tlen = (int)strlen(ctx->dists->p_types_set.list[p->tlen].text);
 	RANDOM(p->size, P_SIZE_MIN, P_SIZE_MAX, &ctx->Seed[P_SIZE_SD]);
-	pick_str(&p_cntr_set, &ctx->Seed[P_CNTR_SD], p->container);
+	pick_str(&ctx->dists->p_cntr_set, &ctx->Seed[P_CNTR_SD], p->container);
 	p->retailprice = rpb_routine(index);
 	TEXT(P_CMNT_LEN, &ctx->Seed[P_CMNT_SD], p->comment);
 	p->clen = (int)strlen(p->comment);
@@ -266,7 +266,7 @@ long mk_supp(DSS_HUGE index, supplier_t *s, DBGenContext *ctx) {
 	write_padded_number(s->name + sizeof(S_NAME_TAG) - 1, sizeof(s->name) - sizeof(S_NAME_TAG) + 1, index, 9);
 	V_STR(S_ADDR_LEN, &ctx->Seed[S_ADDR_SD], s->address);
 	s->alen = (int)strlen(s->address);
-	RANDOM(i, 0, nations.count - 1, &ctx->Seed[S_NTRG_SD]);
+	RANDOM(i, 0, ctx->dists->nations.count - 1, &ctx->Seed[S_NTRG_SD]);
 	s->nation_code = i;
 	gen_phone(i, s->phone, &ctx->Seed[S_PHNE_SD]);
 	RANDOM(s->acctbal, S_ABAL_MIN, S_ABAL_MAX, &ctx->Seed[S_ABAL_SD]);
@@ -323,8 +323,8 @@ long mk_time(DSS_HUGE index, dss_time_t *t) {
 
 int mk_nation(DSS_HUGE index, code_t *c, DBGenContext *ctx) {
 	c->code = index - 1;
-	c->text = nations.list[index - 1].text;
-	c->join = nations.list[index - 1].weight;
+	c->text = ctx->dists->nations.list[index - 1].text;
+	c->join = ctx->dists->nations.list[index - 1].weight;
 	TEXT(N_CMNT_LEN, &ctx->Seed[N_CMNT_SD], c->comment);
 	c->clen = (int)strlen(c->comment);
 	return (0);
@@ -333,7 +333,7 @@ int mk_nation(DSS_HUGE index, code_t *c, DBGenContext *ctx) {
 int mk_region(DSS_HUGE index, code_t *c, DBGenContext *ctx) {
 
 	c->code = index - 1;
-	c->text = regions.list[index - 1].text;
+	c->text = ctx->dists->regions.list[index - 1].text;
 	c->join = 0; /* for completeness */
 	TEXT(R_CMNT_LEN, &ctx->Seed[R_CMNT_SD], c->comment);
 	c->clen = (int)strlen(c->comment);
