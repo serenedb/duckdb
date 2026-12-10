@@ -1432,6 +1432,9 @@ FilterResult FilterCombiner::AddTransitiveFilters(BoundFunctionExpression &compa
 	if (!IsGreaterThan(comparison.GetExpressionType()) && !IsLessThan(comparison.GetExpressionType())) {
 		return FilterResult::UNSUPPORTED;
 	}
+	if (comparison.IsVolatile()) {
+		return FilterResult::UNSUPPORTED;
+	}
 	// get the LHS and RHS nodes
 	auto &left_node = GetNode(*BoundComparisonExpression::LeftMutable(comparison));
 	reference<Expression> right_node = GetNode(*BoundComparisonExpression::RightMutable(comparison));
