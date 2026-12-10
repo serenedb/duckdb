@@ -374,6 +374,7 @@ void ParsedExpression::CopyBase(const ParsedExpression &other) {
 	query_location = other.query_location;
 	query_location.length = other.query_location.length;
 	is_named_parameter = other.is_named_parameter;
+	macro_place = other.macro_place;
 }
 
 bool BetweenExpression::Equals(const ParsedExpression &other) const {
