@@ -1,0 +1,23 @@
+# name: test/sql/types/list/unnest_multiple_arguments_root.test
+# description: an unnest of several lists is only a whole select-list item
+# group: [list]
+
+query II
+SELECT unnest([1], [2]);
+----
+1	2
+
+statement error
+SELECT 1 + unnest([1], [2]);
+----
+UNNEST() with multiple arguments can only be applied as the root element of a SELECT expression
+
+statement error
+SELECT abs(unnest([1], [2]));
+----
+UNNEST() with multiple arguments can only be applied as the root element of a SELECT expression
+
+statement error
+SELECT unnest([[1]], recursive := unnest([true], [false]));
+----
+UNNEST() with multiple arguments can only be applied as the root element of a SELECT expression

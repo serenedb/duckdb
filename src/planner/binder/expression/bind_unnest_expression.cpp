@@ -244,6 +244,11 @@ BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool ro
 	auto outer_unnest_level = unnest_level;
 	// Multi-arg unnest: unnest(arr1, arr2, ...) -> multiple columns (PG-compatible)
 	if (num_list_args > 1) {
+		if (!root_expression) {
+			return BindResult(BinderException(
+			    function,
+			    "UNNEST() with multiple arguments can only be applied as the root element of a SELECT expression"));
+		}
 		if (max_depth != 1) {
 			return BindResult(BinderException(function, "recursive unnest is not supported with multiple arguments"));
 		}
