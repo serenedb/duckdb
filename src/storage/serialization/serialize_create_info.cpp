@@ -436,11 +436,12 @@ void CreateTableInfo::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<vector<unique_ptr<Constraint>>>(202, "constraints", constraints);
 	serializer.WritePropertyWithDefault<unique_ptr<SelectStatement>>(203, "query", query);
 	serializer.WritePropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(204, "partition_keys", partition_keys);
-	serializer.WritePropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(205, "sort_keys", sort_keys);
+	/* [Deleted] (vector<unique_ptr<ParsedExpression>>) "sort_key_expressions" */
 	serializer.WritePropertyWithDefault<case_insensitive_map_t<unique_ptr<ParsedExpression>>>(206, "options", options);
 	if (serializer.ShouldSerialize(StorageVersion::SDB_V1)) {
 		serializer.WritePropertyWithDefault<idx_t>(16584, "row_type_oid", row_type_oid, 0);
 	}
+	serializer.WritePropertyWithDefault<vector<OrderByNode>>(16585, "sort_keys", sort_keys);
 }
 
 unique_ptr<CreateInfo> CreateTableInfo::Deserialize(Deserializer &deserializer) {
@@ -450,9 +451,10 @@ unique_ptr<CreateInfo> CreateTableInfo::Deserialize(Deserializer &deserializer) 
 	deserializer.ReadPropertyWithDefault<vector<unique_ptr<Constraint>>>(202, "constraints", result->constraints);
 	deserializer.ReadPropertyWithDefault<unique_ptr<SelectStatement>>(203, "query", result->query);
 	deserializer.ReadPropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(204, "partition_keys", result->partition_keys);
-	deserializer.ReadPropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(205, "sort_keys", result->sort_keys);
+	deserializer.ReadDeletedProperty<vector<unique_ptr<ParsedExpression>>>(205, "sort_key_expressions");
 	deserializer.ReadPropertyWithDefault<case_insensitive_map_t<unique_ptr<ParsedExpression>>>(206, "options", result->options);
 	deserializer.ReadPropertyWithExplicitDefault<idx_t>(16584, "row_type_oid", result->row_type_oid, 0);
+	deserializer.ReadPropertyWithDefault<vector<OrderByNode>>(16585, "sort_keys", result->sort_keys);
 	result->SetName(std::move(table));
 	return std::move(result);
 }

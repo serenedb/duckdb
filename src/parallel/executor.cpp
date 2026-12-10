@@ -552,6 +552,26 @@ void Executor::NotifyDriver() {
 	}
 }
 
+std::function<void()> Executor::SetOnFinished(std::function<void()> on_finished_arg) {
+	lock_guard<mutex> l(executor_lock);
+	if (ExecutionIsFinished()) {
+		return on_finished_arg;
+	}
+	on_finished = std::move(on_finished_arg);
+	return {};
+}
+
+void Executor::NotifyFinished() {
+	std::function<void()> fire;
+	{
+		lock_guard<mutex> l(executor_lock);
+		fire = std::exchange(on_finished, {});
+	}
+	if (fire) {
+		fire();
+	}
+}
+
 bool Executor::ExecutionIsFinished() {
 	return completed_pipelines >= total_pipelines || HasError();
 }
@@ -744,6 +764,7 @@ void Executor::PushError(ErrorData exception) {
 	// (the query will not complete, so the completion/result-ready wakes would never fire).
 	NotifyDriver();
 	WakeWaiters();
+	NotifyFinished();
 }
 
 bool Executor::HasError() {
