@@ -98,6 +98,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 		auto &cast_table_in_out = table_in_out.Cast<PhysicalTableInOutFunction>();
 		cast_table_in_out.ordinality_idx = ordinality_idx;
 		cast_table_in_out.bound_role = op.bound_role;
+		cast_table_in_out.arguments = std::move(op.expressions);
 		return table_in_out;
 	}
 
